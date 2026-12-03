@@ -56,10 +56,11 @@ class HealthMetadataEvidenceTests(unittest.TestCase):
                 self.assertEqual("HealthStartInterval" in record["admitted_shapes"], lane.startswith("upstream-"))
                 legacy.assert_canonical_raw_maps(self, record)
                 totals = len(record["capability_outcome"]), sum(map(len, record["admitted_shapes"].values()))
-                self.assertEqual(totals, (36, 58) if lane.startswith("debian11-") else (38, 62))
+                self.assertEqual(totals, (47, 73) if lane.startswith("debian11-") else (49, 77))
                 for key in ("source_probes", "network_probes", "volume_probes", "volume_label_probes",
                             "network_attachment_probes", "bind_relabel_probes", "hostname_outcomes",
-                            "shm_size_outcomes", "supplementary_groups_outcomes", "kernel_settings_outcomes"):
+                            "shm_size_outcomes", "supplementary_groups_outcomes", "kernel_settings_outcomes",
+                            "finite_identity_security_source"):
                     self.assertEqual(fields[key], {"const": record[key]}, key)
                 for private in ("StartedAt", "started_at", "regression_observed_at", "dl-health-",
                                 "inherited_failure", "disabled_gap_ns", "disabled_test", '"NONE"',

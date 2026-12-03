@@ -1,4 +1,4 @@
-"""Strict private hostname source proof; no raw or catalogue admission."""
+"""Strict private hostname proof and finite resolver source projection."""
 
 import re
 import sys
@@ -136,6 +136,15 @@ def read_hostname_proof(path, capture_dir, expected_context):
         return read_private_proof(path, capture_dir, FILENAME, expected_context, validate_hostname_proof)
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError, AttributeError):
         raise ValueError(ERROR) from None
+
+
+def read_resolver_source_shapes(path, capture_dir, expected_context):
+    """Project complete raw resolver groups after authenticating the whole receipt."""
+    read_hostname_proof(path, capture_dir, expected_context)
+    return {
+        "DnsServers": ["DnsIpv4", "DnsIpv6"],
+        "ExtraHosts": ["ExtraHostsIpv4", "ExtraHostsIpv6"],
+    }
 
 
 def main(arguments):

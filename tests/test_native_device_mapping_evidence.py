@@ -1,4 +1,4 @@
-"""Mandatory device revalidation without a public projection or admission."""
+"""Mandatory device revalidation and the finite raw read projection."""
 from hashlib import sha256
 import importlib.util
 import inspect
@@ -34,7 +34,18 @@ class DeviceMappingEvidenceTests(unittest.TestCase):
                     record = json.loads(path.read_text())
                     legacy.assert_canonical_raw_maps(self, record)
                     self.assertEqual(len(result.args) - 2, 19)
-                    for private in ("device_mapping", "device-mapping", "DeviceMappings", "dl-device-", "report_sha256", "held_fd", "ordinary_calls"):
+                    outcome = {
+                        "contract": "device-mapping-v1", "source_admission": "raw_source_only",
+                        "catalogue_admission": "unadmitted", "scope": "owned_dev_null_read_mapping_only",
+                        "outcome": "configured_read_permission_and_held_character_fd_eof",
+                    }
+                    self.assertEqual(record["device_mapping_source"], outcome)
+                    schema = json.loads((ROOT / "docs/native-evidence.schema.json").read_text())
+                    current = schema["$defs"]["current_native_lane_manifest"]
+                    self.assertIn("device_mapping_source", current["required"])
+                    self.assertEqual(current["properties"]["device_mapping_source"], {"const": outcome})
+                    self.assertNotIn("device_mapping_source", schema["properties"])
+                    for private in ("/dev/null", "/dev/native-null", "DeviceMappings", "dl-device-", "report_sha256", "held_fd", "ordinary_calls"):
                         self.assertNotIn(private, path.read_text())
                     result, path = self.emit(lane, outer_backend=backend, device_mapping_missing=True)
                     self.assertNotEqual(result.returncode, 0)

@@ -9,10 +9,12 @@ use std::num::NonZeroU16;
 
 use serde_json::Value;
 
-use crate::acquisition::{ReadRequest, RootKind, SelectedRoot, Selector, selected_ids};
+use crate::acquisition::{
+    ReadRequest, RelatedResources, RootKind, SelectedRoot, Selector, selected_ids,
+};
 use crate::evidence::{Capture, ProtectedValue};
 use crate::finding::{Finding, FindingCode, Severity};
-use crate::observation::{Availability, FieldPath, Observed, Origin, ResourceRef};
+use crate::observation::{Availability, FieldPath, Observed, Origin, ResourceRef, is_redacted};
 use crate::resource_support::ResourceSupportObservation;
 use crate::version::{ApiVersion, DaemonFacts, DaemonMode, EngineRelease, ObservationId};
 
@@ -72,6 +74,79 @@ impl std::fmt::Debug for DecodedInventory {
             .field("volumes", &self.volumes.len())
             .field("findings", &self.findings)
             .finish_non_exhaustive()
+    }
+}
+
+/// An inventory and its configured mount details from the same capture.
+pub struct DecodedInventoryWithMountDetails {
+    inventory: DecodedInventory,
+    tmpfs_modes: Vec<Vec<Observed<u32>>>,
+}
+
+impl DecodedInventoryWithMountDetails {
+    #[must_use]
+    pub fn inventory(&self) -> &DecodedInventory {
+        &self.inventory
+    }
+
+    #[must_use]
+    pub fn into_inventory(self) -> DecodedInventory {
+        self.inventory
+    }
+
+    /// Visit each container with the details decoded from its own inspect.
+    pub fn containers(&self) -> impl ExactSizeIterator<Item = ContainerMountDetails<'_>> {
+        self.inventory
+            .containers
+            .iter()
+            .zip(&self.tmpfs_modes)
+            .map(|(container, tmpfs_modes)| ContainerMountDetails {
+                container,
+                tmpfs_modes,
+            })
+    }
+}
+
+pub struct ContainerMountDetails<'a> {
+    container: &'a ContainerObservation,
+    tmpfs_modes: &'a [Observed<u32>],
+}
+
+impl<'a> ContainerMountDetails<'a> {
+    #[must_use]
+    pub fn container(&self) -> &'a ContainerObservation {
+        self.container
+    }
+
+    /// Details in inspect order. The container observation retains the
+    /// availability of the collection when it has no rows.
+    pub fn configured_mounts(&self) -> impl ExactSizeIterator<Item = ConfiguredMountDetails<'a>> {
+        self.container
+            .runtime
+            .configured_mounts
+            .value()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .zip(self.tmpfs_modes)
+            .map(|(mount, tmpfs_mode)| ConfiguredMountDetails { mount, tmpfs_mode })
+    }
+}
+
+pub struct ConfiguredMountDetails<'a> {
+    mount: &'a ConfiguredMountObservation,
+    tmpfs_mode: &'a Observed<u32>,
+}
+
+impl<'a> ConfiguredMountDetails<'a> {
+    #[must_use]
+    pub fn mount(&self) -> &'a ConfiguredMountObservation {
+        self.mount
+    }
+
+    /// Effective numeric mode from `HostConfig.Mounts[].TmpfsOptions.Mode`.
+    #[must_use]
+    pub fn tmpfs_mode(&self) -> &'a Observed<u32> {
+        self.tmpfs_mode
     }
 }
 
@@ -349,14 +424,6 @@ pub struct VolumeObservation {
     pub mountpoint: Observed<ProtectedValue>,
     pub options: Observed<Vec<MapEntryObservation>>,
     pub labels: Observed<Vec<LabelObservation>>,
-}
-
-/// Only the decoder's explicit redaction envelope is recognized. Native
-/// JSON with this shape is conservatively unavailable; it never yields data.
-fn is_redacted(value: &Value) -> bool {
-    value.as_object().is_some_and(|object| {
-        object.len() == 1 && object.get("__docker_lens_redacted__") == Some(&Value::Bool(true))
-    })
 }
 
 fn field_value<'a>(
@@ -714,12 +781,15 @@ fn devices(value: &Value) -> Result<Vec<DeviceObservation>, DecodeError> {
         .collect()
 }
 
-fn configured_mounts(value: &Value) -> Result<Vec<ConfiguredMountObservation>, DecodeError> {
+fn configured_mounts(
+    value: &Value,
+    mut tmpfs_modes: Option<&mut Vec<Observed<u32>>>,
+) -> Result<Vec<ConfiguredMountObservation>, DecodeError> {
     array(value, FieldPath::RuntimeMount)?
         .iter()
         .map(|item| {
             object(item, FieldPath::RuntimeMount)?;
-            Ok(ConfiguredMountObservation {
+            let mount = ConfiguredMountObservation {
                 kind: string_field(item, &["Type"], FieldPath::RuntimeMount, Origin::Effective)?,
                 source: string_field(
                     item,
@@ -757,7 +827,23 @@ fn configured_mounts(value: &Value) -> Result<Vec<ConfiguredMountObservation>, D
                     FieldPath::RuntimeMount,
                     Origin::Effective,
                 )?,
-            })
+            };
+            if let Some(modes) = tmpfs_modes.as_deref_mut() {
+                modes.push(observed(
+                    item,
+                    &["TmpfsOptions", "Mode"],
+                    FieldPath::RuntimeMount,
+                    Origin::Effective,
+                    |value| {
+                        let mode = value
+                            .as_u64()
+                            .ok_or(DecodeError::InvalidShape(FieldPath::RuntimeMount))?;
+                        u32::try_from(mode)
+                            .map_err(|_| DecodeError::InvalidValue(FieldPath::RuntimeMount))
+                    },
+                )?);
+            }
+            Ok(mount)
         })
         .collect()
 }
@@ -1019,7 +1105,10 @@ fn restart_policy(value: &Value) -> Result<RestartPolicy, DecodeError> {
     })
 }
 
-fn runtime(root: &Value) -> Result<RuntimeObservation, DecodeError> {
+fn runtime(
+    root: &Value,
+    tmpfs_modes: Option<&mut Vec<Observed<u32>>>,
+) -> Result<RuntimeObservation, DecodeError> {
     let effective = Origin::Effective;
     let string_array = |path: &[&str], field| {
         observed(root, path, field, effective, |value| {
@@ -1120,7 +1209,7 @@ fn runtime(root: &Value) -> Result<RuntimeObservation, DecodeError> {
             &["HostConfig", "Mounts"],
             FieldPath::RuntimeMount,
             effective,
-            configured_mounts,
+            |mounts| configured_mounts(mounts, tmpfs_modes),
         )?,
         volumes_from: string_array(&["HostConfig", "VolumesFrom"], FieldPath::RuntimeMount)?,
         devices: observed(
@@ -1161,7 +1250,11 @@ fn container_summary(root: &Value) -> Result<ContainerSummary, DecodeError> {
     })
 }
 
-fn container(root: &Value, reference: ResourceRef) -> Result<ContainerObservation, DecodeError> {
+fn container(
+    root: &Value,
+    reference: ResourceRef,
+    tmpfs_modes: Option<&mut Vec<Observed<u32>>>,
+) -> Result<ContainerObservation, DecodeError> {
     object(root, FieldPath::Other)?;
     Ok(ContainerObservation {
         reference,
@@ -1281,7 +1374,7 @@ fn container(root: &Value, reference: ResourceRef) -> Result<ContainerObservatio
             Origin::Effective,
             restart_policy,
         )?,
-        runtime: runtime(root)?,
+        runtime: runtime(root, tmpfs_modes)?,
     })
 }
 
@@ -1432,6 +1525,26 @@ fn listed_id(item: &Value, field: FieldPath, key: &str) -> Result<String, Decode
 /// Decode a completed capture. A completed capture can be caller-supplied and
 /// is not itself proof of daemon contact or an atomic daemon snapshot.
 pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError> {
+    decode(capture, None)
+}
+
+/// Decode the capture with the effective mode of each configured mount.
+/// A present malformed mode is rejected when this view is requested.
+pub fn decode_capture_with_mount_details(
+    capture: &Capture,
+) -> Result<DecodedInventoryWithMountDetails, DecodeError> {
+    let mut tmpfs_modes = Vec::new();
+    let inventory = decode(capture, Some(&mut tmpfs_modes))?;
+    Ok(DecodedInventoryWithMountDetails {
+        inventory,
+        tmpfs_modes,
+    })
+}
+
+fn decode(
+    capture: &Capture,
+    mut tmpfs_modes: Option<&mut Vec<Vec<Observed<u32>>>>,
+) -> Result<DecodedInventory, DecodeError> {
     if capture.exchanges().len() > MAX_COLLECTION_ITEMS {
         return Err(DecodeError::CollectionTooLarge);
     }
@@ -1465,6 +1578,9 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
         std::array::from_fn(|_| HashSet::new());
     let mut inspected_containers_by_ref = HashMap::new();
     let mut selected_from_list: Option<HashSet<String>> = None;
+    let mut expected_related = capture.selector().map(RelatedResources::for_selector);
+    let mut inspected_related = RelatedResources::default();
+    let mut container_list_seen = false;
     let mut version_seen = false;
     let mut info_seen = false;
     for exchange in capture.exchanges() {
@@ -1592,9 +1708,10 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
                 }
             }
             ReadRequest::ListContainers => {
-                if selected_from_list.is_some() {
+                if capture.selector().is_some() && container_list_seen {
                     return Err(DecodeError::ConflictingFacts);
                 }
+                container_list_seen = true;
                 if let Some(
                     selector @ (Selector::ContainerNames(_)
                     | Selector::NamePrefix(_)
@@ -1670,13 +1787,38 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
                 if !seen_resources.insert((kind, reference)) {
                     return Err(DecodeError::DuplicateResource);
                 }
+                if let Some(expected) = &mut expected_related {
+                    match exchange.request() {
+                        ReadRequest::InspectContainer(_) => expected
+                            .include_container(&body)
+                            .map_err(|_| DecodeError::IncompleteInventory)?,
+                        ReadRequest::InspectNetwork(id) => {
+                            inspected_related.networks.insert(
+                                id.clone(),
+                                capture.network_name_fallbacks().contains(&reference),
+                            );
+                        }
+                        ReadRequest::InspectVolume(name) => {
+                            inspected_related.volumes.insert(name.clone());
+                        }
+                        _ => unreachable!("inspect request matched above"),
+                    }
+                }
                 inspected_ids[kind].insert(id.to_owned());
                 if kind == 0 {
                     inspected_containers_by_ref.insert(reference, id.to_owned());
                 }
                 match kind {
                     0 => {
-                        let container = container(&body, reference)?;
+                        let mut modes = Vec::new();
+                        let container = container(
+                            &body,
+                            reference,
+                            tmpfs_modes.is_some().then_some(&mut modes),
+                        )?;
+                        if let Some(details) = tmpfs_modes.as_deref_mut() {
+                            details.push(modes);
+                        }
                         if let Some(mounts) = container.mounts.value() {
                             for (index, mount) in mounts.iter().enumerate() {
                                 if mount.kind == MountKind::Other
@@ -1793,6 +1935,44 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
                     .is_none_or(|id| !listed_ids[0].contains(id)))
     }) {
         return Err(DecodeError::IncompleteInventory);
+    }
+    if let Some((selector, expected)) = capture.selector().zip(expected_related) {
+        let binding = selector.root_binding();
+        let root_inspections = match binding.0 {
+            RootKind::Container => result.containers.len(),
+            RootKind::Network => result.networks.len(),
+            RootKind::Volume => result.volumes.len(),
+        };
+        let uses_list = matches!(
+            selector,
+            Selector::Discovery
+                | Selector::ContainerNames(_)
+                | Selector::NamePrefix(_)
+                | Selector::Label { .. }
+                | Selector::AllContainers
+        );
+        if inspected_related != expected
+            || container_list_seen != uses_list
+            || result.selected_roots.len() != root_inspections
+            || result.selected_roots.len() != capture.bounds().selected_resources
+            || result
+                .selected_roots
+                .iter()
+                .any(|root| (root.kind, root.reason) != binding)
+            || (binding.0 != RootKind::Container || matches!(selector, Selector::Discovery))
+                && !result.containers.is_empty()
+        {
+            return Err(DecodeError::IncompleteInventory);
+        }
+        if let Selector::ContainerIds(ids) = selector {
+            let expected: HashSet<_> = ids
+                .iter()
+                .map(crate::acquisition::NativeId::as_str)
+                .collect();
+            if expected != inspected_ids[0].iter().map(String::as_str).collect() {
+                return Err(DecodeError::IncompleteInventory);
+            }
+        }
     }
     if (0..3).any(|kind| {
         !(capture.discovery_only() && kind == 0)
@@ -2305,6 +2485,188 @@ mod selector_replay_tests {
     use crate::acquisition::{Budget, Limits, NativeId, SelectionReason};
     use crate::evidence::HttpStatus;
     use std::time::Duration;
+
+    fn replay_fixture(
+        selector: Option<Selector>,
+        exchanges: Vec<(ReadRequest, Option<ResourceRef>, &str)>,
+        roots: Vec<ResourceRef>,
+        fallbacks: HashSet<ResourceRef>,
+    ) -> Capture {
+        let limits = Limits {
+            max_requests: 16,
+            max_selected_resources: 8,
+            max_expansions: 8,
+            max_response_bytes: 4096,
+            max_total_bytes: 8192,
+            max_elapsed: Duration::from_secs(2),
+        };
+        let mut budget = Budget::new(limits).unwrap();
+        let api = ApiVersion::new(NonZeroU16::new(1).unwrap(), 49);
+        budget.record_selection(roots.len()).unwrap();
+        for (request, resource, body) in exchanges {
+            budget.record_request(request, resource, Some(api)).unwrap();
+            budget
+                .read_response(HttpStatus::new(200).unwrap(), body.as_bytes())
+                .unwrap();
+        }
+        let capture = budget
+            .into_capture()
+            .unwrap()
+            .with_network_name_fallbacks(fallbacks);
+        if let Some(selector) = selector {
+            let (kind, reason) = selector.root_binding();
+            capture
+                .with_selected_roots(
+                    roots
+                        .into_iter()
+                        .map(|resource| SelectedRoot {
+                            resource,
+                            kind,
+                            reason,
+                        })
+                        .collect(),
+                )
+                .with_selector(selector)
+        } else {
+            capture
+        }
+    }
+
+    #[test]
+    fn scoped_replay_requires_referenced_network_and_volume_but_not_unselected_peer() {
+        let selected = "a".repeat(64);
+        let peer = "b".repeat(64);
+        let network = "c".repeat(64);
+        let list = format!(
+            r#"[{{"Id":"{selected}","Names":["/app"]}},{{"Id":"{peer}","Names":["/peer"]}}]"#
+        );
+        let container = format!(
+            r#"{{"Id":"{selected}","NetworkSettings":{{"Networks":{{"shared":{{"NetworkID":""}}}}}},"Mounts":[{{"Type":"volume","Name":"data"}}]}}"#
+        );
+        let network_body = format!(r#"{{"Id":"{network}","Name":"shared"}}"#);
+        for (scoped, has_network, has_volume, extra_volume, correct_lookup, success) in [
+            (true, true, true, false, true, true),
+            (true, false, true, false, true, false),
+            (true, true, false, false, true, false),
+            (true, true, true, true, true, false),
+            (true, true, true, false, false, false),
+            (false, false, false, false, true, true),
+        ] {
+            let root = ResourceRef::new(1);
+            let mut rows = vec![
+                (ReadRequest::ListContainers, None, list.as_str()),
+                (
+                    ReadRequest::InspectContainer(NativeId::new(selected.clone()).unwrap()),
+                    Some(root),
+                    container.as_str(),
+                ),
+            ];
+            let mut fallbacks = HashSet::new();
+            if has_network {
+                let reference = ResourceRef::new(2);
+                let lookup = if correct_lookup {
+                    fallbacks.insert(reference);
+                    "shared"
+                } else {
+                    network.as_str()
+                };
+                rows.push((
+                    ReadRequest::InspectNetwork(NativeId::new(lookup.to_owned()).unwrap()),
+                    Some(reference),
+                    &network_body,
+                ));
+            }
+            if has_volume {
+                rows.push((
+                    ReadRequest::InspectVolume(NativeId::new("data".to_owned()).unwrap()),
+                    Some(ResourceRef::new(3)),
+                    r#"{"Name":"data"}"#,
+                ));
+            }
+            if extra_volume {
+                rows.push((
+                    ReadRequest::InspectVolume(NativeId::new("unrelated".to_owned()).unwrap()),
+                    Some(ResourceRef::new(4)),
+                    r#"{"Name":"unrelated"}"#,
+                ));
+            }
+            let selector = scoped
+                .then(|| Selector::ContainerNames(vec![NativeId::new("app".to_owned()).unwrap()]));
+            let capture = replay_fixture(selector, rows, vec![root], fallbacks);
+            let decoded = decode_capture(&capture);
+            if success {
+                let decoded = decoded.unwrap();
+                assert_eq!(decoded.containers.len(), 1);
+                assert_eq!(decoded.discovered_containers.len(), 2);
+                assert_eq!(decoded.networks.len(), usize::from(has_network));
+                assert_eq!(decoded.volumes.len(), usize::from(has_volume));
+            } else {
+                assert_eq!(decoded.unwrap_err(), DecodeError::IncompleteInventory);
+            }
+        }
+    }
+
+    #[test]
+    fn scoped_replay_redacted_reference_collections_add_no_lookup() {
+        let selected = "a".repeat(64);
+        let body = format!(
+            r#"{{"Id":"{selected}","NetworkSettings":{{"Networks":{{"__docker_lens_redacted__":true}}}},"Mounts":{{"__docker_lens_redacted__":true}}}}"#
+        );
+        let selector = Selector::ContainerIds(vec![NativeId::new(selected.clone()).unwrap()]);
+        let root = ResourceRef::new(1);
+        let capture = replay_fixture(
+            Some(selector),
+            vec![(
+                ReadRequest::InspectContainer(NativeId::new(selected).unwrap()),
+                Some(root),
+                &body,
+            )],
+            vec![root],
+            HashSet::new(),
+        );
+        let decoded = decode_capture(&capture).unwrap();
+        assert!(decoded.networks.is_empty() && decoded.volumes.is_empty());
+        assert_eq!(
+            decoded.containers[0].networks.availability,
+            Availability::Redacted
+        );
+        assert_eq!(
+            decoded.containers[0].mounts.availability,
+            Availability::Redacted
+        );
+    }
+
+    #[test]
+    fn scoped_replay_distinguishes_explicit_resource_roots_from_list_metadata() {
+        let network = NativeId::new("a".repeat(64)).unwrap();
+        let name = NativeId::new("data".to_owned()).unwrap();
+        let network_body = format!(r#"{{"Id":"{}","Name":"isolated"}}"#, network.as_str());
+        let root = ResourceRef::new(1);
+        for (selector, request, body, kind) in [
+            (
+                Selector::NetworkIds(vec![network.clone()]),
+                ReadRequest::InspectNetwork(network),
+                network_body.as_str(),
+                RootKind::Network,
+            ),
+            (
+                Selector::VolumeNames(vec![name.clone()]),
+                ReadRequest::InspectVolume(name),
+                r#"{"Name":"data"}"#,
+                RootKind::Volume,
+            ),
+        ] {
+            let capture = replay_fixture(
+                Some(selector),
+                vec![(request, Some(root), body)],
+                vec![root],
+                HashSet::new(),
+            );
+            let decoded = decode_capture(&capture).unwrap();
+            assert!(decoded.discovered_containers.is_empty());
+            assert_eq!(decoded.selected_roots[0].kind, kind);
+        }
+    }
 
     #[test]
     fn replay_rejects_uninspected_matching_prefix_peer() {

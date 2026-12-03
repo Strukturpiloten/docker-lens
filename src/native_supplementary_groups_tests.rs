@@ -1,4 +1,4 @@
-//! Registered source-only supplementary-groups-v1 lifecycle child, invocation 25.
+//! Registered source-only supplementary-groups-v2 lifecycle child, invocation 25.
 //! Only closed unadmitted observations; no capability or catalogue admission.
 
 use super::*;
@@ -6,13 +6,31 @@ use crate::observation::{Availability, Origin};
 use crate::target::ContainerUser;
 use std::collections::BTreeMap;
 
-const CONTRACT: &str = "supplementary-groups-v1";
-const FILENAME: &str = "supplementary-groups-v1.json";
-const CASES: [(&str, &[u32]); 3] = [
-    ("omitted", &[]),
-    ("one", &[23456]),
-    ("pair", &[23456, 34567]),
+const CONTRACT: &str = "supplementary-groups-v2";
+const FILENAME: &str = "supplementary-groups-v2.json";
+const CASES: [(&str, &[&str], &[u32]); 5] = [
+    ("omitted", &[], &[]),
+    ("one", &["23456"], &[23456]),
+    ("pair", &["23456", "34567"], &[23456, 34567]),
+    ("named", &["daemon"], &[1]),
+    ("mixed", &["daemon", "34567"], &[1, 34567]),
 ];
+const UNKNOWN_GROUP: &str = "dl-sg-unknown-group";
+const UNKNOWN_SLOT: usize = CASES.len() * 2;
+const OWNER_SLOTS: usize = UNKNOWN_SLOT + 1;
+const ORIGINAL_ACQUISITION_SLOTS: usize = 6;
+
+fn requested_groups(index: usize) -> &'static [&'static str] {
+    if index == UNKNOWN_SLOT {
+        &[UNKNOWN_GROUP]
+    } else {
+        CASES[index / 2].1
+    }
+}
+
+fn first_file_gid(index: usize) -> u32 {
+    if index / 2 >= 3 { 1 } else { 23456 }
+}
 const BODY_ALLOWANCE: usize = 512 * 1024;
 // Every redirect is executed by the nonroot PID1 shell itself. Braces do not
 // fork a permission oracle; command substitution is only used to READ errors.
@@ -54,7 +72,7 @@ test -f /dl-sg/ready || exit 62
 mv /tmp/dl-sg-report.tmp /tmp/dl-sg-report || exit 63
 while :; do sleep 1; done"#;
 
-const PREPARE: &str = r#"set -eu; test "$(id -u)" = 0; test "$(id -g)" = 0
+const PREPARE: &str = r#"set -eu; first_gid=$1; test "$(id -u)" = 0; test "$(id -g)" = 0
 test ! -e /dl-sg; test ! -L /dl-sg
 test ! -e /tmp/dl-sg-report; test ! -L /tmp/dl-sg-report
 test ! -e /tmp/dl-sg-report.tmp; test ! -L /tmp/dl-sg-report.tmp
@@ -62,16 +80,16 @@ test ! -e /tmp/dl-sg-first-error; test ! -L /tmp/dl-sg-first-error
 test ! -e /tmp/dl-sg-second-error; test ! -L /tmp/dl-sg-second-error
 mkdir /dl-sg; chown 0:0 /dl-sg; chmod 0755 /dl-sg
 printf '%s' sg-baseline-one >/dl-sg/first; printf '%s' sg-baseline-two >/dl-sg/second
-chown 0:23456 /dl-sg/first; chown 0:34567 /dl-sg/second; chmod 0660 /dl-sg/first /dl-sg/second
-test "$(stat -c %u:%g:%a /dl-sg/first)" = 0:23456:660
+chown "0:$first_gid" /dl-sg/first; chown 0:34567 /dl-sg/second; chmod 0660 /dl-sg/first /dl-sg/second
+test "$(stat -c %u:%g:%a /dl-sg/first)" = "0:$first_gid:660"
 test "$(stat -c %u:%g:%a /dl-sg/second)" = 0:34567:660
 printf '%s' ready >/dl-sg/ready"#;
 
-const COLLECT: &str = r#"set -eu; test "$(id -u)" = 0; test "$(id -g)" = 0
+const COLLECT: &str = r#"set -eu; first_gid=$1; test "$(id -u)" = 0; test "$(id -g)" = 0
 for n in $(seq 1 100); do if [ -f /tmp/dl-sg-report ]; then break; fi; sleep 0.05; done
 test -f /tmp/dl-sg-report; test ! -L /tmp/dl-sg-report
 test "$(stat -c %u:%g:%a /dl-sg)" = 0:0:755
-test "$(stat -c %u:%g:%a /dl-sg/first)" = 0:23456:660
+test "$(stat -c %u:%g:%a /dl-sg/first)" = "0:$first_gid:660"
 test "$(stat -c %u:%g:%a /dl-sg/second)" = 0:34567:660
 cat /tmp/dl-sg-report
 while read -r key rest; do
@@ -115,8 +133,8 @@ fn create_group_fixture(run: &mut HealthRun, index: usize) {
         run.inspect(&run.names[index], false).0 == 404,
         "fresh supplementary fixture name"
     );
-    let groups = CASES[index / 2].1;
-    if index.is_multiple_of(2) {
+    let groups = requested_groups(index);
+    if index.is_multiple_of(2) && index != UNKNOWN_SLOT {
         let mut args = vec![
             "create".into(),
             "--name".into(),
@@ -168,7 +186,7 @@ fn create_group_fixture(run: &mut HealthRun, index: usize) {
             user: Some(ContainerUser::new(b"12345:3456".to_vec()).unwrap()),
             group_add: groups
                 .iter()
-                .map(|group| ContainerUser::new(group.to_string().into_bytes()).unwrap())
+                .map(|group| ContainerUser::new(group.as_bytes().to_vec()).unwrap())
                 .collect(),
             ..ContainerSettings::default()
         },
@@ -184,9 +202,16 @@ fn create_group_fixture(run: &mut HealthRun, index: usize) {
         serde_json::from_slice(DockerApiRenderer.render(&graph).unwrap().bytes()).unwrap();
     let path = format!("/v{}/containers/create?name={}", run.api, run.names[index]);
     let mut body = json!({"Image":run.base,"User":"12345:3456","Cmd":["sh","-c",GROUP_PROCESS],"Labels":{(OWNER):run.run},"HostConfig":{}});
-    if !groups.is_empty() {
-        body["HostConfig"]["GroupAdd"] =
-            json!(groups.iter().map(u32::to_string).collect::<Vec<_>>());
+    if let Some(expected) = match index / 2 {
+        0 => None,
+        1 => Some(json!(["23456"])),
+        2 => Some(json!(["23456", "34567"])),
+        3 => Some(json!(["daemon"])),
+        4 => Some(json!(["daemon", "34567"])),
+        5 => Some(json!(["dl-sg-unknown-group"])),
+        _ => panic!("closed supplementary request case"),
+    } {
+        body["HostConfig"]["GroupAdd"] = expected;
     }
     assert!(
         request == json!({"method":"POST","path":path,"body":body}),
@@ -232,17 +257,12 @@ fn configured_groups(run: &HealthRun, index: usize, image: &Value) -> GroupState
         value["Mounts"].as_array().is_some_and(Vec::is_empty),
         "only internal supplementary files"
     );
-    let groups = CASES[index / 2].1;
+    let groups = requested_groups(index);
     match value["HostConfig"].get("GroupAdd") {
         None if groups.is_empty() => GroupState::Missing,
         Some(Value::Null) if groups.is_empty() => GroupState::Null,
         Some(Value::Array(items)) if groups.is_empty() && items.is_empty() => GroupState::Empty,
-        Some(items)
-            if !groups.is_empty()
-                && *items == json!(groups.iter().map(u32::to_string).collect::<Vec<_>>()) =>
-        {
-            GroupState::Present
-        }
+        Some(items) if !groups.is_empty() && *items == json!(groups) => GroupState::Present,
         _ => panic!("exact native supplementary list with truthful omitted availability"),
     }
 }
@@ -310,6 +330,8 @@ fn effect(run: &HealthRun, index: usize) -> Value {
             "sh".into(),
             "-c".into(),
             PREPARE.into(),
+            "sh".into(),
+            first_file_gid(index).to_string(),
         ],
     );
     assert!(prepared.is_empty(), "quiet root supplementary setup");
@@ -323,6 +345,8 @@ fn effect(run: &HealthRun, index: usize) -> Value {
             "sh".into(),
             "-c".into(),
             COLLECT.into(),
+            "sh".into(),
+            first_file_gid(index).to_string(),
         ],
     );
     let record = words(&bytes).unwrap_or_else(|| panic!("closed worker supplementary receipt"));
@@ -353,12 +377,17 @@ fn effect(run: &HealthRun, index: usize) -> Value {
         .filter(|group| *group != 3456)
         .collect();
     assert!(
-        extra == CASES[index / 2].1,
+        extra == CASES[index / 2].2,
         "exact finite supplementary membership apart from optional primary GID"
     );
     let mut files = Vec::new();
     for (name, gid, baseline, canary) in [
-        ("first", 23456, "sg-baseline-one", "sg-worker-one"),
+        (
+            "first",
+            first_file_gid(index),
+            "sg-baseline-one",
+            "sg-worker-one",
+        ),
         ("second", 34567, "sg-baseline-two", "sg-worker-two"),
     ] {
         let observation = &record[name];
@@ -390,6 +419,191 @@ fn effect(run: &HealthRun, index: usize) -> Value {
         "root_exec_scope":"setup_and_readback_only","files":files})
 }
 
+fn fixture_group_database(bytes: &[u8]) -> bool {
+    if bytes.len() > 4096 || !bytes.ends_with(b"\n") || !bytes.is_ascii() || bytes.contains(&0) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut daemon = false;
+    for line in text.lines() {
+        let fields: Vec<_> = line.split(':').collect();
+        match fields[0] {
+            UNKNOWN_GROUP => return false,
+            "daemon" => {
+                if daemon || fields.len() != 4 || fields[2] != "1" {
+                    return false;
+                }
+                daemon = true;
+            }
+            _ => {}
+        }
+    }
+    daemon
+}
+
+fn unknown_group_error(lane: &str, engine: &str, api: &str, package: &str, message: &str) -> bool {
+    // The pinned Debian docker.io binary links its package's Built-Using runc.
+    // The exact upstream Engine release uses the vendored moby/sys resolver.
+    match (lane, engine, api, package) {
+        (
+            "debian11-rootful" | "debian11-rootless",
+            "20.10.5" | "20.10.5+dfsg1",
+            "1.41",
+            "20.10.5+dfsg1-1+deb11u2",
+        ) => message == "Unable to find group dl-sg-unknown-group",
+        ("upstream-rootful" | "upstream-rootless", "29.8.1", "1.56", "") => {
+            message == "unable to find group dl-sg-unknown-group: no matching entries in group file"
+        }
+        _ => false,
+    }
+}
+
+fn unknown_start_refusal(run: &mut HealthRun, image: &Value) -> Value {
+    let package = required("NATIVE_DOCKER_PACKAGE");
+    let index = UNKNOWN_SLOT;
+    create_group_fixture(run, index);
+    let id = run.ids[index].as_deref().unwrap();
+    let inspect = || {
+        let (status, value) = run.inspect(id, false);
+        assert!(
+            status == 200
+                && owned(run, &value, index, Some(id))
+                && value["Image"] == image["id"]
+                && value["Config"]["User"] == "12345:3456"
+                && value["Config"]["Cmd"] == json!(["sh", "-c", GROUP_PROCESS])
+                && value["HostConfig"]["GroupAdd"] == json!([UNKNOWN_GROUP])
+                && value["Mounts"].as_array().is_some_and(Vec::is_empty)
+                && value["State"]["Running"] == false
+                && value["State"]["Pid"] == 0
+                && value["State"]["Restarting"] == false
+                && value["State"]["OOMKilled"] == false
+                && value["RestartCount"] == 0,
+            "owned never-running supplementary negative"
+        );
+        value
+    };
+    let before = inspect();
+    assert!(
+        before["State"]["Status"] == "created"
+            && before["State"]["Error"] == ""
+            && before["State"]["StartedAt"] == "0001-01-01T00:00:00Z",
+        "fresh supplementary negative"
+    );
+    let status = run
+        .api(
+            "POST",
+            &format!("/v{}/containers/{id}/start", run.api),
+            None,
+            false,
+        )
+        .0;
+    let after = inspect();
+    assert!(
+        status == 500
+            && after["State"]["StartedAt"] == before["State"]["StartedAt"]
+            && after["State"]["Error"].as_str().is_some_and(|message| {
+                unknown_group_error(&run.lane, &run.engine, &run.api, &package, message)
+            }),
+        "ordinary Engine start refuses precisely the unknown supplementary group"
+    );
+    json!({"id":id,"name":run.names[index],"owner":run.run,"image_id":image["id"],
+        "wire":"literal_rendered","start_http_status":status,"reason":"unknown_image_group",
+        "never_started":true,"cleanup":"absent"})
+}
+
+#[test]
+fn supplementary_group_resolution_and_negative_reason_are_bounded() {
+    assert!(fixture_group_database(b"root:x:0:\ndaemon:x:1:\n"));
+    assert!(!fixture_group_database(b"daemon:x:2:\n"));
+    assert!(!fixture_group_database(b"daemon:x:1:\ndaemon:x:1:\n"));
+    assert!(!fixture_group_database(
+        b"daemon:x:1:\ndl-sg-unknown-group:x:2:\n"
+    ));
+}
+
+#[test]
+fn supplementary_unknown_reason_matches_only_its_pinned_engine_profile() {
+    let short = "Unable to find group dl-sg-unknown-group";
+    let long = "unable to find group dl-sg-unknown-group: no matching entries in group file";
+    let debian_package = "20.10.5+dfsg1-1+deb11u2";
+    for (lane, engine, api, package, expected, other) in [
+        (
+            "debian11-rootful",
+            "20.10.5",
+            "1.41",
+            debian_package,
+            short,
+            long,
+        ),
+        (
+            "debian11-rootless",
+            "20.10.5+dfsg1",
+            "1.41",
+            debian_package,
+            short,
+            long,
+        ),
+        ("upstream-rootful", "29.8.1", "1.56", "", long, short),
+        ("upstream-rootless", "29.8.1", "1.56", "", long, short),
+    ] {
+        let accepts = |message: &str| unknown_group_error(lane, engine, api, package, message);
+        assert!(accepts(expected));
+        assert!(!accepts(other));
+        assert!(!accepts("No space left on device"));
+        assert!(!accepts("Unable to find group dl-sg-unknown-group-other"));
+        assert!(!accepts(
+            "unable to find group other: no matching entries in group file"
+        ));
+        assert!(!accepts(&format!("arbitrary prefix: {expected}")));
+        assert!(!accepts(&format!("{expected:?}")));
+        assert!(!accepts(&format!("{expected}\n")));
+    }
+    assert!(!unknown_group_error(
+        "debian11-rootful",
+        "20.10.5+dfsg1",
+        "1.41",
+        "20.10.5+dfsg1-1+deb11u1",
+        short,
+    ));
+    assert!(!unknown_group_error(
+        "debian11-rootful",
+        "20.10.6",
+        "1.41",
+        debian_package,
+        short
+    ));
+    assert!(!unknown_group_error(
+        "upstream-rootless",
+        "29.8.0",
+        "1.56",
+        "",
+        long
+    ));
+    assert!(!unknown_group_error(
+        "upstream-rootless",
+        "29.8.1",
+        "1.49",
+        "",
+        long
+    ));
+    assert!(!unknown_group_error(
+        "upstream-rootless",
+        "29.8.1",
+        "1.56",
+        debian_package,
+        long
+    ));
+    assert!(!unknown_group_error(
+        "debian11-unknown",
+        "20.10.5",
+        "1.41",
+        debian_package,
+        short
+    ));
+}
+
 fn acquisition(run: &HealthRun, states: &[GroupState], outer_backend: SourceOuterBackend) -> Value {
     let calls = run.calls.get().checked_add(16).unwrap();
     let bytes = run.bytes.get().checked_add(BODY_ALLOWANCE).unwrap();
@@ -397,16 +611,13 @@ fn acquisition(run: &HealthRun, states: &[GroupState], outer_backend: SourceOute
         outer_backend.final_snapshot_room(calls, bytes, 2),
         "supplementary capture and final ordinary snapshots reserve"
     );
-    let elapsed = run
-        .remaining()
-        .checked_sub(Duration::from_secs(46))
-        .filter(|left| !left.is_zero())
-        .unwrap_or_else(|| panic!("supplementary original cleanup cutoff"));
+    let elapsed = run.acquisition_remaining();
     run.calls.set(calls);
     run.bytes.set(bytes);
     let ids = run
         .ids
         .iter()
+        .take(ORIGINAL_ACQUISITION_SLOTS)
         .map(|id| NativeId::new(id.as_ref().unwrap().clone()).unwrap())
         .collect();
     let capture = acquire(
@@ -487,12 +698,12 @@ fn acquisition(run: &HealthRun, states: &[GroupState], outer_backend: SourceOute
             "truthful decoded supplementary availability"
         );
         if let Some(values) = groups.value() {
-            let expected: Vec<_> = CASES[index / 2].1.iter().map(u32::to_string).collect();
+            let expected = requested_groups(index);
             assert!(
                 values
                     .iter()
                     .map(|value| value.as_bytes())
-                    .eq(expected.iter().map(String::as_bytes)),
+                    .eq(expected.iter().map(|value| value.as_bytes())),
                 "decoded supplementary group bytes agree"
             );
         } else {
@@ -542,12 +753,17 @@ fn live_supplementary_groups_match_engine() {
     );
     run.names = CASES
         .into_iter()
-        .flat_map(|(case, _)| {
+        .flat_map(|(case, _, _)| {
             ["oracle", "rendered"].map(|role| format!("dl-sg-{}-{case}-{role}", run.run))
         })
+        .chain(std::iter::once(format!(
+            "dl-sg-{}-unknown-rendered",
+            run.run
+        )))
         .collect();
-    run.ids = vec![None; 6];
-    run.attempted = vec![false; 6];
+    run.ids = vec![None; OWNER_SLOTS];
+    run.attempted = vec![false; OWNER_SLOTS];
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
     let owner = BoundOuterCleanupOwner::bind(&run);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_context");
@@ -578,7 +794,26 @@ fn live_supplementary_groups_match_engine() {
         let mut cases = Vec::new();
         let mut states = Vec::new();
         eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_effects");
-        for (case, (name, groups)) in CASES.into_iter().enumerate() {
+        for (case, (name, groups, _)) in CASES.into_iter().enumerate() {
+            if name == "named" {
+                let database = docker(
+                    &run,
+                    &[
+                        "exec".into(),
+                        "--user".into(),
+                        "12345:3456".into(),
+                        run.ids[0].as_ref().unwrap().clone(),
+                        "head".into(),
+                        "-c".into(),
+                        "4097".into(),
+                        "/etc/group".into(),
+                    ],
+                );
+                assert!(
+                    fixture_group_database(&database),
+                    "exact borrowed image group and absent control"
+                );
+            }
             let mut containers = Vec::new();
             for (offset, role) in ["oracle", "rendered"].into_iter().enumerate() {
                 let index = case * 2 + offset;
@@ -597,21 +832,25 @@ fn live_supplementary_groups_match_engine() {
             }
             cases.push(json!({"case":name,"authored_groups":groups,"containers":containers}));
         }
+        let negative = unknown_start_refusal(&mut run, &image);
         eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture");
-        let captured = acquisition(&run, &states, outer_backend);
-        (outer, daemon_uid, image, cases, captured)
+        let captured = acquisition(&run, &states[..ORIGINAL_ACQUISITION_SLOTS], outer_backend);
+        run.finish_borrowed_work();
+        (outer, daemon_uid, image, cases, captured, negative)
     }));
     let before_calls = run.calls.get();
     let before_bytes = run.bytes.get();
     let cleanup_started = Instant::now();
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(cleanup_started));
     eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_cleanup");
     let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
         .unwrap_or(CleanupDisposition::OuterTeardownRequired);
     let cleanup_elapsed = cleanup_started.elapsed();
-    let cleanup_calls = run.calls.get() - before_calls;
-    let cleanup_bytes = run.bytes.get() - before_bytes;
     terminal_cleanup(&mut run, &owner, disposition);
-    let (outer, daemon_uid, image, cases, captured) = require_verified_result(result, disposition);
+    let (outer, daemon_uid, image, cases, captured, negative) =
+        require_verified_result(result, disposition);
+    let (cleanup_calls, cleanup_bytes) =
+        run.begin_borrowed_final(Instant::now(), before_calls, before_bytes);
     assert!(
         !run.image_attempted
             && run.derived_id.is_none()
@@ -625,14 +864,14 @@ fn live_supplementary_groups_match_engine() {
     assert!(
         ordinary_calls
             == (if run.lane.starts_with("debian11-") {
-                75
+                114
             } else {
-                74
+                113
             }) + 2 * outer_backend.snapshot_extra_calls()
             && ordinary_bytes >= BODY_ALLOWANCE + 1 + 2 * outer_backend.snapshot_extra_bytes()
             && ordinary_bytes <= MAX_BYTES - CLEANUP_BYTES
-            && cleanup_calls == 54
-            && cleanup_bytes <= 54 * (8192 + 2048),
+            && cleanup_calls == OWNER_SLOTS * 9
+            && cleanup_bytes <= OWNER_SLOTS * 9 * (8192 + 2048),
         "closed supplementary accounting"
     );
     assert!(
@@ -641,17 +880,19 @@ fn live_supplementary_groups_match_engine() {
             && started.elapsed() <= Duration::from_secs(180),
         "original supplementary deadline"
     );
-    let proof = json!({"schema_version":1,"contract":CONTRACT,"scope":"numeric_nonroot_omitted_one_pair_dac_only","capability_admission":[],"catalogue_admission":false,
+    let proof = json!({"schema_version":2,"contract":CONTRACT,"scope":"numeric_named_mixed_nonroot_dac_and_unknown_start_refusal","capability_admission":[],"catalogue_admission":false,
         "context":{"candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":run.engine,"rendering_api":run.api,
             "acquisition_api":if run.lane.starts_with("debian11-") {"1.41"} else {"1.49"},"mode":if run.mode==DaemonMode::Rootless {"rootless"} else {"rootful"},
             "docker_package":if run.lane.starts_with("debian11-") {"20.10.5+dfsg1-1+deb11u2"} else {""},"fixture_image":run.base,"daemon_uid":daemon_uid,"outer":outer},
         "borrowed_image":{"id":image["id"],"identity":"unchanged","removal":"not_owned"},"cases":cases,"acquisition":captured,
+        "borrowed_group_resolution":{"daemon_gid":1,"unknown_name_absent":true,"read_as_nonroot":true},
+        "unknown_group_start":negative,
         "accounting":{"ordinary_calls":ordinary_calls,"ordinary_bytes":ordinary_bytes,"cleanup_calls":cleanup_calls,"cleanup_bytes":cleanup_bytes,
             "ordinary_elapsed_ns":ordinary_elapsed.as_nanos(),"cleanup_elapsed_ns":cleanup_elapsed.as_nanos(),"elapsed_ns":started.elapsed().as_nanos(),
             "deadline_seconds":180,"cleanup_reserve_seconds":46,"initial_context_acquisition":{"max_requests":16,"max_body_bytes":2097152,"max_elapsed_seconds":15,"accounting":"separate_existing_bound"}},
         "cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_proof");
-    target.publish(&proof);
+    target.publish_before(&proof, run.borrowed_final_cutoff());
 }
 
 #[test]

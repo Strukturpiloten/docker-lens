@@ -1,21 +1,27 @@
 # DockerLens
 
-The [logging source contract](docs/native-logging-contract.md) and
-[ADR 0050](docs/decisions/0050-logging-native-source-proof.md) register logging32
-only after unchanged original29/read, memory30/read and capabilities31/read.
-The current canonical sequence has 32 invocations and eleven delegated owners.
-Six explicit CLI/rendered controls retain exact configured driver/options and
-one actual bounded canary read or closed none refusal. Private validation adds
-no capability/catalogue admission. Final complete review/gates, fresh full32
-four-profile native qualification, actual byte/time fit and cleanup remain due.
-
+The canonical native sequence has 32 invocations and eleven delegated cleanup
+owners. The [logging source contract](docs/native-logging-contract.md) retains
+the six original CLI/rendered controls and adds five slots for omitted,
+explicit-empty, `64k` and `1g` json-file settings. Each slot requires exact
+configuration and one bounded canary read or the closed `none` refusal.
+[ADR 0061](docs/decisions/0061-resource-logging-raw-source-dispositions.md)
+projects the private `logging-v2` result through raw
+`resource-logging-native-source-v2` and the bounded invocation 29 device read
+through raw `device_mapping_source`. Both projections are source-only and
+unadmitted. Fresh exact-candidate four-lane qualification, including actual
+byte and time use and verified cleanup, remains pending.
 
 The current [hostname/resolver contract](docs/native-hostname-contract.md) and
 [ADR 0046](docs/decisions/0046-hostname-resolver-source-proof-v2.md) expand
 invocation 22 under its existing HealthRun/owner with four fresh resolver fixtures,
 while preserving all four hostname controls. Private schema 2/hostname-v2.json
-requires both sections; public hostname-v1, the 19-argument emitter and capability/
-catalogue maps remain unchanged. The original 29 invocation names and readers retain their order; memory30 now
+requires both sections. [ADR 0059](docs/decisions/0059-resolver-raw-source-projection.md)
+projects the two complete resolver groups into current raw evidence after full
+proof validation. Hostname-v1, the 19-argument emitter interface and the reviewed
+catalogue keep their existing contracts. [ADR 0060](docs/decisions/0060-shm-size-supplementary-groups-raw-source-projection.md)
+projects the finite ShmSize and supplementary groups outcomes into current raw evidence.
+The original 29 invocation names and readers retain their order; memory30 now
 appends a ninth owner scope under ADR 0048. Resolver failure can prevent reaching PIDs27.
 PIDs27/read and nofile28/read must succeed before device29/read and memory30/read. Earlier qualification is not reusable;
 source checks and actual combined native byte/time fit remain pending. No resolver
@@ -120,7 +126,7 @@ representations retain their existing behavior.
 
 This is candidate pre-merge rehearsal admission. Production merge, main
 admission and release remain blocked until fresh exact-final-candidate complete
-and four-lane thirty-one-test native gates, fresh independently reviewed volume-only
+and four-lane 32-invocation native gates, fresh independently reviewed volume-only
 consumer rehearsals of all six actual authored fixtures under
 [ADR 0012](docs/decisions/0012-candidate-volume-label-admission.md), and reviewed
 BoxFerry consumers of the actual Nextcloud/Supabase binds and desired external

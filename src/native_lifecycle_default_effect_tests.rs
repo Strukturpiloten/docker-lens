@@ -553,7 +553,7 @@ fn default_raw_availability_refuses_normalizing_malformed_values() {
 
 // Pure controls call the SAME composed predicate used by api(), not a mirrored
 // authorization model. cleaned=true makes even unwinding entirely inert.
-fn allowlist_fixture(lane: &str) -> HealthRun {
+pub(super) fn allowlist_fixture(lane: &str) -> HealthRun {
     let run = "A1B2C3D4";
     let api = if lane.starts_with("debian11-") {
         "1.41"
@@ -561,6 +561,8 @@ fn allowlist_fixture(lane: &str) -> HealthRun {
         "1.56"
     };
     HealthRun {
+        command_clear_phase: None,
+        borrowed_owner_phase: None,
         nofile_command_observation: None,
         run: run.into(),
         lane: lane.into(),

@@ -598,6 +598,8 @@ fn memory_authored_request_matches_the_complete_pinned_api_requests() {
             mode,
         };
         let run = HealthRun {
+            command_clear_phase: None,
+            borrowed_owner_phase: None,
             nofile_command_observation: None,
             run: "Ab12Cd34".into(),
             lane: lane.into(),
@@ -955,6 +957,8 @@ fn memory_supervisor_wait_is_not_interrupted_by_its_release_signal() {
 #[test]
 fn memory_context_retains_the_waited_baseline_failure_before_cleanup() {
     let run = HealthRun {
+        command_clear_phase: None,
+        borrowed_owner_phase: None,
         nofile_command_observation: None,
         run: String::new(),
         lane: String::new(),

@@ -57,13 +57,13 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
         prepare = self.script("PREPARE")
         collect = self.script("COLLECT")
         self.assertIn('test "$(id -u)" = 0; test "$(id -g)" = 0', prepare)
-        self.assertIn('chown 0:23456 /dl-sg/first', prepare)
+        self.assertIn('chown "0:$first_gid" /dl-sg/first', prepare)
         self.assertIn('chown 0:34567 /dl-sg/second', prepare)
         self.assertIn('chmod 0660 /dl-sg/first /dl-sg/second', prepare)
-        for path, gid in (("first", 23456), ("second", 34567)):
-            assertion = f'test "$(stat -c %u:%g:%a /dl-sg/{path})" = 0:{gid}:660'
-            self.assertIn(assertion, prepare)
-            self.assertIn(assertion, collect)
+        for text in ('test "$(stat -c %u:%g:%a /dl-sg/first)" = "0:$first_gid:660"',
+                     'test "$(stat -c %u:%g:%a /dl-sg/second)" = 0:34567:660'):
+            self.assertIn(text, prepare)
+            self.assertIn(text, collect)
         self.assertIn('done </proc/1/status', collect)
         self.assertIn('cat /tmp/dl-sg-report', collect)
         self.assertIn('$(cat /dl-sg/first)', collect)
@@ -77,13 +77,16 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
 
     def test_native_groupadd_omission_and_optional_primary_group_remain_distinct(self):
         source = self.source()
-        self.assertIn('[ ("omitted", &[]), ("one", &[23456]), ("pair", &[23456, 34567]), ]', source)
+        for case in ('("omitted", &[], &[])', '("one", &["23456"], &[23456])',
+                     '("pair", &["23456", "34567"], &[23456, 34567])',
+                     '("named", &["daemon"], &[1])', '("mixed", &["daemon", "34567"], &[1, 34567])'):
+            self.assertIn(case, source)
         self.assertIn('"--group-add".into(), group.to_string()', source)
-        self.assertIn('if !groups.is_empty()', source)
+        self.assertIn('0 => None', source)
         for value in ('GroupState::Missing', 'GroupState::Null', 'GroupState::Empty', 'GroupState::Present'):
             self.assertIn(value, source)
         self.assertIn('filter(|group| *group != 3456)', source)
-        self.assertIn('extra == CASES[index / 2].1', source)
+        self.assertIn('extra == CASES[index / 2].2', source)
         self.assertIn('"primary_gid_in_groups":kernel.contains(&3456)', source)
         self.assertNotIn('assert!(kernel.contains(&3456)', source)
 
@@ -94,7 +97,7 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
         for needle in ('run.calls.set(calls)', 'run.bytes.set(bytes)'):
             self.assertLess(capture.index(needle), capture.index('let capture = acquire('))
         for needle in ('checked_add(16)', 'checked_add(BODY_ALLOWANCE)', 'Selector::ContainerIds(ids)',
-                       'max_selected_resources: 6', 'max_expansions: 8', 'Duration::from_secs(46)', 'Duration::from_secs(10)',
+                       'max_selected_resources: 6', 'max_expansions: 8', 'run.acquisition_remaining()', 'Duration::from_secs(10)',
                        'capture.selected_roots().len() == 6', 'decoded.containers.len() == 6', 'decode_capture(&capture)',
                        'container.runtime.supplementary_groups', 'groups.availability == states[index].availability()',
                        'Origin::Effective', 'Origin::RuntimeAssigned', 'seen.insert(index)', 'container .user .value()',
@@ -109,21 +112,22 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
         contract = (ROOT / 'docs/native-supplementary-groups-contract.md').read_text()
         normalized = ' '.join(contract.split())
         self.assertIn('independently selected backend', normalized)
-        for marker in ('supplementary-groups-v1', 'closed unadmitted observation'):
+        for marker in ('supplementary-groups-v2', 'complete finite singleton into current raw evidence',
+                       'outside compiled catalogue selection'):
             self.assertIn(marker, normalized)
         for requirement in (r'\bmandatory\b[^.]*\binvocation 25\b',
                             r'\bstrict\b[^.]*\breader\b[^.]*\bwithout\b[^.]*\bemission\b',
                             r'\bsynthetic\b[^.]*\bnot\b[^.]*\bnative qualification\b',
-                            r'\bexact-final-candidate\b[^.]*\b26-invocation\b[^.]*\bfour-lane\b',
+                            r'\bexact-candidate\b[^.]*\b32-invocation\b[^.]*\bfour-lane\b',
                             r'\bno\b[^.]*\breviewed catalogue admission\b',
                             r'\bno\b[^.]*\bnative compatibility\b'):
             self.assertRegex(normalized, requirement)
         self.assertNotRegex(normalized, r'\bprepared, unregistered\b')
 
-    def test_exact_six_slot_once_cleanup_and_original_budgets_guard_private_publication(self):
+    def test_exact_eleven_slot_once_cleanup_and_original_budgets_guard_private_publication(self):
         source = self.source()
-        for needle in ('run.ids = vec![None; 6]', 'run.attempted = vec![false; 6]',
-                       'BoundOuterCleanupOwner::bind(&run)', 'cleanup_calls == 54',
+        for needle in ('run.ids = vec![None; OWNER_SLOTS]', 'run.attempted = vec![false; OWNER_SLOTS]',
+                       'BoundOuterCleanupOwner::bind(&run)', 'cleanup_calls == OWNER_SLOTS * 9',
                        'ordinary_bytes <= MAX_BYTES - CLEANUP_BYTES', 'Duration::from_secs(180)',
                        '"accounting":"separate_existing_bound"', '!run.image_attempted && run.derived_id.is_none()'):
             self.assertIn(needle, source)
@@ -136,7 +140,17 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
         terminal = source.index('terminal_cleanup(&mut run, &owner, disposition)')
         verified = source.index('require_verified_result(result, disposition)')
         self.assertLess(terminal, verified)
-        self.assertLess(verified, source.index('target.publish(&proof)'))
+        self.assertLess(source.index('Some(BorrowedOwnerPhase::Work)'),
+                        source.index('BoundOuterCleanupOwner::bind(&run)'))
+        self.assertLess(source.index('Some(BorrowedOwnerPhase::Cleanup(cleanup_started))'),
+                        source.index('cleanup(&mut run)'))
+        for snapshot in ('let before_calls = run.calls.get()', 'let before_bytes = run.bytes.get()'):
+            self.assertLess(source.index(snapshot), source.index('cleanup(&mut run)'))
+        final_phase = source.index('run.begin_borrowed_final(Instant::now(), before_calls, before_bytes)')
+        final_read = source.index('&& image_snapshot(&run) == image && outer_context(&run) == outer')
+        self.assertLess(verified, final_phase)
+        self.assertLess(final_phase, final_read)
+        self.assertLess(final_read, source.index('target.publish_before(&proof, run.borrowed_final_cutoff())'))
         self.assertIn('"capability_admission":[],"catalogue_admission":false', source)
         markers = re.findall(r'eprintln!\("([^"]*)"\)', source)
         self.assertEqual(set(markers), {'DOCKERLENS_NATIVE_CHECK: supplementary_groups_' + item

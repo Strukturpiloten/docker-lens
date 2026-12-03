@@ -964,6 +964,8 @@ fn nofile_fixture_environment_preserves_values_and_refuses_shadowing() {
 
 fn offline_run(socket: String) -> HealthRun {
     HealthRun {
+        command_clear_phase: None,
+        borrowed_owner_phase: None,
         nofile_command_observation: Some(NofileCommandObservation::default()),
         run: String::new(),
         lane: String::new(),
@@ -3179,6 +3181,7 @@ fn case_capture_control_with_maps(
     let mut referenced = [false; 3];
     for index in 0..8 {
         let group = if index < 4 { 0 } else { index / 2 - 1 };
+        let malformed = endpoint_state == "malformed" && index == 4;
         let mut endpoint = json!({"NetworkID":id(group)});
         if group > 0 {
             match endpoint_state {
@@ -3188,7 +3191,7 @@ fn case_capture_control_with_maps(
                 "null" => endpoint["NetworkID"] = Value::Null,
                 "empty" => endpoint["NetworkID"] = json!(""),
                 "redacted" => endpoint["NetworkID"] = json!({"__docker_lens_redacted__":true}),
-                "malformed" => endpoint["NetworkID"] = json!(17),
+                "malformed" if malformed => endpoint["NetworkID"] = json!(17),
                 _ => {}
             }
         }
@@ -3222,6 +3225,10 @@ fn case_capture_control_with_maps(
             referenced[group] = true;
         }
         reply(format!("/v1.49/containers/{:064x}/json", index + 1), body);
+        if malformed {
+            // The fifth selected inspect must refuse before any further GET.
+            return replies;
+        }
     }
     let mut network_replies = Vec::new();
     for (group, &has_reference) in referenced.iter().enumerate() {
@@ -3388,6 +3395,18 @@ fn nofile_case_capture_refuses_crossed_identity_route_and_observed_foreign_membe
         assert!(
             result.is_err() && run.calls.get() == 20 && run.bytes.get() == 524288,
             "contradictory captured evidence cannot produce successful nofile proof"
+        );
+        let expected = if fault == "malformed" {
+            (Some("shape"), Some("container_related"))
+        } else {
+            (None, None)
+        };
+        assert!(
+            (
+                diagnostics.acquisition_error.get(),
+                diagnostics.acquisition_shape.get(),
+            ) == expected,
+            "first refusal for nofile capture fault {fault}"
         );
         println!("nofile case capture fault={fault} refused=true");
         server.finish();

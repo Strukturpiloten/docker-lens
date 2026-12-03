@@ -1,17 +1,18 @@
 # Finite ShmSize source-effect contract
 
-`shm-size-v1` is a recovered lifecycle child for DockerLens #39/#31, appended as mandatory
+`shm-size-v2` is a recovered lifecycle child for DockerLens #39/#31, appended as mandatory
 invocation 24 after the unchanged first 23 and command-clear validator. It has
 its own one-child subshell using the existing outer cleanup owner, without
 changing the original five-child block and separate hostname scope. Mandatory private CLI validation always
-precedes optional public emission. Only a closed unadmitted observation is projected; neither raw capability/shape
-admission nor the compiled catalogue is extended.
+precedes optional public emission. [ADR 0060](decisions/0060-shm-size-supplementary-groups-raw-source-projection.md)
+projects the complete finite singleton into current raw evidence. The compiled
+catalogue retains its reviewed selection.
 Source, synthetic tests and a passing offline gate do not establish native
 qualification. Fresh exact-candidate four-lane execution and independent review
 remain necessary. Host capture is deferred; this source uses only the existing
 disposable native harness, never an ambient daemon or host setting.
 
-## Six finite borrowed-image fixtures
+## Original six borrowed-image controls
 
 Three ordered cases each have independent CLI and literal-rendered roles:
 omitted ShmSize, explicit 1 MiB, and explicit 2 MiB. Each owns one distinct
@@ -55,7 +56,7 @@ After effects, one actual explicit Unix-socket acquisition selects all six
 canonical container IDs. Reserve 16 request units and 512 KiB in the original
 HealthRun counters before I/O. Limits are 16 requests, six selected resources,
 eight expansions, 128 KiB per body, 512 KiB total body bytes and at most
-`min(10s, original remaining time minus 46s)`. There is no per-fixture reset or
+`min(10s, remaining Work allowance)`. There is no per-fixture reset or
 six-fold 512 KiB allowance. All exchanges must succeed, exactly six selected
 roots/decoded IDs must agree with the ledger, and the decoder must retain present,
 effective ShmSize values matching independent statfs. Request APIs are Debian
@@ -75,18 +76,18 @@ counter. Actual wire bytes are not measured. The private proof explicitly record
 this body-only scope and separate framing bounds; no 4 MiB wire claim follows.
 
 The inherited initial `HealthRun::context` acquisition remains a separate bound:
-16 requests, 2 MiB bodies, at most 15 seconds within the original work cutoff.
+16 requests, 2 MiB bodies, at most 15 seconds within the Work cutoff.
 It is not silently counted in the shared captured-command byte total and is not
 repeated for these fixtures.
 
 ## Budgets, ownership and private proof
 
 Keep 400 shared call units/4 MiB captured-output-plus-reserved-body accounting,
-100 calls/2 MiB cleanup reserve, the 46-second ordinary-work cutoff, unchanged
-per-command timers and one once-created 180-second invocation deadline. The
-positive path accounts for 74 upstream/75 Debian Podman ordinary units (76/77 on Docker), including the
-16-unit batch reservation. Actual ordinary bytes must fit 2 MiB. The inherited
-six-slot cleanup uses 54 captures: five ownership/removal/readback captures plus
+100 calls/2 MiB cleanup reserve, the per-command timer and the once-created
+180-second invocation deadline. The original cases accounted for 74 upstream /
+75 Debian Podman ordinary units (76 / 77 on Docker), including the 16-unit
+batch reservation. Actual ordinary bytes must fit 2 MiB. The original
+six-slot cleanup used 54 captures: five ownership/removal/readback captures plus
 four captures across two complete ID/name absence rounds per slot. Its maximum
 stdout/stderr allowance is 54 × 10240 = 552960 bytes, below the reserve. Counts
 alone do not prove elapsed completion: positive publication also requires cleanup
@@ -100,7 +101,7 @@ Transport/ownership/effect/cleanup uncertainty preserves failure, requests the
 existing outer teardown when needed and produces no positive proof. Missing
 evidence is not an unsupported-platform result.
 
-The fixed owner-private direct child `shm-size-v1.json` is published only after
+The fixed owner-private direct child `shm-size-v2.json` is published only after
 verified cleanup and final snapshots. The strict reader uses stable held
 no-follow/single-link 0600 file custody within the independently supplied 0700
 capture directory, closed schemas, duplicate-key/type/range checks and separately
@@ -108,8 +109,8 @@ bound candidate/run/lane/package/API/mode/daemon UID/image/outer context. It
 validates ordered finite cases, exact accounting, isolation/effects and explicit
 empty capability admission/false catalogue admission. IDs, native values and
 payloads remain private; public diagnostics contain only fixed `shm_size_*`
-markers. The closed complete observation remains unadmitted;
-the private protocol and every reviewed record remain unchanged.
+markers. The closed private proof continues to declare empty capability
+admission and false catalogue admission. The v2 private protocol closes the additional comparison below. Reviewed records remain unchanged.
 
 The reader's command-line arguments are the independently supplied capture
 directory, candidate SHA, run token, lane, Engine release, rendering API, daemon
@@ -162,10 +163,39 @@ cleanup reserve is borrowed or counted twice. Existing proof/context schemas,
 deadlines, body/stream/proof caps, once-only cleanup and protected-value
 boundaries remain unchanged.
 
-This recovered source extends the current mandatory sequence to 26 calls in
+The original recovery extended the mandatory sequence to 26 calls in
 five owner scopes: the original five children, hostname alone, then one scope
 per new family. Command-clear remains outside every owner scope. Mandatory
 strict readers run immediately after each new child, even without emission,
-and before the AppArmor non-acceptance barrier. Fresh exact-final-candidate
-26-invocation four-lane qualification and independent review remain required.
+and before the AppArmor non-acceptance barrier. Fresh exact-candidate
+32-invocation four-lane qualification and independent review remain required.
 There is no reviewed catalogue admission or native compatibility claim.
+
+## v2 unaligned configured and effective capacity
+
+Call 24 adds separate CLI and rendered cases for exactly 1,048,577 authored
+bytes. Both requests and owned inspect must retain that exact value. The
+worker reads the actual tmpfs fragment size with `stat -f -c %S` and the
+reported fragment count with `%b`. Expected capacity is the configured bytes
+rounded up to a multiple of that positive reported unit. The effective value
+must match the independently measured geometry, remain stable across both
+observations, and equal the exact payload size after the bounded write
+reports native ENOSPC. The check uses the reported fragment and does not
+assume a 4 KiB host page. Formula provenance comes from Linux tmpfs size
+parsing. [Linux shmem implementation](https://code.googlesource.com/linux/torvalds/linux/+/77dc55a978e69625f9718460012e5ef0172dc4de/mm/shmem.c)
+
+All eight containers participate in the simultaneous isolation control. The
+original six-ID acquisition is unchanged and proves the original decoder cases.
+The unaligned pair uses direct exact inspect, independent guest measurements
+and saturation. Product-decoder coverage of the unaligned case and effects
+for arbitrary sizes, zero and other IPC modes remain deferred.
+
+The v2 totals are 91 Debian / 90 upstream ordinary calls on Podman and 93 / 92
+on Docker, plus 72 owned cleanup captures at most 737,280 bytes. The caps,
+reserves, roster and authority remain the same. Work reserves 46 seconds for
+cleanup and 22 seconds for final authentication and proof publication. Cleanup
+uses at most 46 seconds and preserves the final allowance. The original image
+and outer readbacks follow verified cleanup and share the 22-second final
+window with proof publication. Every window stays within the invocation
+deadline, including the one-second command kill grace. Prior v1 proof files
+cannot qualify the new scope.

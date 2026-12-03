@@ -131,8 +131,10 @@ else:
         self.assertIn('#[path = "native_hostname_tests.rs"]\nmod hostname;',
                       (ROOT / "src/native_lifecycle_tests.rs").read_text())
         emitter_source = (ROOT / "scripts/native-evidence.py").read_text()
-        self.assertIn('read_hostname_proof(capture_dir / HOSTNAME_FILENAME, capture_dir, external_context)', emitter_source)
-        self.assertNotIn('"ContainerHostname": ["ContainerHostname"]', emitter_source)
+        self.assertIn("resolver_shapes = read_resolver_source_shapes(", emitter_source)
+        self.assertIn("capture_dir / HOSTNAME_FILENAME, capture_dir, external_context", emitter_source)
+        self.assertLess(emitter_source.index("resolver_shapes = read_resolver_source_shapes("),
+                        emitter_source.index('"ContainerHostname": ["ContainerHostname"]'))
         protocol = harness[emitter:harness.index('\n  fi\n}', emitter)].replace('\\\n', ' ')
         self.assertEqual(len(shlex.split(protocol)) - 2, 19)
         self.assertNotIn('"$NATIVE_HOSTNAME_PROOF_PATH"', protocol)
@@ -299,7 +301,7 @@ class HostnameEvidenceTests(unittest.TestCase):
     run_emit = external.ExternalNetworkEvidenceTests.run_emit
     emit = external.ExternalNetworkEvidenceTests.emit
 
-    def test_all_lanes_emit_only_closed_unadmitted_observation(self):
+    def test_all_lanes_emit_complete_resolver_and_scoped_hostname_groups(self):
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -311,32 +313,45 @@ class HostnameEvidenceTests(unittest.TestCase):
                 "admission": "unadmitted", "outcome": "omitted_and_explicit_verified",
             })
             external.legacy.assert_canonical_raw_maps(self, record)
-            self.assertNotIn("ContainerHostname", record["capability_outcome"])
-            self.assertNotIn("ContainerHostname", record["admitted_shapes"])
-            for capability in ("DnsServers", "ExtraHosts"):
-                self.assertNotIn(capability, record["capability_outcome"])
-                self.assertNotIn(capability, record["admitted_shapes"])
+            self.assertEqual(record["capability_outcome"]["ContainerHostname"], "available")
+            self.assertEqual(record["admitted_shapes"]["ContainerHostname"], ["ContainerHostname"])
+            scope = record["finite_identity_security_source"]
+            self.assertEqual(scope["contract"], "finite-identity-security-native-source-v1")
+            self.assertEqual(scope["source_admission"], "raw_source_only")
+            self.assertEqual(scope["catalogue_admission"], "unadmitted")
+            self.assertEqual(scope["hostname"], {
+                "omitted": "short_id_matches_configuration_and_process",
+                "explicit": "authored_value_matches_configuration_and_process",
+            })
             for private in ("dl-host-", "dl-hostname-", "configured_hostname", "process_hostname",
                             "daemon_uid", "a" * 64, "f" * 64, "dl-resolver-", "fixture-v4.local", "fixture-v6.local",
                             "nameservers", "host_matches", "configured_dns", "configured_extra_hosts",
-                            "resolver-files-v1", "hostname-v2", SECRET):
+                            "resolver-files-v1", "hostname-v2", "192.0.2.53", "192.0.2.10",
+                            "2001:4860:4860::8888", "2001:db8::10", SECRET):
                 self.assertNotIn(private, raw)
 
     def test_missing_or_invalid_resolver_never_publishes_on_any_lane(self):
         from test_native_hostname_proof import fixture
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
-            for fault in ("missing", "old_private_version", "wrong_nameserver", "duplicate_host"):
+            for fault in ("missing", "old_private_version", "missing_family", "wrong_configured_dns",
+                          "wrong_nameserver", "wrong_configured_host", "duplicate_host", "uncertain_cleanup"):
                 with self.subTest(lane=lane, fault=fault):
                     proof = fixture(lane)
                     if fault == "missing":
                         del proof["resolver"]
                     elif fault == "old_private_version":
                         proof["schema_version"] = 1
-                    elif fault == "wrong_nameserver":
-                        proof["resolver"]["cases"][1]["containers"][0]["nameservers"] = [SECRET]
+                    elif fault == "missing_family":
+                        proof["resolver"]["cases"].pop()
+                    elif fault == "uncertain_cleanup":
+                        proof["cleanup"]["uncertain"] = True
+                    elif fault == "duplicate_host":
+                        proof["resolver"]["cases"][0]["containers"][0]["host_matches"] *= 2
                     else:
-                        record = proof["resolver"]["cases"][0]["containers"][0]
-                        record["host_matches"] *= 2
+                        field = {"wrong_configured_dns": "configured_dns",
+                                 "wrong_nameserver": "nameservers",
+                                 "wrong_configured_host": "configured_extra_hosts"}[fault]
+                        proof["resolver"]["cases"][1]["containers"][0][field] = [SECRET]
                     result, path = self.emit(lane, hostname=proof)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(path.exists())

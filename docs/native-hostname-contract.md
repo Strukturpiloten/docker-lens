@@ -62,6 +62,9 @@ ordered nameserver array and every exact target-alias hosts row as finite
 observations. Missing, duplicate, wrong-address or ambiguous target rows refuse;
 unrelated hosts rows require valid IPs and bounded DNS-style names for every alias,
 but never supply an inferred target mapping. Root-only names are not host aliases.
+ASCII case-insensitive target occurrences enter the target check. The matching
+row must use the exact fixture spelling and carry only that alias. A case
+variant refuses the file even when another row has the expected address.
 Comments cannot supply records. Public diagnostics never include file contents.
 The accepted surrounding grammar is deliberately finite: one bounded DNS-style
 `domain`, bounded DNS-style `search` names (also root/trailing-dot forms), and
@@ -131,7 +134,7 @@ the marker is not proof of completed outer teardown. Final image/outer snapshots
 must match. The existing five-child lifecycle block and all other owner scopes
 retain their authority and obligations.
 
-## Exclusive private v2 and unchanged public projection
+## Exclusive private v2 and raw resolver projection
 
 Only `hostname-v2.json`, private schema_version 2, is accepted for the new
 candidate. Its semantic contract remains `hostname-v1`; a mandatory closed
@@ -153,11 +156,17 @@ The existing 12-argument immediate reader always runs, including without public
 emission; its context comes from independent harness facts. The existing
 19-argument emitter rereads against its independently built context before any
 record is written. Reader success still returns precisely hostname-v1, empty
-capability_admission and false catalogue_admission. Public additions remain
+capability_admission and false catalogue_admission. The hostname fields remain
 `hostname_contract: hostname-v1` and `hostname_outcomes` with admission
-`unadmitted` and outcome `omitted_and_explicit_verified`. No resolver/private-v2
-field, native value, DNS/extra-host/hostname capability, shape-map or sealed
-catalogue admission is added. Emitter code/ABI and compiled catalogue stay intact.
+`unadmitted` and outcome `omitted_and_explicit_verified`.
+
+[ADR 0059](decisions/0059-resolver-raw-source-projection.md) adds two complete groups
+to the existing raw maps after that same strict read. `DnsServers` requires
+`DnsIpv4` and `DnsIpv6`. `ExtraHosts` requires `ExtraHostsIpv4` and
+`ExtraHostsIpv6`. Both groups are required on all four lanes. The maps carry
+shape names only. The private configured values, file observations, identities
+and paths stay private. The reader and emitter argument lists and the compiled
+reviewed catalogue keep their existing contracts.
 
 ## Qualification and consumers
 

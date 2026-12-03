@@ -4,10 +4,25 @@ use super::*;
 use crate::target::{LogConfig, LogDriver};
 use sha2::{Digest, Sha256};
 
-const CONTRACT: &str = "logging-v1";
-const FILENAME: &str = "logging-v1.json";
+const CONTRACT: &str = "logging-v2";
+const FILENAME: &str = "logging-v2.json";
 const PROCESS: &str = "test \"$$\" = 1 || exit 61; printf \"%s\\n\" \"$1\"";
-const DRIVERS: [&str; 3] = ["json-file", "local", "none"];
+const ORIGINAL_SLOTS: usize = 6;
+const SLOTS: [(&str, &str); 11] = [
+    ("json-file", "oracle"),
+    ("json-file", "rendered"),
+    ("local", "oracle"),
+    ("local", "rendered"),
+    ("none", "oracle"),
+    ("none", "rendered"),
+    ("json-file-omitted", "oracle"),
+    ("json-file-omitted", "rendered"),
+    ("json-file-empty", "rendered"),
+    ("json-file-64k", "rendered"),
+    ("json-file-1g", "rendered"),
+];
+const CLEANUP_UNITS: usize = SLOTS.len() * 9;
+const PRE_FINAL_ORDINARY: usize = SLOTS.len() * 7 + 1;
 const FULL: usize = 65_550 + 8192;
 const SMALL: usize = 1024 + 8192;
 const CLEANUP_ENVELOPE: usize = 8192 + 2048;
@@ -27,31 +42,50 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 fn driver(index: usize) -> &'static str {
-    DRIVERS[index / 2]
-}
-fn role(index: usize) -> &'static str {
-    if index.is_multiple_of(2) {
-        "oracle"
-    } else {
-        "rendered"
+    match SLOTS[index].0 {
+        "local" => "local",
+        "none" => "none",
+        _ => "json-file",
     }
 }
+fn role(index: usize) -> &'static str {
+    SLOTS[index].1
+}
 fn token(run: &HealthRun, index: usize) -> String {
-    let token = format!(
-        "dockerlens-log-v1:{}:{}:{}",
-        run.run,
-        driver(index),
-        role(index)
-    );
+    let (case, role) = SLOTS[index];
+    let token = format!("dockerlens-log-v1:{}:{case}:{role}", run.run);
     assert!(
         token.is_ascii() && token.len() < 96,
         "closed bounded logging token"
     );
     token
 }
-fn expected(driver: &str) -> Value {
-    assert!(DRIVERS.contains(&driver), "closed logging driver");
-    json!({"Type":driver,"Config":if driver=="json-file"{json!({"max-size":"1m"})}else{json!({})}})
+fn max_size(index: usize) -> Option<&'static str> {
+    match SLOTS[index].0 {
+        "json-file" => Some("1m"),
+        "json-file-64k" => Some("64k"),
+        "json-file-1g" => Some("1g"),
+        _ => None,
+    }
+}
+fn expected(index: usize) -> Value {
+    // Independent effective configuration, including the verified ordinary default.
+    match SLOTS[index].0 {
+        "json-file" => json!({"Type":"json-file","Config":{"max-size":"1m"}}),
+        "json-file-64k" => json!({"Type":"json-file","Config":{"max-size":"64k"}}),
+        "json-file-1g" => json!({"Type":"json-file","Config":{"max-size":"1g"}}),
+        "json-file-empty" | "json-file-omitted" => json!({"Type":"json-file","Config":{}}),
+        "local" => json!({"Type":"local","Config":{}}),
+        "none" => json!({"Type":"none","Config":{}}),
+        _ => panic!("closed logging driver"),
+    }
+}
+fn requested(index: usize) -> Value {
+    if SLOTS[index].0 == "json-file-omitted" {
+        Value::Null
+    } else {
+        expected(index)
+    }
 }
 fn typed(driver: &str, options: Vec<ContainerLabel>) -> LogConfig {
     LogConfig {
@@ -107,17 +141,21 @@ fn target(
 }
 fn authored(run: &HealthRun, index: usize) -> Value {
     let token = token(run, index);
-    let options = if driver(index) == "json-file" {
-        vec![ContainerLabel::new(b"max-size".to_vec(), b"1m".to_vec()).unwrap()]
-    } else {
-        vec![]
-    };
+    let log = (SLOTS[index].0 != "json-file-omitted").then(|| {
+        let options = max_size(index)
+            .map(|value| {
+                ContainerLabel::new(b"max-size".to_vec(), value.as_bytes().to_vec()).unwrap()
+            })
+            .into_iter()
+            .collect();
+        typed(driver(index), options)
+    });
     let container = target(
         &run.names[index],
         &run.base,
         Some(&run.run),
         Some(&token),
-        Some(typed(driver(index), options)),
+        log,
     );
     let intent = TargetIntent::new(vec![TargetResource::Container(Box::new(container))]).unwrap();
     let graph = DockerPlanner
@@ -128,16 +166,14 @@ fn authored(run: &HealthRun, index: usize) -> Value {
         .unwrap();
     let request: Value =
         serde_json::from_slice(DockerApiRenderer.render(&graph).unwrap().bytes()).unwrap();
-    let options = if driver(index) == "json-file" {
-        json!({"max-size":"1m"})
-    } else {
-        json!({})
-    };
-    // Complete independently authored wire expectation; no rendered-data oracle.
+    let mut body = json!({"Image":run.base,"Cmd":["sh","-c",PROCESS,"dl-log",token],"Labels":{(OWNER):run.run},"HostConfig":{}});
+    let literal = requested(index);
+    if !literal.is_null() {
+        body["HostConfig"] = json!({"LogConfig":literal});
+    }
     assert!(
         request
-            == json!({"method":"POST","path":format!("/v{}/containers/create?name={}",run.api,run.names[index]),
-        "body":{"Image":run.base,"Cmd":["sh","-c",PROCESS,"dl-log",token],"Labels":{(OWNER):run.run},"HostConfig":{"LogConfig":{"Type":driver(index),"Config":options}}}}),
+            == json!({"method":"POST","path":format!("/v{}/containers/create?name={}",run.api,run.names[index]),"body":body}),
         "complete literal logging request"
     );
     request
@@ -194,29 +230,28 @@ fn absence(run: &HealthRun, index: usize) {
         run.request_allowed("GET", &path),
         "existing exact-name GET authorization"
     );
-    let seconds = run
-        .remaining()
-        .checked_sub(Duration::from_secs(46))
-        .map(|r| r.as_secs().min(7))
-        .filter(|s| *s > 0)
-        .unwrap_or_else(|| panic!("original logging absence cutoff"));
+    let seconds = run.acquisition_remaining().as_secs().min(7);
+    assert!(seconds > 0, "bounded logging absence cutoff");
     let before = run.bytes.get();
-    let mut command = run.timer(false, false);
-    command.args([
-        "python3",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/native-unix-http.py"),
-        "--socket",
-        &run.socket,
-        "--method",
-        "GET",
-        "--path",
-        &path,
-        "--timeout",
-        &seconds.to_string(),
-        "--max-response-bytes",
-        "1000",
-    ]);
-    let bytes = run.capture(&mut command, None, false);
+    let bytes = run.capture_timed(
+        &[
+            "python3",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/native-unix-http.py"),
+            "--socket",
+            &run.socket,
+            "--method",
+            "GET",
+            "--path",
+            &path,
+            "--timeout",
+            &seconds.to_string(),
+            "--max-response-bytes",
+            "1000",
+        ],
+        None,
+        false,
+        false,
+    );
     assert!(
         run.bytes.get() - before <= SMALL,
         "small captured logging freshness envelope"
@@ -232,7 +267,42 @@ fn small_docker(run: &HealthRun, args: &[String]) -> Vec<u8> {
     );
     bytes
 }
-fn configured(run: &HealthRun, index: usize, id: &str, image: &Value, terminal: bool) -> Value {
+struct LoggingInspection {
+    identity: [String; 4],
+    facts: Value,
+}
+
+fn logging_inspection(v: &Value) -> LoggingInspection {
+    let identity = [
+        &v["Id"],
+        &v["Name"],
+        &v["Config"]["Labels"][OWNER],
+        &v["Image"],
+    ]
+    .map(|field| field.as_str().expect("checked logging identity").to_owned());
+    let facts = json!({"log_config":v["HostConfig"]["LogConfig"],"cmd":v["Config"]["Cmd"],"tty":false,"entrypoint":"empty_inherited","init":"not_inserted","status":v["State"]["Status"],"pid":0,"running":false,"exit":0,"oom":false,"restarts":0,"error_empty":true,"started_at":v["State"]["StartedAt"],"finished_at":v["State"]["FinishedAt"]});
+    LoggingInspection { identity, facts }
+}
+
+fn bound_digest(before: &LoggingInspection, after: &LoggingInspection, read: &Value) -> String {
+    // Bind the actual target, both observed identities and the unmodified frame.
+    let fields = json!([
+        "dockerlens-logging-identity-v1",
+        read["target"],
+        before.identity,
+        after.identity,
+        read["frame"]
+    ]);
+    hash(&serde_json::to_vec(&fields).expect("compact logging binding encoding"))
+}
+
+fn configured(
+    run: &HealthRun,
+    index: usize,
+    id: &str,
+    image: &Value,
+    terminal: bool,
+) -> LoggingInspection {
     let key = if terminal {
         id
     } else {
@@ -250,7 +320,7 @@ fn configured(run: &HealthRun, index: usize, id: &str, image: &Value, terminal: 
             && (v["Config"]["Entrypoint"].is_null() || v["Config"]["Entrypoint"] == json!([]))
             && (v["HostConfig"]["Init"].is_null() || v["HostConfig"]["Init"] == false)
             && v["Config"]["Healthcheck"].is_null()
-            && v["HostConfig"]["LogConfig"] == expected(driver(index))
+            && v["HostConfig"]["LogConfig"] == expected(index)
             && v["Mounts"].as_array().is_some_and(Vec::is_empty)
             && v["HostConfig"]["Privileged"] == false
             && v["RestartCount"] == 0
@@ -279,11 +349,11 @@ fn configured(run: &HealthRun, index: usize, id: &str, image: &Value, terminal: 
             "never-started owned logging configuration"
         );
     }
-    json!({"log_config":v["HostConfig"]["LogConfig"],"cmd":v["Config"]["Cmd"],"tty":false,"entrypoint":"empty_inherited","init":"not_inserted","status":v["State"]["Status"],"pid":0,"running":false,"exit":0,"oom":false,"restarts":0,"error_empty":true,"started_at":v["State"]["StartedAt"],"finished_at":v["State"]["FinishedAt"]})
+    logging_inspection(&v)
 }
-fn create(run: &mut HealthRun, index: usize, image: &Value) -> Value {
+fn create(run: &mut HealthRun, index: usize, image: &Value) -> LoggingInspection {
     absence(run, index);
-    let request = if index.is_multiple_of(2) {
+    let request = if role(index) == "oracle" {
         None
     } else {
         Some(authored(run, index))
@@ -311,11 +381,12 @@ fn create(run: &mut HealthRun, index: usize, image: &Value) -> Value {
             run.names[index].clone(),
             "--label".into(),
             format!("{OWNER}={}", run.run),
-            "--log-driver".into(),
-            driver(index).into(),
         ];
-        if driver(index) == "json-file" {
-            args.extend(["--log-opt".into(), "max-size=1m".into()]);
+        if SLOTS[index].0 != "json-file-omitted" {
+            args.extend(["--log-driver".into(), driver(index).into()]);
+        }
+        if let Some(size) = max_size(index) {
+            args.extend(["--log-opt".into(), format!("max-size={size}")]);
         }
         args.extend([
             run.base.clone(),
@@ -403,8 +474,8 @@ fn cleanup_with(
     ids: &[Option<String>],
     inner: impl FnOnce() -> CleanupDisposition,
 ) -> CleanupDisposition {
-    if attempted.len() != 6
-        || ids.len() != 6
+    if attempted.len() != SLOTS.len()
+        || ids.len() != SLOTS.len()
         || attempted
             .iter()
             .zip(ids)
@@ -415,10 +486,7 @@ fn cleanup_with(
     inner()
 }
 fn final_room(backend: SourceOuterBackend, calls: usize, bytes: usize) -> bool {
-    calls
-        .checked_add(54)
-        .zip(bytes.checked_add(54 * CLEANUP_ENVELOPE))
-        .is_some_and(|(calls, bytes)| backend.final_snapshot_room(calls, bytes, 2))
+    backend.final_snapshot_room(calls, bytes, 2)
 }
 
 #[test]
@@ -466,14 +534,10 @@ fn logging_frames_require_real_inner_exit_exact_bytes_and_no_injected_records() 
 #[test]
 fn logging_unknown_create_never_starts_inner_cleanup() {
     let called = Cell::new(false);
-    let state = cleanup_with(
-        &[true, false, false, false, false, false],
-        &vec![None; 6],
-        || {
-            called.set(true);
-            CleanupDisposition::VerifiedAbsent
-        },
-    );
+    let state = cleanup_with(&[true; SLOTS.len()], &vec![None; SLOTS.len()], || {
+        called.set(true);
+        CleanupDisposition::VerifiedAbsent
+    });
     assert!(state == CleanupDisposition::OuterTeardownRequired && !called.get());
 }
 #[test]
@@ -486,11 +550,17 @@ fn logging_absence_is_exact_bounded_and_rejects_duplicate_or_unknown_json() {
 }
 #[test]
 fn logging_pending_cleanup_and_final_reads_use_checked_original_capacity() {
-    assert!(final_room(SourceOuterBackend::Podman, 244, 1_396_708));
-    assert!(!final_room(SourceOuterBackend::Podman, 245, 1_396_708));
-    assert!(!final_room(SourceOuterBackend::Podman, 244, 1_396_709));
-    assert!(final_room(SourceOuterBackend::Docker, 243, 1_331_172));
-    assert!(!final_room(SourceOuterBackend::Docker, 243, 1_331_173));
+    assert_eq!(CLEANUP_UNITS, 99);
+    const {
+        assert!(
+            CLEANUP_UNITS <= CLEANUP_CALLS && CLEANUP_UNITS * CLEANUP_ENVELOPE <= CLEANUP_BYTES
+        );
+    }
+    assert!(final_room(SourceOuterBackend::Podman, 298, 1_949_668));
+    assert!(!final_room(SourceOuterBackend::Podman, 299, 1_949_668));
+    assert!(!final_room(SourceOuterBackend::Podman, 298, 1_949_669));
+    assert!(final_room(SourceOuterBackend::Docker, 297, 1_884_132));
+    assert!(!final_room(SourceOuterBackend::Docker, 297, 1_884_133));
     assert!(!final_room(SourceOuterBackend::Docker, usize::MAX, 0));
     assert!(!final_room(SourceOuterBackend::Podman, 0, usize::MAX));
 }
@@ -505,15 +575,21 @@ fn live_logging_matches_engine() {
         "NATIVE_LOGGING_CANDIDATE_SHA",
         "NATIVE_LOGGING_DEADLINE_EPOCH",
     );
-    run.names = DRIVERS
+    run.names = SLOTS
         .iter()
-        .flat_map(|driver| {
-            ["oracle", "rendered"].map(|role| format!("dl-log-{}-{driver}-{role}", run.run))
-        })
+        .map(|(case, role)| format!("dl-log-{}-{case}-{role}", run.run))
         .collect();
-    run.ids = vec![None; 6];
-    run.attempted = vec![false; 6];
+    run.ids = vec![None; SLOTS.len()];
+    run.attempted = vec![false; SLOTS.len()];
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
     let owner = BoundOuterCleanupOwner::bind(&run);
+    let slot_limits = SLOTS.map(|(_, role)| {
+        if role == "oracle" {
+            2 * FULL + 5 * SMALL
+        } else {
+            4 * FULL + 3 * SMALL
+        }
+    });
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: logging_context");
         let uid = run.context();
@@ -542,32 +618,45 @@ fn live_logging_matches_engine() {
             scope: scope.clone(),
         })
         .collect();
+        let default_driver = small_docker(
+            &run,
+            &[
+                "info".into(),
+                "--format".into(),
+                "{{.LoggingDriver}}".into(),
+            ],
+        );
+        assert!(
+            default_driver == b"json-file\n",
+            "independently observed daemon logging driver"
+        );
         let context_calls = run.calls.get();
         let context_bytes = run.bytes.get();
-        let pending = 21 * FULL + 24 * SMALL + backend.snapshot_extra_bytes();
-        let slot_limits = [2 * FULL + 5 * SMALL, 4 * FULL + 3 * SMALL];
         assert!(
             context_calls
                 == (if run.lane.starts_with("debian11-") {
-                    9
+                    10
                 } else {
-                    8
+                    9
                 }) + backend.snapshot_extra_calls()
-                && context_calls + 45 + backend.snapshot_extra_calls() <= MAX_CALLS - CLEANUP_CALLS
-                && context_bytes
-                    .checked_add(pending)
-                    .is_some_and(|n| n <= MAX_BYTES - CLEANUP_BYTES),
-            "measured logging context and complete pending ordinary reservation"
+                && context_calls + PRE_FINAL_ORDINARY + 2 + backend.snapshot_extra_calls()
+                    <= MAX_CALLS - CLEANUP_CALLS
+                && final_room(backend, context_calls, context_bytes),
+            "measured logging context and reserved final read envelopes"
         );
         let mut records = Vec::new();
         let mut slot_bytes = Vec::new();
         eprintln!("DOCKERLENS_NATIVE_CHECK: logging_effects");
-        for index in 0..6 {
+        for (index, limit) in slot_limits.into_iter().enumerate() {
+            assert!(
+                final_room(backend, run.calls.get(), run.bytes.get()),
+                "logging work stays below final reserve"
+            );
             let before_calls = run.calls.get();
             let before_bytes = run.bytes.get();
             let configured_before = create(&mut run, index, &image);
             let id = run.ids[index].as_ref().unwrap().clone();
-            if index.is_multiple_of(2) {
+            if role(index) == "oracle" {
                 assert!(
                     small_docker(&run, &["start".into(), id.clone()])
                         == format!("{id}\n").as_bytes(),
@@ -593,11 +682,23 @@ fn live_logging_matches_engine() {
             let after = configured(&run, index, &id, &image, true);
             let bytes = run.bytes.get() - before_bytes;
             assert!(
-                run.calls.get() - before_calls == 7 && bytes <= slot_limits[index % 2],
+                run.calls.get() - before_calls == 7 && bytes <= limit,
                 "exact logging slot call/output schedule"
             );
             slot_bytes.push(bytes);
-            records.push(json!({"driver":driver(index),"role":role(index),"id":id,"name":run.names[index],"owner":run.run,"image_id":image["id"],"wire":if index.is_multiple_of(2){"independent_cli"}else{"literal_rendered"},"requested":expected(driver(index)),"before":configured_before,"after":after,"wait_exit":0,"read":read,"cleanup":"absent"}));
+            let wire = if role(index) == "oracle" {
+                "independent_cli"
+            } else {
+                "literal_rendered"
+            };
+            if index < ORIGINAL_SLOTS {
+                records.push(json!({"driver":driver(index),"role":role(index),"id":id,"name":run.names[index],"owner":run.run,"image_id":image["id"],"wire":wire,"requested":requested(index),"before":configured_before.facts,"after":after.facts,"wait_exit":0,"read":read,"cleanup":"absent"}));
+            } else {
+                records.push(json!({"case":SLOTS[index].0,"role":role(index),"id":id,"name":run.names[index],"wire":wire,
+                    "requested":requested(index),"created":configured_before.facts["log_config"],
+                    "exited":after.facts["log_config"],"started_at":after.facts["started_at"],"finished_at":after.facts["finished_at"],
+                    "frame":read["frame"],"bound_sha256":bound_digest(&configured_before,&after,&read),"wait_exit":0,"cleanup":"absent"}));
+            }
         }
         let before = run.bytes.get();
         let (status, health) = run.api("GET", "/version", None, false);
@@ -608,8 +709,9 @@ fn live_logging_matches_engine() {
         let daemon_health_bytes = run.bytes.get() - before;
         assert!(
             final_room(backend, run.calls.get(), run.bytes.get()),
-            "cumulative cleanup plus final ordinary reads remain below original capture guard"
+            "work leaves both final ordinary read envelopes"
         );
+        run.finish_borrowed_work();
         (
             uid,
             image,
@@ -624,6 +726,7 @@ fn live_logging_matches_engine() {
     let before_calls = run.calls.get();
     let before_bytes = run.bytes.get();
     let cleanup_started = Instant::now();
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(cleanup_started));
     eprintln!("DOCKERLENS_NATIVE_CHECK: logging_cleanup");
     let attempted = run.attempted.clone();
     let ids = run.ids.clone();
@@ -632,11 +735,11 @@ fn live_logging_matches_engine() {
     }))
     .unwrap_or(CleanupDisposition::OuterTeardownRequired);
     let cleanup_elapsed = cleanup_started.elapsed();
-    let cleanup_calls = run.calls.get() - before_calls;
-    let cleanup_bytes = run.bytes.get() - before_bytes;
     terminal_cleanup(&mut run, &owner, disposition);
     let (uid, image, records, context_calls, context_bytes, slot_bytes, daemon_health_bytes) =
         require_verified_result(result, disposition);
+    let (cleanup_calls, cleanup_bytes) =
+        run.begin_borrowed_final(Instant::now(), before_calls, before_bytes);
     let final_calls = run.calls.get();
     let final_bytes = run.bytes.get();
     assert!(
@@ -654,10 +757,10 @@ fn live_logging_matches_engine() {
     let ordinary_bytes = run.bytes.get() - cleanup_bytes;
     let ordinary_elapsed = started.elapsed().saturating_sub(cleanup_elapsed);
     assert!(
-        ordinary_calls == context_calls + 45 + backend.snapshot_extra_calls()
+        ordinary_calls == context_calls + PRE_FINAL_ORDINARY + 2 + backend.snapshot_extra_calls()
             && ordinary_bytes <= MAX_BYTES - CLEANUP_BYTES
-            && cleanup_calls == 54
-            && cleanup_bytes <= 54 * CLEANUP_ENVELOPE
+            && cleanup_calls == CLEANUP_UNITS
+            && cleanup_bytes <= CLEANUP_UNITS * CLEANUP_ENVELOPE
             && final_readback_calls == 2 + backend.snapshot_extra_calls(),
         "exact final logging accounting"
     );
@@ -668,12 +771,12 @@ fn live_logging_matches_engine() {
             && started.elapsed() <= Duration::from_secs(180),
         "original logging deadline and46second reserve"
     );
-    let proof = json!({"schema_version":1,"contract":CONTRACT,"capability_admission":[],"catalogue_admission":false,"scope":"explicit_drivers_configured_one_line_read_only","outer_backend":if matches!(backend,SourceOuterBackend::Docker){"docker"}else{"podman"},
+    let proof = json!({"schema_version":2,"contract":CONTRACT,"capability_admission":[],"catalogue_admission":false,"scope":"json_file_omitted_empty_k_m_g_and_local_none_canary","default_driver":"json-file","outer_backend":if matches!(backend,SourceOuterBackend::Docker){"docker"}else{"podman"},
         "context":{"candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":run.engine,"rendering_api":run.api,"acquisition_api":if run.lane.starts_with("debian11-"){"1.41"}else{"1.49"},"mode":if run.mode==DaemonMode::Rootless{"rootless"}else{"rootful"},"docker_package":if run.lane.starts_with("debian11-"){"20.10.5+dfsg1-1+deb11u2"}else{""},"fixture_image":run.base,"daemon_uid":uid,"outer":outer},"borrowed_image":{"id":image["id"],"identity":"unchanged","removal":"not_owned"},"containers":records,"daemon_health":"version_matches_after_controls",
-        "accounting":{"context_calls":context_calls,"context_bytes":context_bytes,"slot_calls":[7,7,7,7,7,7],"slot_bytes":slot_bytes,"daemon_health_calls":1,"daemon_health_bytes":daemon_health_bytes,"before_cleanup_calls":before_calls,"before_cleanup_bytes":before_bytes,"ordinary_calls":ordinary_calls,"ordinary_bytes":ordinary_bytes,"cleanup_calls":cleanup_calls,"cleanup_bytes":cleanup_bytes,"final_readback_calls":final_readback_calls,"final_readback_bytes":final_readback_bytes,
-        "reservation":{"pending_ordinary_bytes":21*FULL+24*SMALL+backend.snapshot_extra_bytes(),"slot_byte_limits":[2*FULL+5*SMALL,4*FULL+3*SMALL,2*FULL+5*SMALL,4*FULL+3*SMALL,2*FULL+5*SMALL,4*FULL+3*SMALL],"cleanup_calls":54,"cleanup_bytes":54*CLEANUP_ENVELOPE,"final_calls":2+backend.snapshot_extra_calls(),"final_bytes":2*FULL+backend.snapshot_extra_bytes(),"byte_scope":"captured_stdout_stderr_not_wire"},"deadline_seconds":180,"cleanup_reserve_seconds":46,"ordinary_elapsed_ns":ordinary_elapsed.as_nanos(),"cleanup_elapsed_ns":cleanup_elapsed.as_nanos(),"elapsed_ns":started.elapsed().as_nanos(),"initial_context_acquisition":{"max_requests":16,"max_total_bytes":2097152,"max_elapsed_seconds":15,"accounting":"separate_existing_bound"}},"cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
+        "accounting":{"context_calls":context_calls,"context_bytes":context_bytes,"slot_calls":vec![7; SLOTS.len()],"slot_bytes":slot_bytes,"daemon_health_calls":1,"daemon_health_bytes":daemon_health_bytes,"before_cleanup_calls":before_calls,"before_cleanup_bytes":before_bytes,"ordinary_calls":ordinary_calls,"ordinary_bytes":ordinary_bytes,"cleanup_calls":cleanup_calls,"cleanup_bytes":cleanup_bytes,"final_readback_calls":final_readback_calls,"final_readback_bytes":final_readback_bytes,
+        "reservation":{"slot_byte_limits":slot_limits,"cleanup_calls":CLEANUP_UNITS,"cleanup_bytes":CLEANUP_UNITS*CLEANUP_ENVELOPE,"final_calls":2+backend.snapshot_extra_calls(),"final_bytes":2*FULL+backend.snapshot_extra_bytes(),"byte_scope":"captured_stdout_stderr_not_wire"},"deadline_seconds":180,"cleanup_reserve_seconds":46,"ordinary_elapsed_ns":ordinary_elapsed.as_nanos(),"cleanup_elapsed_ns":cleanup_elapsed.as_nanos(),"elapsed_ns":started.elapsed().as_nanos(),"initial_context_acquisition":{"max_requests":16,"max_total_bytes":2097152,"max_elapsed_seconds":15,"accounting":"separate_existing_bound"}},"cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: logging_proof");
-    target.publish(&proof);
+    target.publish_before(&proof, run.borrowed_final_cutoff());
 }
 
 fn unit_facts(api: u16, mode: DaemonMode, available: &[Capability]) -> DaemonFacts {
@@ -718,18 +821,22 @@ fn logging_omitted_empty_and_explicit_requests_have_independent_literals() {
                     Capability::LogOptionMaxSize,
                 ],
             );
-            for (driver_name, with_size) in [
-                (None, false),
-                (Some("json-file"), false),
-                (Some("json-file"), true),
-                (Some("local"), false),
-                (Some("none"), false),
+            for (driver_name, size) in [
+                (None, None),
+                (Some("json-file"), None),
+                (Some("json-file"), Some("64k")),
+                (Some("json-file"), Some("1m")),
+                (Some("json-file"), Some("1g")),
+                (Some("local"), None),
+                (Some("none"), None),
             ] {
-                let options = if with_size {
-                    vec![ContainerLabel::new(b"max-size".to_vec(), b"1m".to_vec()).unwrap()]
-                } else {
-                    vec![]
-                };
+                let options = size
+                    .map(|value| {
+                        ContainerLabel::new(b"max-size".to_vec(), value.as_bytes().to_vec())
+                            .unwrap()
+                    })
+                    .into_iter()
+                    .collect();
                 let container = target(
                     "app",
                     "image:1",
@@ -748,7 +855,7 @@ fn logging_omitted_empty_and_explicit_requests_have_independent_literals() {
                         .unwrap();
                 let mut body = json!({"Image":"image:1","HostConfig":{}});
                 if let Some(d) = driver_name {
-                    body["HostConfig"] = json!({"LogConfig":{"Type":d,"Config":if with_size{json!({"max-size":"1m"})}else{json!({})}}});
+                    body["HostConfig"] = json!({"LogConfig":{"Type":d,"Config":size.map_or_else(||json!({}), |value|json!({"max-size":value}))}});
                 }
                 assert!(
                     actual

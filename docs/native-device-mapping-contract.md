@@ -99,9 +99,11 @@ and binds its deadline once to the existing timeout. Only closed stage/site and
 cleanup-handoff diagnostics may escape. The immediate strict 12-argument reader
 runs whether or not public evidence is requested. The unchanged 19-argument
 emitter repeats device custody/context/semantic validation and accepts only the
-exact typed three-key unadmitted reader result before any public output.
-No device projection, admission shape, capability bit or historical evidence is
-added or rewritten.
+exact typed three-key unadmitted reader result before any raw output. The
+current raw manifest then includes the fixed `device_mapping_source` disposition
+for this owned read from the held character-device descriptor. It carries no
+paths, IDs, transcripts, device numbers or timings. The capability map,
+planner gate and historical reviewed envelopes retain their prior scope.
 
 Independent synthetic controls cover all four lanes and both selected backends,
 rebound hashes, false configuration/role/device/rdev/read/process/context,

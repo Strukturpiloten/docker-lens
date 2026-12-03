@@ -115,6 +115,11 @@ fi
 python3 "$script_dir/native-bridge-prerequisite.py"
 
 # A random directory, two containers, network, and volume belong to this lane.
+run_dir=
+# Until the resource owners are initialized, only the private scratch can exist.
+trap 'if [[ -n $run_dir && $run_dir == "${TMPDIR:-/tmp}"/dockerlens-native.* ]]; then rm -rf -- "$run_dir" || exit 1; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 run_dir=$(mktemp -d "${TMPDIR:-/tmp}/dockerlens-native.XXXXXXXX")
 run_id=${run_dir##*.}
 export NATIVE_IDENTITY_CANDIDATE_SHA
@@ -139,9 +144,6 @@ native_outer_select "$native_outer_engine" "$run_dir" || { echo 'native outer en
 # Retain the historical internal variable for the unchanged inner/proof wiring;
 # the canonical selector binds its actual backend and explicit endpoint.
 podman_cmd=("${native_outer_cmd[@]}")
-if [[ $native_outer_engine == docker ]]; then
-  native_outer_preflight || { echo 'native outer Docker preflight refused' >&2; exit 1; }
-fi
 watchdog_pid=
 rootless_startup_us=
 rootless_startup_boot_ns=
@@ -463,6 +465,11 @@ cleanup_container() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# The private run directory already exists. Refused preflight must use the
+# original exit cleanup before any daemon-owned resource is attempted.
+if [[ $native_outer_engine == docker ]]; then
+  native_outer_preflight || { echo 'native outer Docker preflight refused' >&2; exit 1; }
+fi
 echo "native lane $lane owns $native_outer_engine container $container, sidecar $sidecar, network $outer_network, and volume $volume"
 
 rootless_kernel_window_diagnostic() {
@@ -1515,6 +1522,7 @@ export NATIVE_BIND_SOURCE=/dockerlens-native/native-bind
 export NATIVE_SHAPES_PATH="$run_dir/target-shapes.json"
 export NATIVE_SOURCE_PROBES_PATH="$run_dir/source-probes.json"
 export NATIVE_NETWORK_PROBES_PATH="$run_dir/network-probes.json"
+export NATIVE_NETWORK_RICH_PROOF_PATH="$run_dir/network-rich-bridge-v2.json"
 export NATIVE_VOLUME_PROBES_PATH="$run_dir/volume-probes.json"
 export NATIVE_VOLUME_LABEL_PROBES_PATH="$run_dir/volume-label-probes.json"
 export NATIVE_IDENTITY_PROBES_PATH="$run_dir/identity-probes.json"
@@ -1531,9 +1539,10 @@ export NATIVE_HEALTH_START_INTERVAL_BOUNDARY_PROOF_PATH="$run_dir/health-start-i
 export NATIVE_LIFECYCLE_DEFAULT_EFFECT_PROOF_PATH="$run_dir/lifecycle-default-effects-v1.json"
 export NATIVE_HOSTNAME_PROOF_PATH="$run_dir/hostname-v2.json"
 export NATIVE_COMMAND_CLEAR_PROOF_PATH="$run_dir/command-clear-v1.json"
-export NATIVE_SHM_SIZE_PROOF_PATH="$run_dir/shm-size-v1.json"
+export NATIVE_COMMAND_CLEAR_INHERITED_CMD_PROOF_PATH="$run_dir/entrypoint-clear-inherited-cmd-v1.json"
+export NATIVE_SHM_SIZE_PROOF_PATH="$run_dir/shm-size-v2.json"
 export NATIVE_SHM_SIZE_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
-export NATIVE_SUPPLEMENTARY_GROUPS_PROOF_PATH="$run_dir/supplementary-groups-v1.json"
+export NATIVE_SUPPLEMENTARY_GROUPS_PROOF_PATH="$run_dir/supplementary-groups-v2.json"
 export NATIVE_SUPPLEMENTARY_GROUPS_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
 export NATIVE_KERNEL_SETTINGS_PROOF_PATH="$run_dir/kernel-settings-v1.json"
 export NATIVE_KERNEL_SETTINGS_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
@@ -1547,7 +1556,7 @@ export NATIVE_MEMORY_PROOF_PATH="$run_dir/memory-limits-v1.json"
 export NATIVE_MEMORY_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
 export NATIVE_CAPABILITIES_PROOF_PATH="$run_dir/named-capabilities-v1.json"
 export NATIVE_CAPABILITIES_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
-export NATIVE_LOGGING_PROOF_PATH="$run_dir/logging-v1.json"
+export NATIVE_LOGGING_PROOF_PATH="$run_dir/logging-v2.json"
 export NATIVE_LOGGING_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
 export NATIVE_PORT_START_DIAGNOSTIC_PATH="$run_dir/diagnostics/port-start-window.json"
 export NATIVE_PORT_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
@@ -1800,6 +1809,10 @@ port_start_failure_diagnostic() {
 "$(dirname "$0")/run-exact-native-test.sh" native_selection live_network_membership_matches_engine
 "$(dirname "$0")/run-exact-native-test.sh" native_target live_target_render_matches_engine
 "$(dirname "$0")/run-exact-native-test.sh" native_network live_network_render_matches_engine
+# Check the closed source-only child before the next network invocation.
+python3 "$script_dir/native_network_rich_proof.py" "$run_dir" "$NATIVE_NETWORK_ATTACHMENT_CANDIDATE_SHA" "$run_id" \
+  "$lane" "$server_version" "$api_version" "$expected_mode" "$installed_docker_package" \
+  "$NATIVE_FIXTURE_IMAGE" "$image" "$NATIVE_OUTER_CONTAINER_ID"
 internal_network_status=0
 {
 "$(dirname "$0")/run-exact-native-test.sh" native_network live_internal_network_blocks_external_egress
@@ -1857,6 +1870,7 @@ from pathlib import Path
 try:
     sys.path.insert(0, sys.argv[1])
     from native_command_clear_proof import read_command_clear_proof
+    from native_command_clear_proof import read_command_clear_inherited_cmd_proof
 
     (directory, candidate, run, lane, engine, api, mode, package,
      fixture, outer_image, outer_id, uid) = sys.argv[2:]
@@ -1877,6 +1891,7 @@ try:
     }
     if read_command_clear_proof(Path(directory) / "command-clear-v1.json", Path(directory), context) != ("ClearCommand", "ClearEntrypoint"):
         raise ValueError()
+    read_command_clear_inherited_cmd_proof(Path(directory), context)
 except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError, AttributeError, ImportError):
     raise SystemExit("native command-clear proof rejected") from None
 COMMAND_CLEAR_PROOF

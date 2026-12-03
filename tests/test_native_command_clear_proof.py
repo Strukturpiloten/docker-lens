@@ -56,6 +56,84 @@ def fixture(lane="upstream-rootful"):
     }
 
 
+
+def inherited_cmd_fixture(controls):
+    run = controls["context"]["run_id"]
+    image = controls["derived_image"]["id"]
+    case = "entrypoint_clear_inherited_cmd"
+    containers = []
+    for offset, (role, source) in enumerate((("oracle", "literal_api"), ("rendered", "dockerlens_renderer"))):
+        containers.append({
+            "role": role, "id": f"{10 + offset:064x}",
+            "name": f"dl-command-{run}-{case}-{role}", "owner": run, "image": image,
+            "wire": {"source": source, "entrypoint": "empty_array", "command": "omitted"},
+            "entrypoint": [], "command": ["image-command"], "entrypoint_variant": "empty_array",
+            "command_variant": "exec", "path": "image-command", "args": [],
+            "process_argv": ["/bin/sh", "/bin/image-command"], "marker": "/bin/image-command\n",
+            "state": "running", "running": True, "restart_count": 0, "cleanup": "absent",
+        })
+    return {
+        "schema_version": 1, "contract": "entrypoint-clear-inherited-cmd-v1",
+        "context": json.loads(json.dumps(controls["context"])), "derived_image": image,
+        "case": {"case": case, "containers": containers},
+    }
+
+
+def write_inherited_cmd_fixture(root, controls):
+    path = root / "entrypoint-clear-inherited-cmd-v1.json"
+    path.write_text(json.dumps(inherited_cmd_fixture(controls)), encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+class InheritedCmdProofTests(unittest.TestCase):
+    def test_exact_four_profiles_read_two_bound_running_roles(self):
+        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+            with self.subTest(lane=lane), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                controls = fixture(lane)
+                controls["context"]["outer"]["socket_source"] = str(root / "socket")
+                base = root / "command-clear-v1.json"
+                base.write_text(json.dumps(controls))
+                base.chmod(0o600)
+                proof = inherited_cmd_fixture(controls)
+                proof["case"]["containers"][0]["entrypoint"] = None
+                proof["case"]["containers"][0]["entrypoint_variant"] = "null"
+                path = write_inherited_cmd_fixture(root, controls)
+                path.write_text(json.dumps(proof))
+                self.assertEqual(reader.read_command_clear_inherited_cmd_proof(root, controls["context"]), {
+                    "contract": "entrypoint-clear-inherited-cmd-v1", "source_admission": "raw_source_only",
+                    "catalogue_admission": "unadmitted", "scope": "empty_entrypoint_omitted_cmd",
+                    "outcome": "inherited_cmd_process_verified",
+                })
+                base.unlink()
+                with self.assertRaisesRegex(ValueError, "^invalid private command clear proof$"):
+                    reader.read_command_clear_inherited_cmd_proof(root, controls["context"])
+
+    def test_reset_omitted_argv_wrong_wire_collision_and_cleanup_fail_closed(self):
+        controls = fixture()
+        mutations = {
+            "entrypoint": [""],
+            "command": [],
+            "wire": {"source": "literal_api", "entrypoint": "empty_array", "command": "omitted"},
+            "process_argv": ["/bin/sh", "/dl-image-entrypoint", "image-command"],
+            "marker": "image-command\n",
+            "running": False,
+            "id": controls["cases"][0]["containers"][0]["id"],
+            "cleanup": "unknown",
+        }
+        for field, value in mutations.items():
+            with self.subTest(field=field):
+                proof = inherited_cmd_fixture(controls)
+                proof["case"]["containers"][1][field] = value
+                with self.assertRaisesRegex(ValueError, "^invalid private command clear proof$"):
+                    reader.validate_command_clear_inherited_cmd_proof(proof, controls)
+        proof = inherited_cmd_fixture(controls)
+        proof["context"]["candidate_sha"] = "e" * 40
+        with self.assertRaisesRegex(ValueError, "^invalid private command clear proof$"):
+            reader.validate_command_clear_inherited_cmd_proof(proof, controls)
+
+
 class CommandClearProofTests(unittest.TestCase):
     def reject(self, proof, expected=None):
         with self.assertRaisesRegex(ValueError, "^invalid private command clear proof$") as caught:

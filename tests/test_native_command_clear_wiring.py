@@ -15,6 +15,7 @@ import importlib.util
 
 import test_native_external_network_evidence as external
 from test_native_command_clear_projection import OUTCOME
+from test_native_command_clear_proof import write_inherited_cmd_fixture
 
 from test_native_hostname_wiring import assert_current_cohort
 
@@ -37,24 +38,29 @@ class CommandClearWiringTests(unittest.TestCase):
             root = Path(temporary)
             cargo = root / "cargo"
             trace = root / "trace"
+            for name, value in (("listing", f"{SELECTED}: test" if listing is None else listing),
+                                ("output", output)):
+                data = value if isinstance(value, bytes) else value.encode()
+                (root / name).write_bytes(data + b"\n")
             cargo.write_text('''#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
+root = Path(os.environ["TRACE"]).parent
 with open(os.environ["TRACE"], "a") as stream:
     stream.write(json.dumps({"args": sys.argv[1:],
         "deadline": os.environ.get("NATIVE_COMMAND_CLEAR_DEADLINE_EPOCH"),
         "shared_deadline": os.environ.get("NATIVE_HEALTH_METADATA_DEADLINE_EPOCH"),
         "owner": os.environ.get("NATIVE_LIFECYCLE_CLEANUP_OWNER")}) + "\\n")
 if "--list" in sys.argv:
-    print(os.environ["LISTING"])
+    sys.stdout.buffer.write((root / "listing").read_bytes())
     sys.exit(int(os.environ["LIST_STATUS"]))
 else:
-    print(os.environ["OUTPUT"])
+    sys.stdout.buffer.write((root / "output").read_bytes())
     sys.exit(int(os.environ["STATUS"]))
 ''')
             cargo.chmod(0o755)
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", TRACE=str(trace),
-                       LISTING=f"{SELECTED}: test" if listing is None else listing,
-                       OUTPUT=output, STATUS=str(status), LIST_STATUS=str(list_status),
+                       TMPDIR=str(root), STATUS=str(status), LIST_STATUS=str(list_status),
                        NATIVE_COMMAND_CLEAR_DEADLINE_EPOCH="1")
             env.pop("NATIVE_LIFECYCLE_CLEANUP_OWNER", None)
             began = int(time.time())
@@ -62,6 +68,7 @@ else:
                                     env=env, capture_output=True, text=True, timeout=10, check=False)
             ended = int(time.time())
             calls = [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertEqual({path.name for path in root.iterdir()}, {"cargo", "trace", "listing", "output"})
             return result, calls, began, ended
 
     def test_twenty_third_registration_and_mandatory_independent_reader(self):
@@ -149,8 +156,54 @@ else:
                               f"DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case={SECRET} role=oracle stage=create\n{FAILED}", 101)[0]
         self.assertNotIn(SECRET, result.stdout + result.stderr)
 
+    def test_inherited_cmd_bad_request_remains_visible_when_cleanup_is_uncertain(self):
+        marker = "DOCKERLENS_NATIVE_CHECK: command_clear_inherited_cmd_bad_request"
+        result = self.wrapper(
+            marker + "\nDOCKERLENS_NATIVE_CHECK: command_clear_cleanup_unverified\n"
+            + SECRET + "\n" + FAILED,
+            101,
+        )[0]
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(marker, result.stderr)
+        self.assertIn("command_clear_cleanup_unverified", result.stderr)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_binary_refusal_precedes_closed_projection_and_preserves_cargo_status(self):
+        both = (
+            b"DOCKERLENS_NATIVE_CHECK: command_clear_inherited_cmd_bad_\0request\n"
+            b"DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case=entrypoint_clear_inherited_\0cmd "
+            b"role=oracle stage=create\n"
+        )
+        for status in (0, 101):
+            with self.subTest(status=status):
+                result, calls, _, _ = self.wrapper(
+                    both + SECRET.encode() + b"\n" + SUCCESS.encode(), status
+                )
+                self.assertEqual(len(calls), 2)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"(exit {status or 1})", result.stderr)
+                for forbidden in ("inherited_cmd_bad_request", "case=entrypoint_clear_inherited_cmd",
+                                  "ignored null byte", str(ROOT), SECRET):
+                    self.assertNotIn(forbidden, result.stdout + result.stderr)
+
+        listing = f"{SELECTED}: te\0st".encode()
+        result, calls, _, _ = self.wrapper(listing=listing, list_status=17)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("(exit 17)", result.stderr)
+        self.assertNotIn("ignored null byte", result.stderr)
+
+        for kwargs, count in (({"listing": b"x" * (1024 * 1024)}, 1),
+                              ({"output": b"x" * (1024 * 1024), "status": 17}, 2)):
+            with self.subTest(kwargs=tuple(kwargs)):
+                result, calls, _, _ = self.wrapper(**kwargs)
+                self.assertEqual(len(calls), count)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"(exit {kwargs.get('status', 1)})", result.stderr)
+                self.assertNotIn("xxxxxxxx", result.stdout + result.stderr)
+
     def test_all_fixed_stages_and_malformed_marker_privacy(self):
-        for case in ("image_defaults", "entrypoint_inherit", "command_clear", "entrypoint_clear"):
+        for case in ("image_defaults", "entrypoint_inherit", "command_clear", "entrypoint_clear",
+                     "entrypoint_clear_inherited_cmd"):
             for role in ("oracle", "rendered"):
                 for stage in ("create", "effect"):
                     marker = f"DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case={case} role={role} stage={stage}"
@@ -198,6 +251,7 @@ else:
 
                 path.write_text(json.dumps(proof))
                 path.chmod(0o600)
+                inherited = write_inherited_cmd_fixture(root, proof)
                 result = invoke(facts)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout + result.stderr, "")
@@ -214,6 +268,9 @@ else:
                     result = invoke(facts[:-1] + [uid])
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stderr.strip(), "native command-clear proof rejected")
+                inherited.unlink()
+                self.assertNotEqual(invoke(facts).returncode, 0)
+                write_inherited_cmd_fixture(root, proof)
                 path.unlink()
                 self.assertNotEqual(invoke(facts).returncode, 0)
                 for wrong in (facts[:-1], [*facts, SECRET]):
@@ -332,6 +389,7 @@ else:
                             path = root / ("hostname-v2.json" if family == "hostname" else "command-clear-v1.json")
                             path.write_text(json.dumps(proof, separators=(",", ":") if family == "logging" else None))
                             path.chmod(0o600)
+                    write_inherited_cmd_fixture(root, command)
                     for family, fixture in (("shm_size", shm_fixture), ("supplementary_groups", groups_fixture),
                                             ("kernel_settings", kernel_fixture), ("nofile", nofile_fixture), ("device_mapping", device_fixture), ("memory", memory_fixture), ("capabilities", capabilities_fixture), ("logging", logging_fixture)):
                         if fault != family + "_missing":
@@ -349,7 +407,14 @@ else:
                                 for item in proof["containers"]:
                                     item["owner"] = context["run_id"]
                                     item["name"] = f"dl-device-{context['run_id']}-{item['role']}"
-                            path = root / ("memory-limits-v1.json" if family == "memory" else "named-capabilities-v1.json" if family == "capabilities" else family.replace("_", "-") + "-v1.json")
+                            filename = {
+                                "memory": "memory-limits-v1.json",
+                                "capabilities": "named-capabilities-v1.json",
+                                "shm_size": "shm-size-v2.json",
+                                "supplementary_groups": "supplementary-groups-v2.json",
+                                "logging": "logging-v2.json",
+                            }.get(family, family.replace("_", "-") + "-v1.json")
+                            path = root / filename
                             path.write_text(json.dumps(proof, separators=(",", ":") if family == "logging" else None))
                             path.chmod(0o600)
                     script = ('set -euo pipefail\ncommand_wrapper() {\n'
@@ -390,7 +455,7 @@ else:
                         expected.append("native_capabilities live_named_capabilities_match_engine")
                         expected.append("native_logging live_logging_matches_engine")
                         expected.append("public")
-                    self.assertEqual(events, expected)
+                    self.assertEqual(events, expected, result.stderr)
                     self.assertEqual(result.returncode == 0, fault == "none", result.stderr)
                     if fault == "native_failure":
                         self.assertEqual(result.returncode, 37)
@@ -430,8 +495,8 @@ else:
     def test_selected_snapshot_prefix_retains_original_charge_before_io_and_both_backends(self):
         child = (ROOT / "src/native_command_clear_tests.rs").read_text()
         snapshot = child.split("fn outer_snapshot(", 1)[1].split("#[test]", 1)[0]
-        ordered = ["run.charge_outer_snapshot(false)", "run.timer(false, elevated)",
-                   "crate::native_outer_test_command::prefix()", "run.capture("]
+        ordered = ["run.charge_outer_snapshot(false)", "crate::native_outer_test_command::prefix()",
+                   "run.capture_timed(&command, None, false, elevated)"]
         self.assertEqual([snapshot.index(item) for item in ordered], sorted(snapshot.index(item) for item in ordered))
         self.assertNotIn('["podman"', snapshot)
         self.assertNotIn('["docker"', snapshot)
@@ -474,8 +539,13 @@ class CommandClearEvidenceTests(unittest.TestCase):
             self.assertEqual(record["command_clear_contract"], "command-clear-v1")
             self.assertEqual(record["command_clear_projection_contract"], "command-clear-native-source-v1")
             self.assertEqual(record["command_clear_outcomes"], OUTCOME)
+            self.assertEqual(record["entrypoint_clear_inherited_cmd"], {
+                "contract": "entrypoint-clear-inherited-cmd-v1", "source_admission": "raw_source_only",
+                "catalogue_admission": "unadmitted", "scope": "empty_entrypoint_omitted_cmd",
+                "outcome": "inherited_cmd_process_verified",
+            })
             external.legacy.assert_canonical_raw_maps(self, record)
-            for forbidden in ("ContainerHostname", "EntrypointClear", "ShmSize"):
+            for forbidden in ("EntrypointClear", "PidsLimit"):
                 self.assertNotIn(forbidden, record["capability_outcome"])
                 self.assertNotIn(forbidden, record["admitted_shapes"])
             for private in ("process_argv", "dl-command-", "/dl-image-entrypoint", "image-command",
@@ -501,7 +571,7 @@ class CommandClearEvidenceTests(unittest.TestCase):
 
     def test_missing_either_proof_never_publishes_on_any_lane(self):
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
-            for option in ("hostname_missing", "command_clear_missing"):
+            for option in ("hostname_missing", "command_clear_missing", "inherited_cmd_missing"):
                 result, path = self.emit(lane, **{option: True})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(path.exists())

@@ -1,5 +1,19 @@
 # Architecture decisions
 
+- [0062: Finite identity and security raw-source projection](0062-finite-identity-security-raw-source-projection.md)
+  records the exact hostname and named capability scopes and the two coupled
+  no-new-privileges and IPv4 forwarding cells without catalogue admission.
+
+- [0061: Finite resource, device and logging raw-source dispositions](0061-resource-logging-raw-source-dispositions.md)
+  records eleven logging slots under private `logging-v2` and projects
+  `resource-logging-native-source-v2` and the bounded device read into
+  current raw evidence. The scope extends the named custody and projection
+  clauses of ADR 0050 and ADR 0047 with catalogue admission still unadmitted.
+- [0060: ShmSize and supplementary groups raw-source projection](0060-shm-size-supplementary-groups-raw-source-projection.md)
+- [0059: Resolver raw source projection](0059-resolver-raw-source-projection.md)
+  projects both complete resolver groups from the existing mandatory hostname-v2
+  proof into current raw evidence.
+
 - [0057: Lifecycle raw source projection](0057-lifecycle-raw-source-projection.md)
   projects complete independently read lifecycle groups into current raw
   evidence, with the exact Debian health-start-interval boundary retained.

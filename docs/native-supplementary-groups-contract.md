@@ -1,17 +1,17 @@
 # Supplementary groups: finite nonroot DAC source proof
 
-`supplementary-groups-v1` is an integrated source-only lifecycle child for
+`supplementary-groups-v2` is an integrated source-only lifecycle child for
 DockerLens #39/#31. The recovered canonical source registers it as mandatory canonical invocation 25, followed by its strict private
-reader even without public manifest emission. Only complete validation permits
-the closed unadmitted observation;
+reader even without public manifest emission. [ADR 0060](decisions/0060-shm-size-supplementary-groups-raw-source-projection.md)
+projects the complete finite singleton into current raw evidence.
 SupplementaryGroups remains outside compiled catalogue selection. This wiring
 adds no product API, dependency, image or operational pin. This source and
 synthetic controls are not genuine native qualification. Host capture remains
 deferred.
 
-## Independent controls and actual worker
+## Original numeric controls and actual worker
 
-Six containers borrow only the existing pinned BusyBox fixture. Ordered omitted,
+The six original controls borrow only the existing pinned BusyBox fixture. Ordered omitted,
 one-group `[23456]` and pair `[23456,34567]` cases each have independently authored
 CLI and rendered roles. All explicitly configure numeric user `12345:3456`.
 CLI uses repeated numeric `--group-add`; independently authored literal requests
@@ -55,9 +55,10 @@ changed denied files, dead/restarted workers or effective capabilities cannot pa
 Every native fixture has exact canonical ID/name/owner/image bindings, running
 state without OOM/restarts and no authored mounts. Native GroupAdd missing, null
 and empty states remain distinct on omission; explicit cases require the exact
-native string lists. This proves only these numeric nonroot/DAC cases, not named
-groups, arbitrary numeric IDs, host mappings, image account resolution or general
-application permission behavior. Each of four exact native lanes must prove its
+native string lists. This original scope covered the numeric nonroot/DAC cases.
+The v2 additions below cover a finite, image-bound named/mixed fixture and an
+unknown-name refusal. Arbitrary IDs, host mappings, other image accounts and
+general application permission behavior remain deferred. Each of four exact native lanes must prove its
 own representability and effects; missing evidence is never unsupported evidence.
 
 ## Actual acquisition and budget boundaries
@@ -73,7 +74,7 @@ No extra per-container acquisitions or fabricated positive profile is used.
 Charge 16 request units and 512 KiB response-body allowance in the original
 HealthRun counters **before** I/O. Bounds: six selected resources, eight
 expansions, 128 KiB per response body, 512 KiB total bodies, and at most the
-minimum of ten seconds and original time remaining minus 46 seconds. Actual
+minimum of ten seconds and the remaining Work allowance. Actual
 request APIs remain Debian 1.41/upstream 1.49, distinct from rendering/CLI
 1.41/1.56. Rootless must be positively decoded; rootful can retain decoder Unknown
 with independently bound rootful context, never promoted missing-field evidence.
@@ -86,10 +87,11 @@ retains its separate 16-request/2-MiB-body/15-second bound. Neither overhead nor
 that capture is falsely described as covered by captured stdout/body totals.
 
 Keep the once-created absolute 180-second deadline, 400 shared call units/4 MiB
-captured-output-plus-reserved-body accounting, 100-call/2-MiB cleanup reserve and
-46-second ordinary-work cutoff. Eight ordinary captures per fixture plus context,
-image/outer reads and the batch allowance yield 74 upstream/75 Debian Podman ordinary
-units (76/77 on Docker). Six-slot exact-owned cleanup uses 54 captures, including two full ID/name
+captured-output-plus-reserved-body accounting and 100-call/2-MiB cleanup
+reserve. The original cases used eight ordinary captures per fixture plus context,
+image/outer reads and the batch allowance, yielding 74 upstream / 75 Debian
+Podman ordinary units (76 / 77 on Docker). Original six-slot exact-owned cleanup
+used 54 captures, including two full ID/name
 absence rounds: at most 552960 bytes under existing cleanup stream envelopes.
 Actual ordinary bytes must fit 2 MiB; positive cleanup must finish within 46
 seconds and total execution within 180 seconds. Final image/outer snapshots
@@ -100,9 +102,9 @@ evidence that real lanes complete within time or resource budgets.
 
 Only verified effects, actual acquisition, complete once-only cleanup and final
 unchanged borrowed-image/outer snapshots can publish the fixed owner-private
-direct child `supplementary-groups-v1.json`. The stable no-follow/single-link 0600
+direct child `supplementary-groups-v2.json`. The stable no-follow/single-link 0600
 reader requires the independently supplied canonical 0700 capture directory,
-closed typed schemas, duplicate-key/range checks, ordered six roles, finite group
+closed typed schemas, duplicate-key/range checks, ordered positive roles and one unknown-name control, finite group
 representations, complete DAC matrix and exact accounting. Empty capability
 admission and false catalogue admission are mandatory. IDs/native reports/error
 bytes stay private; public markers are fixed `supplementary_groups_*` labels.
@@ -116,7 +118,7 @@ lifecycle outer-owner scope are integrated under this contract. The strict reade
 follows invocation 25 before kernel-settings invocation 26 and before optional
 public emission, using the existing once-created deadline. The nineteen-argument
 emitter independently requires the same complete private proof and closed return
-before projecting the fixed numeric-nonroot scope and DAC outcome; it exposes no
+before projecting the fixed nonroot scope and DAC outcome; it exposes no
 private group values, IDs or receipts and grants no reviewed catalogue admission.
 Existing shared cleanup handles uncertainty once and requests authenticated outer
 teardown; handoff is not completed teardown. No unsafe Drop retry or derived-image
@@ -133,7 +135,7 @@ mechanically translated, and no binaries/private proof payloads are redistribute
 Existing pins/provenance remain authoritative; no Renovate extraction change.
 
 Fresh final-edit full offline gates, independent final-diff review and genuine
-exact-final-candidate 26-invocation four-lane native qualification with independent
+exact-candidate 32-invocation four-lane native qualification with independent
 evidence review remain required. Historical campaigns and failures stay immutable;
 they do not qualify later changed candidate bytes. Source integration grants no
 reviewed catalogue admission or native compatibility and establishes no BoxFerry
@@ -163,10 +165,44 @@ cleanup reserve is borrowed or counted twice. Existing proof/context schemas,
 deadlines, body/stream/proof caps, once-only cleanup and protected-value
 boundaries remain unchanged.
 
-This recovered source extends the current mandatory sequence to 26 calls in
+The original recovery extended the mandatory sequence to 26 calls in
 five owner scopes: the original five children, hostname alone, then one scope
 per new family. Command-clear remains outside every owner scope. Mandatory
 strict readers run immediately after each new child, even without emission,
-and before the AppArmor non-acceptance barrier. Fresh exact-final-candidate
-26-invocation four-lane qualification and independent review remain required.
+and before the AppArmor non-acceptance barrier. Fresh exact-candidate
+32-invocation four-lane qualification and independent review remain required.
 There is no reviewed catalogue admission or native compatibility claim.
+
+## v2 named, mixed and unknown groups
+
+Both independent positive roles add a named `daemon` case and a mixed
+`["daemon","34567"]` case. Before either runs, an ordinary nonroot read of
+the existing borrowed image's `/etc/group` must observe exactly one
+`daemon` entry with GID 1 and no `dl-sg-unknown-group` entry, within a
+4,096-byte cap. The exact image is borrowed and unchanged. Inspect preserves
+the authored strings while the same nonroot PID1 worker proves kernel
+membership and the specified DAC matrix using GID 1 for its first file.
+The existing numeric roles and six-ID acquisition retain their exact prior
+scope. Named and mixed decoding through acquisition, arbitrary image account
+resolution and name collisions remain separate.
+
+One additional renderer-owned fixture carries the absent group name.
+Its ordinary Engine start must return HTTP 500, and owned inspect must
+identify the exact missing-group error while proving the process never
+started. The CLI and renderer independently create positive fixtures.
+There is one negative Engine start through the renderer-owned fixture.
+The pinned Debian package links runc `1.0.0~rc93+ds1-5+deb11u2`, whose reason is
+`Unable to find group dl-sg-unknown-group`. Upstream 29.8.1's vendored resolver
+returns `unable to find group dl-sg-unknown-group: no matching entries in group file`.
+Owned inspect requires the exact reason for the bound lane, Engine release,
+API and package. Both reason paths still need exact hosted observation. [Debian-base Engine start](https://github.com/moby/moby/blob/v20.10.5/daemon/start.go) · [Upstream Engine start](https://github.com/moby/moby/blob/docker-v29.8.1/daemon/start.go)
+
+The v2 envelope retains exactly one owned negative and ten positive containers.
+The normal once-only owner has 99 cleanup captures totalling at most 1,013,760
+bytes. Ordinary totals are 114 Debian / 113 upstream on Podman and 116 / 115 on
+Docker. Existing 400-call, 4 MiB, 100-call/2 MiB cleanup reserve, 180-second
+deadline, 32-call roster and catalogue remain as before. Work reserves the
+46-second cleanup allowance and the 22-second final authentication and publication
+window. Cleanup preserves the final window. Verified cleanup precedes the
+original image and outer readbacks and proof publication. Every phase remains
+bound to the invocation deadline, including the one-second command kill grace.

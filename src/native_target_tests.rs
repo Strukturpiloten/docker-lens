@@ -6,11 +6,11 @@ use std::io::{Read, Write};
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::acquisition::{Endpoint, Limits, NativeId, ReadRequest, Selector, acquire};
 use crate::decoder::decode_capture;
@@ -165,10 +165,12 @@ fn target_api(
     (status, output.stdout[..split].to_vec())
 }
 
+const INNER_DOCKER_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn inner_docker_command(args: &[&str]) -> Command {
     let outer = required("NATIVE_OUTER_CONTAINER_ID");
     let mut command = Command::new(crate::native_outer_test_command::timeout_program());
-    command.arg("60");
+    command.arg(INNER_DOCKER_TIMEOUT.as_secs().to_string());
     if required("NATIVE_PODMAN_USE_SUDO") == "1" {
         command.args(["sudo", "-n"]);
         command.args(crate::native_outer_test_command::prefix());
@@ -202,13 +204,134 @@ fn target_cli_failure(code: Option<i32>) -> &'static str {
     }
 }
 
+const TCP_STDERR_LIMIT: usize = 8192;
+
+fn complete_tcp_stderr(mut stderr: impl Read) -> Option<Vec<u8>> {
+    let mut retained = Some(Vec::new());
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let count = match stderr.read(&mut chunk) {
+            Ok(0) => return retained,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if let Some(bytes) = &mut retained {
+            if count <= TCP_STDERR_LIMIT - bytes.len() {
+                bytes.extend_from_slice(&chunk[..count]);
+            } else {
+                // Keep draining the original pipe, but never classify a prefix or tail.
+                retained = None;
+            }
+        }
+    }
+}
+
+fn classify_tcp_stderr(stderr: Option<&[u8]>) -> &'static str {
+    let Some(stderr) = stderr else {
+        return "unavailable";
+    };
+    if stderr.is_empty() {
+        return "empty";
+    }
+    let Ok(stderr) = std::str::from_utf8(stderr) else {
+        return "unavailable";
+    };
+    if !stderr
+        .bytes()
+        .all(|byte| matches!(byte, b'\n' | b' '..=b'~'))
+    {
+        return "unavailable";
+    }
+    let Some(message) = stderr.strip_suffix('\n') else {
+        return "unavailable";
+    };
+    let message = message
+        .strip_suffix("\n\nRun 'docker run --help' for more information")
+        .or_else(|| message.strip_suffix("\nSee 'docker run --help'."))
+        .unwrap_or(message);
+    if message.contains('\n') {
+        return "unclassified";
+    }
+    let message = message.strip_prefix("docker: ").unwrap_or(message);
+    if message == "Cannot connect to the Docker daemon at unix:///dockerlens-native/docker.sock. Is the docker daemon running?"
+        || message == "permission denied while trying to connect to the docker API at unix:///dockerlens-native/docker.sock"
+        || message
+            .strip_prefix("failed to connect to the docker API at unix:///dockerlens-native/docker.sock; check if the path is correct and if the daemon is running: ")
+            .is_some_and(|detail| !detail.trim().is_empty())
+    {
+        return "inner_socket";
+    }
+    let Some(response) = message.strip_prefix("Error response from daemon: ") else {
+        return "unclassified";
+    };
+    if response.trim().is_empty() {
+        return "unclassified";
+    }
+    let task = response
+        .strip_prefix("failed to create task for container: ")
+        .unwrap_or(response);
+    let runtime = task
+        .strip_prefix("failed to create shim task: ")
+        .unwrap_or(task);
+    for (prefix, category) in [
+        ("OCI runtime create failed: ", "oci_create"),
+        ("OCI runtime start failed: ", "oci_start"),
+        ("OCI runtime exec failed: ", "oci_exec"),
+    ] {
+        if runtime
+            .strip_prefix(prefix)
+            .is_some_and(|detail| !detail.trim().is_empty())
+        {
+            return category;
+        }
+    }
+    if runtime != response && !runtime.trim().is_empty() {
+        return "containerd_task";
+    }
+    "daemon_response"
+}
+
+fn target_tcp_output(mut command: Command) -> (Output, Option<&'static str>) {
+    let started = Instant::now();
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("isolated inner Docker CLI");
+    let stderr = child.stderr.take().expect("private TCP probe stderr");
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = sender.send(complete_tcp_stderr(stderr));
+    });
+    let output = child.wait_with_output().expect("isolated inner Docker CLI");
+    let category = (output.status.code() == Some(125)).then(|| {
+        let remaining = INNER_DOCKER_TIMEOUT
+            .saturating_sub(started.elapsed())
+            .min(Duration::from_secs(2));
+        let stderr = receiver.recv_timeout(remaining).ok().flatten();
+        classify_tcp_stderr(stderr.as_deref())
+    });
+    (output, category)
+}
+
 fn target_inner_docker(stage: Option<&'static str>, args: &[&str]) -> Vec<u8> {
     let mut command = inner_docker_command(args);
-    command.stderr(Stdio::null());
-    let output = command.output().expect("isolated inner Docker CLI");
+    let (output, stderr_category) = if stage == Some("tcp_read") {
+        target_tcp_output(command)
+    } else {
+        command.stderr(Stdio::null());
+        (command.output().expect("isolated inner Docker CLI"), None)
+    };
     if let Some(stage) = stage.filter(|_| !output.status.success()) {
         let exit = target_cli_failure(output.status.code());
-        eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}");
+        if let Some(category) = stderr_category {
+            eprintln!(
+                "DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit} stderr={category}"
+            );
+        } else {
+            eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}");
+        }
     }
     assert!(
         output.status.success(),
@@ -252,6 +375,83 @@ fn rendered_target_failure_uses_only_closed_status_categories() {
         (None, "signal"),
     ] {
         assert_eq!(target_cli_failure(status), expected);
+    }
+}
+
+#[test]
+fn rendered_tcp_stderr_requires_complete_finite_docker_frames() {
+    let response = "docker: Error response from daemon: ";
+    for (private, expected) in [
+        (
+            "failed to create task for container: failed to create shim task: OCI runtime create failed: /private/create",
+            "oci_create",
+        ),
+        ("OCI runtime start failed: /private/start", "oci_start"),
+        ("OCI runtime exec failed: /private/exec", "oci_exec"),
+        (
+            "failed to create shim task: /private/socket",
+            "containerd_task",
+        ),
+        (
+            "failed to read /private/OCI runtime exec failed: details",
+            "daemon_response",
+        ),
+    ] {
+        let line = format!("{response}{private}\n\nRun 'docker run --help' for more information\n");
+        assert_eq!(classify_tcp_stderr(Some(line.as_bytes())), expected);
+    }
+    let socket = b"permission denied while trying to connect to the docker API at unix:///dockerlens-native/docker.sock\n";
+    assert_eq!(classify_tcp_stderr(Some(socket)), "inner_socket");
+    for text in [
+        b"wget: /private/OCI runtime create failed: opaque\n".as_slice(),
+        b"docker: Error response from daemon: OCI runtime create failed: /private/secret\nsecond conflicting record\n",
+        b"Error response from daemon: \n",
+    ] {
+        assert_eq!(classify_tcp_stderr(Some(text)), "unclassified");
+    }
+    assert_eq!(
+        classify_tcp_stderr(Some(
+            b"Error response from daemon: failed to create task for container: \n"
+        )),
+        "daemon_response"
+    );
+    for malformed in [
+        b"unterminated".as_slice(),
+        b"docker: Error response from daemon: OCI runtime create failed: x\0y\n",
+        b"bad \xff encoding\n",
+        b"docker: Error response from daemon: OCI runtime exec failed: x\r\n",
+    ] {
+        assert_eq!(classify_tcp_stderr(Some(malformed)), "unavailable");
+    }
+    assert_eq!(classify_tcp_stderr(Some(b"")), "empty");
+    assert_eq!(classify_tcp_stderr(None), "unavailable");
+
+    let bytes = vec![b'x'; TCP_STDERR_LIMIT];
+    assert_eq!(complete_tcp_stderr(bytes.as_slice()).unwrap(), bytes);
+    let mut overflow = std::io::Cursor::new(vec![b'x'; TCP_STDERR_LIMIT + 10_000]);
+    assert!(complete_tcp_stderr(&mut overflow).is_none());
+    assert_eq!(overflow.position() as usize, overflow.get_ref().len());
+}
+
+#[test]
+fn rendered_tcp_command_preserves_real_status_and_stdout() {
+    for (code, expected) in [(0, None), (124, None), (125, Some("oci_create"))] {
+        let (input, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"parent input\n").unwrap();
+        drop(writer);
+        let mut command = Command::new("/bin/sh");
+        command.stdin(input);
+        command.args([
+            "-c",
+            "if IFS= read -r line; then exit 90; fi; printf 'native-tcp-canary\\n'; printf 'docker: Error response from daemon: OCI runtime create failed: /private/secret\\n' >&2; exit \"$1\"",
+            "inert-probe",
+            &code.to_string(),
+        ]);
+        let (output, category) = target_tcp_output(command);
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(output.stdout, b"native-tcp-canary\n");
+        assert!(output.stderr.is_empty());
+        assert_eq!(category, expected);
     }
 }
 

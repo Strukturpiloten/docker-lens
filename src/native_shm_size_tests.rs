@@ -1,17 +1,20 @@
-//! Registered shm-size-v1 lifecycle child, canonical invocation 24.
+//! Registered shm-size-v2 lifecycle child, canonical invocation 24.
 //! Only disposable borrowed-image fixtures are mutated. No catalogue admission.
 
 use super::*;
 use crate::observation::{Availability, Origin};
 
-const CONTRACT: &str = "shm-size-v1";
-const FILENAME: &str = "shm-size-v1.json";
-const CASES: [(&str, Option<u64>); 3] = [
+const CONTRACT: &str = "shm-size-v2";
+const FILENAME: &str = "shm-size-v2.json";
+const CASES: [(&str, Option<u64>); 4] = [
     ("omitted", None),
     ("one_mib", Some(1_048_576)),
     ("two_mib", Some(2_097_152)),
+    ("one_mib_plus_byte", Some(1_048_577)),
 ];
 const SHM_PROCESS: &str = "while :; do sleep 1; done";
+const ORIGINAL_ACQUISITION_SLOTS: usize = 6;
+const OWNER_SLOTS: usize = CASES.len() * 2;
 const CONTROL_BYTES: u64 = 3_145_728;
 const ACQUISITION_CALLS: usize = 16;
 const ACQUISITION_BYTES: usize = 512 * 1024;
@@ -198,15 +201,14 @@ fn configured_shm(run: &HealthRun, index: usize, image: &Value) -> u64 {
     size
 }
 
-fn seed_shm(run: &HealthRun, index: usize, configured: u64) -> Measurement {
+fn seed_shm(run: &HealthRun, index: usize) -> Measurement {
     let id = run.ids[index].as_deref().unwrap();
     // Every fixture remains live with its own value at the SAME path until all
-    // six seed writes finish. Shared shm/IPC cannot pass sequential overwrites.
+    // eight seed writes finish. Shared shm/IPC cannot pass sequential overwrites.
     let script = format!(
         "set -eu; LC_ALL=C; export LC_ALL; test \"$(id -u)\" = 0; test -d /dev/shm; test ! -L /dev/shm; \
          test \"$(stat -f -c %T /dev/shm)\" = tmpfs; \
          unit=$(stat -f -c %S /dev/shm); blocks=$(stat -f -c %b /dev/shm); capacity=$((unit * blocks)); \
-         test \"$capacity\" = {configured}; \
          options=$(awk '$2==\"/dev/shm\" && $3==\"tmpfs\" {{count++; value=$4}} END {{if (count != 1) exit 1; print value}}' /proc/mounts); \
          case ,$options, in *,rw,*) ;; *) exit 71;; esac; \
          test ! -e /dev/shm/dl-shm-canary; test ! -L /dev/shm/dl-shm-canary; \
@@ -220,18 +222,46 @@ fn seed_shm(run: &HealthRun, index: usize, configured: u64) -> Measurement {
         run,
         &["exec".into(), id.into(), "sh".into(), "-c".into(), script],
     );
-    let measured = measurement(&bytes).unwrap_or_else(|| panic!("closed native shm measurement"));
-    assert!(
-        measured.capacity == configured,
-        "configured and measured shm capacity agree"
-    );
-    measured
+    measurement(&bytes).unwrap_or_else(|| panic!("closed native shm measurement"))
+}
+
+fn expected_capacity(configured: u64, unit: u64, case: &str) -> Option<u64> {
+    if case == "one_mib_plus_byte" {
+        if configured.is_multiple_of(unit) {
+            return None;
+        }
+        configured.div_ceil(unit).checked_mul(unit)
+    } else {
+        Some(configured)
+    }
+}
+
+#[test]
+fn unaligned_shm_capacity_uses_reported_fragment() {
+    for unit in [4096, 16384, 65536] {
+        assert_eq!(
+            expected_capacity(1_048_577, unit, "one_mib_plus_byte"),
+            Some(1_048_576 + unit)
+        );
+        assert_eq!(
+            expected_capacity(1_048_576, unit, "one_mib_plus_byte"),
+            None
+        );
+        assert_eq!(
+            expected_capacity(1_048_576, unit, "one_mib"),
+            Some(1_048_576)
+        );
+    }
 }
 
 fn effect_shm(run: &HealthRun, index: usize, measured: &Measurement) {
     let id = run.ids[index].as_deref().unwrap();
     let authored = CASES[index / 2].1;
-    let bytes = authored.unwrap_or(CONTROL_BYTES);
+    let bytes = if authored.is_some() {
+        measured.capacity
+    } else {
+        CONTROL_BYTES
+    };
     let write = if authored.is_some() {
         format!(
             "if failure=$(dd if=/dev/zero of=/dev/shm/dl-shm-payload bs=4096 count={} 2>&1); then exit 74; fi; \
@@ -250,6 +280,7 @@ fn effect_shm(run: &HealthRun, index: usize, measured: &Measurement) {
          test \"$(cat /dev/shm/dl-shm-canary)\" = '{marker}'; rm /dev/shm/dl-shm-canary; \
          test ! -e /dev/shm/dl-shm-payload; test ! -L /dev/shm/dl-shm-payload; \
          unit=$(stat -f -c %S /dev/shm); blocks=$(stat -f -c %b /dev/shm); \
+         test \"$unit\" = {unit}; test \"$blocks\" = {blocks}; \
          test $((unit * blocks)) = {capacity}; test \"$(stat -f -c %T /dev/shm)\" = tmpfs; \
          {write} test \"$(stat -c %s /dev/shm/dl-shm-payload)\" = {bytes}; \
          dd if=/dev/zero bs=4096 count={count} 2>/dev/null | cmp /dev/shm/dl-shm-payload -; \
@@ -258,6 +289,8 @@ fn effect_shm(run: &HealthRun, index: usize, measured: &Measurement) {
         ipc = measured.ipc,
         marker = marker(run, index),
         capacity = measured.capacity,
+        unit = measured.unit,
+        blocks = measured.blocks,
         count = bytes / 4096,
         outcome = if authored.is_some() {
             "enospc"
@@ -296,16 +329,13 @@ fn acquire_shm(
         outer_backend.final_snapshot_room(calls, bytes, 2),
         "shm acquisition and final snapshot reserve"
     );
-    let elapsed = run
-        .remaining()
-        .checked_sub(Duration::from_secs(46))
-        .filter(|left| !left.is_zero())
-        .unwrap_or_else(|| panic!("shm capture cleanup reserve"));
+    let elapsed = run.acquisition_remaining();
     run.calls.set(calls);
     run.bytes.set(bytes);
     let selected: Vec<_> = run
         .ids
         .iter()
+        .take(ORIGINAL_ACQUISITION_SLOTS)
         .map(|id| NativeId::new(id.as_ref().unwrap().clone()).unwrap())
         .collect();
     let capture = acquire(
@@ -429,8 +459,9 @@ fn live_shm_size_effects_match_engine() {
             ["oracle", "rendered"].map(|role| format!("dl-shm-{}-{case}-{role}", run.run))
         })
         .collect();
-    run.ids = vec![None; 6];
-    run.attempted = vec![false; 6];
+    run.ids = vec![None; OWNER_SLOTS];
+    run.attempted = vec![false; OWNER_SLOTS];
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
     let owner = BoundOuterCleanupOwner::bind(&run);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_context");
@@ -460,14 +491,21 @@ fn live_shm_size_effects_match_engine() {
         let mut measured = Vec::new();
         let mut namespaces = BTreeSet::new();
         eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_seed");
-        for index in 0..6 {
+        let mut configured_sizes = Vec::new();
+        for index in 0..OWNER_SLOTS {
             create_shm(&mut run, index);
             start(&run, index);
             let configured = configured_shm(&run, index, &image);
-            let observed = seed_shm(&run, index, configured);
+            let observed = seed_shm(&run, index);
+            assert!(
+                expected_capacity(configured, observed.unit, CASES[index / 2].0)
+                    == Some(observed.capacity),
+                "configured and measured shm capacity match the exact case"
+            );
+            configured_sizes.push(configured);
             assert!(
                 namespaces.insert(observed.ipc),
-                "six distinct private IPC namespaces"
+                "eight distinct private IPC namespaces"
             );
             measured.push(observed);
         }
@@ -484,14 +522,14 @@ fn live_shm_size_effects_match_engine() {
                 let observed = &measured[index];
                 effect_shm(&run, index, observed);
                 assert!(
-                    configured_shm(&run, index, &image) == observed.capacity,
+                    configured_shm(&run, index, &image) == configured_sizes[index],
                     "stable native shm size after effects"
                 );
                 containers.push(json!({"role":role,"id":run.ids[index],"name":run.names[index],"owner":run.run,
                     "image_id":image["id"],"wire":if role_index == 0 {"independent_cli"} else {"literal_rendered"},
-                    "configured_size_bytes":observed.capacity,"filesystem":"tmpfs","mount_access":"rw","ipc_mode":"private",
+                    "configured_size_bytes":configured_sizes[index],"filesystem":"tmpfs","mount_access":"rw","ipc_mode":"private",
                     "ipc_namespace":observed.ipc,"statfs_unit":observed.unit,"statfs_blocks":observed.blocks,"capacity_bytes":observed.capacity,
-                    "canary":"own_value_retained_after_all_six_seeds","payload_bytes":authored.unwrap_or(CONTROL_BYTES),
+                    "canary":"own_value_retained_after_all_eight_seeds","payload_bytes":if authored.is_some() { observed.capacity } else { CONTROL_BYTES },
                     "write_outcome":if authored.is_some() {"exact_saturation_native_enospc"} else {"three_mib_written_readback"},
                     "running_after":true,"restart_count":0,"oom_killed":false,"cleanup":"absent"}));
             }
@@ -499,21 +537,23 @@ fn live_shm_size_effects_match_engine() {
         }
         eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_capture");
         let acquisition = acquire_shm(&run, &measured, outer_backend);
+        run.finish_borrowed_work();
         (outer, daemon_uid, image, cases, acquisition)
     }));
     let work_elapsed = started.elapsed();
     let before_calls = run.calls.get();
     let before_bytes = run.bytes.get();
     let cleanup_started = Instant::now();
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(cleanup_started));
     eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_cleanup");
     let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
         .unwrap_or(CleanupDisposition::OuterTeardownRequired);
     let cleanup_elapsed = cleanup_started.elapsed();
-    let cleanup_calls = run.calls.get() - before_calls;
-    let cleanup_bytes = run.bytes.get() - before_bytes;
     terminal_cleanup(&mut run, &owner, disposition);
     let (outer, daemon_uid, image, cases, acquisition) =
         require_verified_result(result, disposition);
+    let (cleanup_calls, cleanup_bytes) =
+        run.begin_borrowed_final(Instant::now(), before_calls, before_bytes);
     assert!(
         !run.image_attempted && run.derived_id.is_none(),
         "borrowed image never owned"
@@ -528,13 +568,13 @@ fn live_shm_size_effects_match_engine() {
     assert!(
         work_calls
             == (if run.lane.starts_with("debian11-") {
-                75
+                91
             } else {
-                74
+                90
             }) + 2 * outer_backend.snapshot_extra_calls()
             && work_bytes >= ACQUISITION_BYTES + 1 + 2 * outer_backend.snapshot_extra_bytes()
             && work_bytes <= MAX_BYTES - CLEANUP_BYTES
-            && cleanup_calls == 54
+            && cleanup_calls == OWNER_SLOTS * 9
             && cleanup_bytes <= CLEANUP_BYTES,
         "closed positive shm accounting"
     );
@@ -545,8 +585,8 @@ fn live_shm_size_effects_match_engine() {
             && started.elapsed() <= Duration::from_secs(180),
         "original bounded shm deadline"
     );
-    let proof = json!({"schema_version":1,"contract":CONTRACT,"capability_admission":[],"catalogue_admission":false,
-        "scope":"explicit_1MiB_2MiB_with_observed_omission_only","context":{
+    let proof = json!({"schema_version":2,"contract":CONTRACT,"capability_admission":[],"catalogue_admission":false,
+        "scope":"explicit_1MiB_2MiB_and_1MiB_plus_byte_private_ipc","context":{
             "candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":run.engine,
             "rendering_api":run.api,"acquisition_api":if run.lane.starts_with("debian11-") {"1.41"} else {"1.49"},
             "mode":if run.mode == DaemonMode::Rootless {"rootless"} else {"rootful"},
@@ -559,7 +599,7 @@ fn live_shm_size_effects_match_engine() {
             "initial_context_acquisition":{"max_requests":16,"max_total_bytes":2*1024*1024,"max_elapsed_seconds":15,"accounting":"separate_existing_bound"}},
         "cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_proof");
-    target.publish(&proof);
+    target.publish_before(&proof, run.borrowed_final_cutoff());
 }
 
 #[test]

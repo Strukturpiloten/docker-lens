@@ -25,8 +25,8 @@ def fixture(lane="upstream-rootful"):
     context["fixture_image"] = "docker.io/library/busybox:fixture@sha256:" + "b" * 64
     image = "sha256:" + "d" * 64
     cases = []
-    for case_index, (name, authored) in enumerate((("omitted", None), ("one_mib", 1048576), ("two_mib", 2097152))):
-        capacity = 8 * 1024 * 1024 if authored is None else authored
+    for case_index, (name, authored) in enumerate((("omitted", None), ("one_mib", 1048576), ("two_mib", 2097152), ("one_mib_plus_byte", 1048577))):
+        capacity = 8 * 1024 * 1024 if authored is None else ((authored + 4095) // 4096) * 4096
         containers = []
         for role_index, role in enumerate(("oracle", "rendered")):
             number = 2 * case_index + role_index + 1
@@ -34,18 +34,18 @@ def fixture(lane="upstream-rootful"):
                 "role": role, "id": f"{number:064x}", "name": f"dl-shm-{context['run_id']}-{name}-{role}",
                 "owner": context["run_id"], "image_id": image,
                 "wire": "independent_cli" if role == "oracle" else "literal_rendered",
-                "configured_size_bytes": capacity, "filesystem": "tmpfs", "mount_access": "rw",
+                "configured_size_bytes": capacity if authored is None else authored, "filesystem": "tmpfs", "mount_access": "rw",
                 "ipc_mode": "private", "ipc_namespace": 4000 + number,
                 "statfs_unit": 4096, "statfs_blocks": capacity // 4096, "capacity_bytes": capacity,
-                "canary": "own_value_retained_after_all_six_seeds",
-                "payload_bytes": 3145728 if authored is None else authored,
+                "canary": "own_value_retained_after_all_eight_seeds",
+                "payload_bytes": 3145728 if authored is None else capacity,
                 "write_outcome": "three_mib_written_readback" if authored is None else "exact_saturation_native_enospc",
                 "running_after": True, "restart_count": 0, "oom_killed": False, "cleanup": "absent",
             })
         cases.append({"case": name, "authored_size_bytes": authored, "containers": containers})
     return {
-        "schema_version": 1, "contract": "shm-size-v1", "capability_admission": [], "catalogue_admission": False,
-        "scope": "explicit_1MiB_2MiB_with_observed_omission_only", "context": context,
+        "schema_version": 2, "contract": "shm-size-v2", "capability_admission": [], "catalogue_admission": False,
+        "scope": "explicit_1MiB_2MiB_and_1MiB_plus_byte_private_ipc", "context": context,
         "borrowed_image": {"id": image, "identity": "unchanged", "removal": "not_owned"}, "cases": cases,
         "acquisition": {"route": "explicit_unix_socket", "selected_ids": 6, "requested_api": context["acquisition_api"],
                         "daemon_mode_evidence": "rootless_observed" if lane.endswith("rootless") else "unknown_with_independent_rootful_context",
@@ -57,8 +57,8 @@ def fixture(lane="upstream-rootful"):
                         "actual_response_bytes": 32768, "decoded": "present_effective_exact_sizes",
                         "limits": {"max_requests": 16, "max_selected_resources": 6, "max_expansions": 8,
                                    "max_response_bytes": 131072, "max_total_bytes": 524288, "max_elapsed_seconds": 10}},
-        "accounting": {"ordinary_calls": 75 if lane.startswith("debian11-") else 74, "ordinary_bytes": 600000,
-                       "cleanup_calls": 54, "cleanup_bytes": 4000, "deadline_seconds": 180,
+        "accounting": {"ordinary_calls": 91 if lane.startswith("debian11-") else 90, "ordinary_bytes": 600000,
+                       "cleanup_calls": 72, "cleanup_bytes": 4000, "deadline_seconds": 180,
                        "cleanup_reserve_seconds": 46, "ordinary_elapsed_ns": 4_000_000_000,
                        "cleanup_elapsed_ns": 2_000_000_000, "elapsed_ns": 7_000_000_000,
                        "initial_context_acquisition": {"max_requests": 16, "max_total_bytes": 2097152,
@@ -78,12 +78,28 @@ class ShmSizeProofTests(unittest.TestCase):
             value = fixture(lane)
             with self.subTest(lane=lane):
                 self.assertEqual(reader.validate_shm_size_proof(value, value["context"], outer_backend="podman"),
-                                 {"contract": "shm-size-v1", "capability_admission": [], "catalogue_admission": False})
+                                 {"contract": "shm-size-v2", "capability_admission": [], "catalogue_admission": False})
                 # An observed default is comparative, never a universal 64 MiB.
                 for item in value["cases"][0]["containers"]:
                     item["capacity_bytes"] = item["configured_size_bytes"] = 4 * 1024 * 1024
                     item["statfs_blocks"] = 1024
                 reader.validate_shm_size_proof(value, value["context"], outer_backend="podman")
+
+    def test_unaligned_configured_and_effective_size_bind_reported_fragment(self):
+        for unit in (4096, 16384, 65536):
+            proof = fixture()
+            for item in proof["cases"][3]["containers"]:
+                size = 1048576 + unit
+                item.update(statfs_unit=unit, statfs_blocks=size // unit, capacity_bytes=size, payload_bytes=size)
+            reader.validate_shm_size_proof(proof, proof["context"], outer_backend="podman")
+            for key, wrong in (("configured_size_bytes", size), ("payload_bytes", 1048577),
+                               ("statfs_blocks", size // unit + 1), ("capacity_bytes", 1048577)):
+                altered = deepcopy(proof)
+                altered["cases"][3]["containers"][1][key] = wrong
+                self.reject(altered)
+        stale = fixture()
+        stale["schema_version"] = 1
+        self.reject(stale)
 
     def test_every_nested_field_is_required_closed_and_type_checked(self):
         original = fixture()
@@ -188,7 +204,7 @@ class ShmSizeProofTests(unittest.TestCase):
         for field, values in {"ordinary_calls": (73, 75, True, 301),
                               "ordinary_bytes": (0, 524288, 2097153, True),
                               "cleanup_calls": (53, 55, 101, True),
-                              "cleanup_bytes": (0, 552961, 2097153, True),
+                              "cleanup_bytes": (0, 737281, 2097153, True),
                               "ordinary_elapsed_ns": (0, 134000000001, True),
                               "cleanup_elapsed_ns": (0, 46000000001, True),
                               "elapsed_ns": (0, 180000000001, True, 5999999999)}.items():
@@ -208,7 +224,7 @@ class ShmSizeProofTests(unittest.TestCase):
     def test_private_custody_rejects_links_permissions_nonregular_and_malformed_json(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path = root / "shm-size-v1.json"
+            path = root / "shm-size-v2.json"
             value = fixture()
             text = json.dumps(value)
 
@@ -221,7 +237,7 @@ class ShmSizeProofTests(unittest.TestCase):
 
             save()
             self.assertFalse(read()["catalogue_admission"])
-            for payload in (text.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'),
+            for payload in (text.replace('"schema_version": 2', '"schema_version": 2, "schema_version": 2'),
                             text.replace('"ipc_namespace": 4001', '"ipc_namespace": NaN'),
                             text.replace('"ipc_namespace": 4001', '"ipc_namespace": Infinity'),
                             text + SECRET, "x" * 16385, "[]", "null", "{"):
@@ -258,7 +274,7 @@ class ShmSizeProofTests(unittest.TestCase):
     def test_held_read_detects_replacement_and_mutation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path = root / "shm-size-v1.json"
+            path = root / "shm-size-v2.json"
             value = fixture()
             text = json.dumps(value)
             original_read = os.read
@@ -286,7 +302,7 @@ class ShmSizeProofTests(unittest.TestCase):
             value = fixture()
             context = value["context"]
             context["outer"]["socket_source"] = str(root / "socket")
-            path = root / "shm-size-v1.json"
+            path = root / "shm-size-v2.json"
             path.write_text(json.dumps(value))
             path.chmod(0o600)
             arguments = [str(root), context["candidate_sha"], context["run_id"], context["lane"], context["engine_release"],

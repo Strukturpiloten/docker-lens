@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -14,12 +15,21 @@ from native_source_accounting import outer_snapshot_cost
 import native_shm_size_proof as shm
 import native_supplementary_groups_proof as groups
 import native_kernel_settings_proof as kernel
+import native_logging_proof as logging_proof
 from test_native_shm_size_proof import fixture as shm_fixture
 from test_native_supplementary_groups_proof import fixture as groups_fixture
 from test_native_kernel_settings_proof import fixture as kernel_fixture
+from test_native_logging_proof import fixture as logging_fixture
 
-FAMILIES = ((shm, shm_fixture, "shm_size", (75, 74, 77, 76)),
-            (groups, groups_fixture, "supplementary_groups", (75, 74, 77, 76)),
+# Literal final counts, by backend then engine: Podman Debian/upstream,
+# Docker Debian/upstream. The selected owner reserves 16 calls for the batch.
+# The common context costs 8 upstream calls, plus Debian's package query.
+# ShmSize: 8 fixtures at 8 calls, then 2 final reads.
+# GroupAdd: 10 fixtures at 8 calls, one group-file read, 6 refusal calls,
+# then 2 final reads. Kernel settings: one namespace read, 6 fixtures at
+# 7 calls, then 3 final reads. Docker adds one call at each outer snapshot.
+FAMILIES = ((shm, shm_fixture, "shm_size", (91, 90, 93, 92)),
+            (groups, groups_fixture, "supplementary_groups", (114, 113, 116, 115)),
             (kernel, kernel_fixture, "kernel_settings", (71, 70, 73, 72)))
 
 
@@ -76,26 +86,86 @@ class SourceAccountingTests(unittest.TestCase):
                         for backend_bad in (None, "", "Docker", "unknown", True):
                             with self.assertRaises(ValueError):
                                 validate(proof, proof["context"], outer_backend=backend_bad)
-                        for field, value in (("lane", "unknown-rootful"), ("mode", "unknown")):
+                        for field, value in (("lane", "unknown-rootful"), ("mode", "unknown"),
+                                             ("fixture_image", "docker.io/library/alpine:fixture@sha256:" + "b" * 64)):
                             bad = deepcopy(proof)
                             bad["context"][field] = value
                             with self.assertRaises(ValueError):
                                 validate(bad, bad["context"], outer_backend=backend)
+                        bad = deepcopy(proof)
+                        bad["context"]["outer"]["socket_source"] = "relative/socket"
+                        with self.assertRaises(ValueError):
+                            validate(bad, bad["context"], outer_backend=backend)
+
+    def test_logging_literal_snapshot_floors_and_final_reserve(self):
+        # Context includes the initial snapshot and the default-driver read.
+        # Each of 11 slots takes 7 calls, followed by one daemon health read.
+        # The final image/outer reads take 2 calls plus Docker's snapshot cost.
+        validate = logging_proof.validate_logging_proof
+        for backend, rows, read_floor, final_bound in (
+            ("podman", ((10, 88, 2, 90), (9, 87, 2, 89)), 1, 147484),
+            ("docker", ((11, 89, 3, 92), (10, 88, 3, 91)), 65537, 213020),
+        ):
+            for lane, lane_offset in (("debian11-rootful", 0), ("debian11-rootless", 0),
+                                      ("upstream-rootful", 1), ("upstream-rootless", 1)):
+                with self.subTest(backend=backend, lane=lane):
+                    proof = logging_fixture(lane, outer_backend=backend)
+                    context = proof["context"]
+                    accounting = proof["accounting"]
+                    context_calls, before_calls, final_calls, ordinary_calls = rows[lane_offset]
+                    self.assertEqual(
+                        (accounting["context_calls"], accounting["before_cleanup_calls"],
+                         accounting["final_readback_calls"], accounting["ordinary_calls"]),
+                        (context_calls, before_calls, final_calls, ordinary_calls),
+                    )
+                    self.assertEqual(accounting["reservation"]["final_bytes"], final_bound)
+                    ordinary_floor = 14 if backend == "podman" else 131086
+                    accounting.update(context_bytes=read_floor, slot_bytes=[1] * 11, daemon_health_bytes=1,
+                                      before_cleanup_bytes=read_floor + 12, final_readback_bytes=read_floor,
+                                      ordinary_bytes=ordinary_floor)
+                    self.assertFalse(validate(proof, context, outer_backend=backend)["catalogue_admission"])
+                    for field in ("context_bytes", "final_readback_bytes"):
+                        bad = deepcopy(proof)
+                        values = bad["accounting"]
+                        values[field] -= 1
+                        values["ordinary_bytes"] -= 1
+                        if field == "context_bytes":
+                            values["before_cleanup_bytes"] -= 1
+                        with self.assertRaises(ValueError):
+                            validate(bad, context, outer_backend=backend)
+
+                    # Preserve the measured total while crossing either the
+                    # pre-final reserve or the actual final-read envelope.
+                    accounting.update(context_bytes=2097152 - final_bound - 12,
+                                      before_cleanup_bytes=2097152 - final_bound,
+                                      final_readback_bytes=final_bound, ordinary_bytes=2097152)
+                    validate(proof, context, outer_backend=backend)
+                    for change in (-1, 1):
+                        bad = deepcopy(proof)
+                        values = bad["accounting"]
+                        values["context_bytes"] += change
+                        values["before_cleanup_bytes"] += change
+                        values["final_readback_bytes"] -= change
+                        with self.assertRaises(ValueError):
+                            validate(bad, context, outer_backend=backend)
 
     def test_cli_preserves_twelve_arguments_but_requires_separate_backend(self):
-        import json
-        for module, fixture, family, totals in FAMILIES:
+        for module, fixture, family, totals in (*FAMILIES, (logging_proof, logging_fixture, "logging", None)):
             for backend in ("podman", "docker", None, "", "Docker", "unknown"):
-                with tempfile.TemporaryDirectory() as temporary:
+                with self.subTest(family=family, backend=backend), tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)
-                    proof = fixture()
+                    if module is logging_proof:
+                        proof = fixture(outer_backend="docker" if backend == "docker" else "podman")
+                    else:
+                        proof = fixture()
+                        if backend == "docker":
+                            proof["accounting"]["ordinary_calls"] = totals[3]
+                            proof["accounting"]["ordinary_bytes"] = 655361
                     context = proof["context"]
                     context["outer"]["socket_source"] = str(root / "socket")
-                    if backend == "docker":
-                        proof["accounting"]["ordinary_calls"] = totals[3]
-                        proof["accounting"]["ordinary_bytes"] = 655361
                     path = root / module.FILENAME
-                    path.write_text(json.dumps(proof))
+                    # The Rust proof publisher uses compact JSON within the held-file cap.
+                    path.write_text(json.dumps(proof, separators=(",", ":"), ensure_ascii=False))
                     path.chmod(0o600)
                     arguments = [str(root), context["candidate_sha"], context["run_id"], context["lane"],
                                  context["engine_release"], context["rendering_api"], context["mode"],

@@ -1,4 +1,4 @@
-"""Closed private shm-size-v1 proof reader; no runtime calls or admission."""
+"""Closed private shm-size-v2 proof reader; no runtime calls or admission."""
 
 import re
 import sys
@@ -9,10 +9,10 @@ from native_source_accounting import outer_snapshot_cost
 from native_external_network_proof import validate_context
 from native_network_attachment_proof import canonical, keys, read_private_proof
 
-CONTRACT = "shm-size-v1"
-FILENAME = "shm-size-v1.json"
-SCOPE = "explicit_1MiB_2MiB_with_observed_omission_only"
-CASES = (("omitted", None), ("one_mib", 1048576), ("two_mib", 2097152))
+CONTRACT = "shm-size-v2"
+FILENAME = "shm-size-v2.json"
+SCOPE = "explicit_1MiB_2MiB_and_1MiB_plus_byte_private_ipc"
+CASES = (("omitted", None), ("one_mib", 1048576), ("two_mib", 2097152), ("one_mib_plus_byte", 1048577))
 SECOND = 1_000_000_000
 CONTROL_BYTES = 3145728
 ACQUISITION_BYTES = 512 * 1024
@@ -61,7 +61,7 @@ def validate_shm_size_proof(proof, expected_context, *, outer_backend):
             fail()
         keys(proof, ("schema_version", "contract", "capability_admission", "catalogue_admission",
                      "scope", "context", "borrowed_image", "cases", "acquisition", "accounting", "cleanup"))
-        for key, value in (("schema_version", 1), ("contract", CONTRACT), ("scope", SCOPE),
+        for key, value in (("schema_version", 2), ("contract", CONTRACT), ("scope", SCOPE),
                            ("capability_admission", []), ("catalogue_admission", False),
                            ("context", expected_context)):
             exact(proof[key], value)
@@ -98,10 +98,10 @@ def validate_shm_size_proof(proof, expected_context, *, outer_backend):
         keys(accounting, ("ordinary_calls", "ordinary_bytes", "cleanup_calls", "cleanup_bytes",
                           "deadline_seconds", "cleanup_reserve_seconds", "ordinary_elapsed_ns",
                           "cleanup_elapsed_ns", "elapsed_ns", "initial_context_acquisition"))
-        exact(accounting["ordinary_calls"], (75 if expected_context["lane"].startswith("debian11-") else 74) + 2 * extra_calls)
+        exact(accounting["ordinary_calls"], (91 if expected_context["lane"].startswith("debian11-") else 90) + 2 * extra_calls)
         integer(accounting["ordinary_bytes"], 524289 + 2 * extra_bytes, 2097152)
-        exact(accounting["cleanup_calls"], 54)
-        integer(accounting["cleanup_bytes"], 1, 54 * (8192 + 2048))
+        exact(accounting["cleanup_calls"], 72)
+        integer(accounting["cleanup_bytes"], 1, 72 * (8192 + 2048))
         exact(accounting["deadline_seconds"], 180)
         exact(accounting["cleanup_reserve_seconds"], 46)
         ordinary = integer(accounting["ordinary_elapsed_ns"], 1, 134 * SECOND)
@@ -133,7 +133,7 @@ def validate_shm_size_proof(proof, expected_context, *, outer_backend):
                                    ("owner", expected_context["run_id"]), ("image_id", image["id"]),
                                    ("wire", "independent_cli" if role == "oracle" else "literal_rendered"),
                                    ("filesystem", "tmpfs"), ("mount_access", "rw"), ("ipc_mode", "private"),
-                                   ("canary", "own_value_retained_after_all_six_seeds"), ("running_after", True),
+                                   ("canary", "own_value_retained_after_all_eight_seeds"), ("running_after", True),
                                    ("restart_count", 0), ("oom_killed", False), ("cleanup", "absent")):
                     exact(item[key], value)
                 namespace = integer(item["ipc_namespace"], 1, 2**64 - 1)
@@ -141,20 +141,27 @@ def validate_shm_size_proof(proof, expected_context, *, outer_backend):
                     fail()
                 namespaces.add(namespace)
                 capacity = integer(item["capacity_bytes"], 1, 2**63 - 1)
-                exact(item["configured_size_bytes"], capacity)
+                configured = integer(item["configured_size_bytes"], 1, 2**63 - 1)
                 unit = integer(item["statfs_unit"], 4096, 65536)
                 blocks = integer(item["statfs_blocks"], 1, 2**63 - 1)
                 if unit & (unit - 1) or unit * blocks != capacity:
                     fail()
                 if authored is None:
+                    exact(configured, capacity)
                     if capacity < CONTROL_BYTES:
                         fail()
                     defaults.append(capacity)
                     exact(item["payload_bytes"], CONTROL_BYTES)
                     exact(item["write_outcome"], "three_mib_written_readback")
                 else:
-                    exact(capacity, authored)
-                    exact(item["payload_bytes"], authored)
+                    exact(configured, authored)
+                    if name == "one_mib_plus_byte":
+                        if authored % unit == 0:
+                            fail()
+                        exact(capacity, ((authored + unit - 1) // unit) * unit)
+                    else:
+                        exact(capacity, authored)
+                    exact(item["payload_bytes"], capacity)
                     exact(item["write_outcome"], "exact_saturation_native_enospc")
         if defaults[0] != defaults[1]:
             fail()

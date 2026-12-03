@@ -486,24 +486,40 @@ fn source_backend_accounting_is_closed_and_does_not_charge_io() {
             self.assertNotIn("run.capture", normal)
             observed = lifecycle_source.split("fn outer_context_observation(run: &HealthRun, cleanup: bool)", 1)[1].split("\n}", 1)[0]
             self.assertEqual(observed.count("run.charge_outer_snapshot(cleanup);"), 1)
-            self.assertLess(observed.index("run.charge_outer_snapshot(cleanup);"), observed.index("run.timer(cleanup, elevated)"))
-            self.assertLess(observed.index("run.timer(cleanup, elevated)"), observed.index("run.capture(&mut command, None, cleanup)"))
-            charged = health_source.split("fn charge_outer_snapshot(&self, cleanup: bool) {", 1)[1].split("\n    }", 1)[0]
-            for required in ("crate::native_outer_test_command::snapshot_extra_calls()",
+            self.assertLess(observed.index("run.charge_outer_snapshot(cleanup);"),
+                            observed.index("run.capture_timed(&args, None, cleanup, elevated)"))
+            wrapper = health_source.split("fn charge_outer_snapshot(&self, cleanup: bool) {", 1)[1].split("\n    }", 1)[0]
+            self.assertEqual(
+                " ".join(wrapper.split()),
+                "self.charge_outer_snapshot_with_extra( crate::native_outer_test_command::snapshot_extra_calls(), cleanup, );",
+            )
+            charged = health_source.split("fn charge_outer_snapshot_with_extra(&self, extra: usize, cleanup: bool) {", 1)[1]
+            ordinary, phased = charged.split("\n    }", 1)[0].split("return;", 1)
+            for required in ("self.command_clear_phase.is_none() && self.borrowed_owner_phase.is_none()",
                              "self.calls.set(self.calls.get() + extra)",
                              "self.bytes.set(self.bytes.get() + extra * 65536)",
                              "capture_room(self.calls.get(), self.bytes.get(), cleanup)"):
-                self.assertIn(required, charged)
-            self.assertLess(charged.index("self.bytes.set"), charged.index("capture_room("))
+                self.assertIn(required, ordinary)
+            self.assertLess(ordinary.index("self.bytes.set"), ordinary.index("capture_room("))
+            for required in ("let calls = self.calls.get() + extra",
+                             "let bytes = self.bytes.get() + extra * 65536",
+                             "self.command_capture_room(calls, bytes, cleanup)",
+                             "self.calls.set(calls)", "self.bytes.set(bytes)"):
+                self.assertIn(required, phased)
+            for update in ("self.calls.set(calls)", "self.bytes.set(bytes)"):
+                self.assertLess(phased.index("self.command_capture_room("), phased.index(update))
 
         checked_snapshot_accounting(lifecycle, health)
         for changed_lifecycle, changed_health in (
             (lifecycle.replace("outer_context_observation(run, false).0", "outer_context_observation(run, true).0"), health),
             (lifecycle.replace("run.charge_outer_snapshot(cleanup);", "run.charge_outer_snapshot(false);"), health),
-            (lifecycle.replace("run.timer(cleanup, elevated)", "run.timer(false, elevated)"), health),
-            (lifecycle.replace("run.capture(&mut command, None, cleanup)", "run.capture(&mut command, None, false)"), health),
+            (lifecycle.replace("run.capture_timed(&args, None, cleanup, elevated)",
+                               "run.capture_timed(&args, None, false, elevated)"), health),
             (lifecycle, health.replace("self.calls.get() + extra", "self.calls.get()")),
             (lifecycle, health.replace("extra * 65536", "0")),
+            (lifecycle, health.replace("crate::native_outer_test_command::snapshot_extra_calls()", "0")),
+            (lifecycle, health.replace("self.command_capture_room(calls, bytes, cleanup)",
+                                       "self.command_capture_room(calls, bytes, false)")),
             (lifecycle, health.replace("capture_room(self.calls.get(), self.bytes.get(), cleanup)",
                                        "capture_room(self.calls.get(), self.bytes.get(), false)")),
         ):

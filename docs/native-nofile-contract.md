@@ -27,9 +27,11 @@ forwards one original 180-second deadline without renewal; the 46-second
 cleanup reserve, eight-slot ID guard, bounded captures and once-only handoff
 remain unchanged. The existing 12-fact private reader runs immediately even
 without evidence emission, and the emitter repeats validation with independent
-external context and the separately selected outer backend. Only the exact
-three-key result (`contract: nofile-v1`, empty `capability_admission`, false
-`catalogue_admission`) passes. No public nofile projection is added.
+external context and the separately selected outer backend. The immediate
+reader keeps the original three-key result (`contract: nofile-v1`, empty
+`capability_admission`, false `catalogue_admission`).
+[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md) adds an
+emitter-only result with the two closed unlimited-case dispositions.
 
 Strict PIDs/delegation and hosted-runtime prerequisites cannot be skipped or
 weakened to run nofile. Original lane EXIT cleanup remains mandatory. Source

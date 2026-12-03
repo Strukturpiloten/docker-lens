@@ -30,6 +30,9 @@ macro_rules! assert_eq {
         assert!(&$left == &$right, "closed attachment equality failed")
     };
 }
+#[path = "native_network_rich_tests.rs"]
+pub(super) mod rich;
+
 const OWNER: &str = "io.dockerlens.native-run";
 const CONTRACT: &str = "network-attachments-v1";
 const SLOTS: [&str; 5] = [
@@ -318,6 +321,7 @@ fn first_transport_failure(
 }
 
 struct Run {
+    rich: bool,
     token: String,
     lane: String,
     mode: DaemonMode,
@@ -353,6 +357,10 @@ struct Run {
 }
 impl Run {
     fn new() -> Self {
+        Self::new_for(false)
+    }
+
+    fn new_for(rich: bool) -> Self {
         let outer_name = required("NATIVE_OUTER_CONTAINER");
         let token = outer_name
             .strip_prefix("dl-native-")
@@ -389,8 +397,16 @@ impl Run {
             "closed attachment immutable images"
         );
         let directory = PathBuf::from(required("NATIVE_CAPTURE_DIR"));
-        let path = PathBuf::from(required("NATIVE_NETWORK_ATTACHMENT_PROOF_PATH"));
-        assert_eq!(path, directory.join("network-attachments-v1.json"));
+        let (proof_key, filename) = if rich {
+            ("NATIVE_NETWORK_RICH_PROOF_PATH", rich::FILENAME)
+        } else {
+            (
+                "NATIVE_NETWORK_ATTACHMENT_PROOF_PATH",
+                "network-attachments-v1.json",
+            )
+        };
+        let path = PathBuf::from(required(proof_key));
+        assert_eq!(path, directory.join(filename));
         let _ = held_directory(&directory);
         assert!(
             fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
@@ -418,6 +434,7 @@ impl Run {
             _ => panic!("closed attachment privilege selector"),
         };
         Self {
+            rich,
             token,
             lane,
             mode,
@@ -671,7 +688,9 @@ impl Run {
                 return false;
             }
             if r.network && path == format!("{prefix}/networks/create") {
-                return body.is_some_and(|v| v["Name"] == r.name);
+                return body.is_some_and(|v| {
+                    v["Name"] == r.name && (!self.rich || v["Labels"][OWNER] == self.token)
+                });
             }
             if !r.network && path == format!("{prefix}/containers/create?name={}", r.name) {
                 return body
@@ -690,7 +709,9 @@ impl Run {
                 && body.is_some_and(|v| {
                     self.resources.iter().any(|server| {
                         server.role == r.role
-                            && server.slot == "server"
+                            && (server.slot == "server"
+                                || self.rich && server.slot == "primary_peer")
+                            && (!self.rich || r.slot == "secondary_network")
                             && server.id.is_some()
                             && v["Container"] == server.name
                     })
@@ -811,23 +832,21 @@ impl Run {
         );
         if !self.resources[index].network {
             assert_eq!(value["Config"]["Labels"], json!({OWNER:self.token}));
-            assert_eq!(
-                value["Config"]["Cmd"],
-                json!([
-                    "sh",
-                    "-c",
-                    if self.resources[index].slot == "server" {
-                        SERVER
-                    } else {
-                        PEER
-                    }
-                ])
-            );
+            let slot = &self.resources[index].slot;
+            let command = if self.rich {
+                json!(rich::member_command(slot))
+            } else {
+                json!(["sh", "-c", if slot == "server" { SERVER } else { PEER }])
+            };
+            assert_eq!(value["Config"]["Cmd"], command);
         }
         value
     }
     fn add(&mut self, role: &str, slot: &str) -> usize {
-        let r = Resource::new(&self.token, role, slot);
+        let mut r = Resource::new(&self.token, role, slot);
+        if self.rich {
+            r.name = rich::name(&self.token, role, slot);
+        }
         assert!(
             self.resources.iter().filter(|r| r.live).count() < 5,
             "attachment maximum five live resources"
@@ -1715,6 +1734,26 @@ fn rendered_requests(
     primary: &[String],
     secondary: &[String],
 ) -> Vec<Value> {
+    render_intent(
+        source,
+        &attachment_intent(image, token, names, primary, secondary),
+        &[
+            Capability::StandaloneContainer,
+            Capability::BridgeNetwork,
+            Capability::Command,
+            Capability::ContainerLabels,
+            Capability::NetworkLabels,
+            Capability::NetworkAliases,
+            Capability::NetworkMultipleAttachment,
+        ],
+    )
+}
+
+fn render_intent(
+    source: &DaemonFacts,
+    intent: &TargetIntent,
+    capabilities: &[Capability],
+) -> Vec<Value> {
     let mut facts = source.clone();
     let scope = CapabilityScope {
         observation_id: facts.observation_id,
@@ -1722,28 +1761,20 @@ fn rendered_requests(
         api_version: facts.api_version.unwrap(),
         mode: facts.mode,
     };
-    facts.capabilities = [
-        Capability::StandaloneContainer,
-        Capability::BridgeNetwork,
-        Capability::Command,
-        Capability::ContainerLabels,
-        Capability::NetworkLabels,
-        Capability::NetworkAliases,
-        Capability::NetworkMultipleAttachment,
-    ]
-    .into_iter()
-    .map(|capability| CapabilityFact {
-        capability,
-        state: CapabilityState::Available,
-        provenance: FactProvenance::NativeConformance,
-        scope: Some(scope.clone()),
-    })
-    .collect();
+    facts.capabilities = capabilities
+        .iter()
+        .copied()
+        .map(|capability| CapabilityFact {
+            capability,
+            state: CapabilityState::Available,
+            provenance: FactProvenance::NativeConformance,
+            scope: Some(scope.clone()),
+        })
+        .collect();
     let supported = ValidatedCapabilities::new(&facts)
         .unwrap_or_else(|_| panic!("attachment scoped native facts"));
-    let intent = attachment_intent(image, token, names, primary, secondary);
     let graph = DockerPlanner
-        .plan(&intent, &supported)
+        .plan(intent, &supported)
         .unwrap_or_else(|_| panic!("attachment native test-only plan"));
     let artifact = DockerApiRenderer
         .render(&graph)
@@ -1860,14 +1891,13 @@ fn held_directory(path: &Path) -> File {
     );
     held
 }
-fn publish(path: &Path, directory: &Path, proof: &Value) {
-    assert_eq!(path, directory.join("network-attachments-v1.json"));
+fn publish(path: &Path, directory: &Path, filename: &str, proof: &Value) {
+    assert_eq!(path, directory.join(filename));
     let held = held_directory(directory);
     let parent = held.metadata().unwrap();
     let bytes = serde_json::to_vec(proof).unwrap();
     assert!(bytes.len() <= 16 * 1024, "attachment proof byte bound");
-    let selected = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()))
-        .join("network-attachments-v1.json");
+    let selected = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())).join(filename);
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1889,7 +1919,22 @@ fn publish(path: &Path, directory: &Path, proof: &Value) {
         output.sync_all().unwrap();
         let after = output.metadata().unwrap();
         let named = fs::symlink_metadata(path).unwrap();
-        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+        assert_eq!(
+            (
+                before.dev(),
+                before.ino(),
+                before.uid(),
+                before.mode(),
+                before.nlink()
+            ),
+            (
+                after.dev(),
+                after.ino(),
+                after.uid(),
+                after.mode(),
+                after.nlink()
+            )
+        );
         assert_eq!(
             (
                 after.dev(),
@@ -1961,7 +2006,12 @@ fn live_network_attachments_match_engine() {
     );
     let proof = json!({"schema_version":1,"contract":CONTRACT,"context":run.context,"roles":roles,"shapes":SHAPES,
         "cleanup":{"outcome":"absent","rounds":2,"outstanding":0,"uncertain":false}});
-    publish(&run.path, &run.directory, &proof);
+    publish(
+        &run.path,
+        &run.directory,
+        "network-attachments-v1.json",
+        &proof,
+    );
     run.finished = true;
     eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_evidence");
 }
@@ -1978,6 +2028,7 @@ fn attachment_transport_local_api_and_wrapper_controls() {
             .name(SELECTED.into())
             .spawn(move || {
                 let mut run = Run {
+                    rich: false,
                     token: String::new(),
                     lane: String::new(),
                     mode: DaemonMode::Rootful,

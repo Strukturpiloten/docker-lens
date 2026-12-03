@@ -15,12 +15,14 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from threading import Event
 from unittest import mock
+from test_native_pids_wiring import OrderedCaseTest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class NativeHarnessTests(unittest.TestCase):
+class NativeHarnessTests(OrderedCaseTest):
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ, {"script_dir": str(ROOT / "scripts"),
                                                       "native_outer_script_dir": str(ROOT / "scripts")}))
@@ -1626,19 +1628,20 @@ native_outer_create_daemon held'''
             env = os.environ.copy()
             env["TMPDIR"] = temporary
             env["script_dir"] = str(ROOT / "scripts")
+            # Observe the live fixture before the production EXIT trap removes it.
             result = subprocess.run(
                 ["bash", "-c", "set -euo pipefail\numask 077\n" + fixture
-                 + "\nprintf '%s\\n' \"$run_dir\""],
+                 + '\nprintf "%s\\n" "$run_dir"\n'
+                 + 'stat -Lc "%a" -- "$run_dir" "$socket_dir" "$socket_dir/native-bind" '
+                   '"$socket_dir/native-bind/canary" "$socket_dir/native-bind/index.html"\n'],
                 env=env, capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            run_dir = Path(result.stdout.strip())
-            bind = run_dir / "socket/native-bind"
-            self.assertEqual(stat.S_IMODE(run_dir.stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE((run_dir / "socket").stat().st_mode), 0o777)
-            self.assertEqual(stat.S_IMODE(bind.stat().st_mode), 0o777)
-            self.assertEqual(stat.S_IMODE((bind / "canary").stat().st_mode), 0o644)
-            self.assertEqual(stat.S_IMODE((bind / "index.html").stat().st_mode), 0o644)
+            directory, *modes = result.stdout.splitlines()
+            run_dir = Path(directory)
+            self.assertEqual(run_dir.parent, Path(temporary))
+            self.assertEqual(modes, ["700", "777", "777", "644", "644"])
+            self.assertFalse(os.path.lexists(run_dir))
 
     def test_runtime_package_versions_are_allowlisted(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
@@ -1942,7 +1945,12 @@ case "$command" in
      echo 'sh: syntax error private-canary' >&2
      exit 42
    fi
-   if [[ $FAKE_NATIVE_FAULT == cancel_after_sidecar ]]; then sleep 2; fi
+   if [[ $FAKE_NATIVE_FAULT == cancel_after_sidecar ]]; then
+     exec {cancel_fd}<>"$state/sidecar-release"
+     touch "$state/sidecar-awaiting-release"
+     read -r -t 5 release <&"$cancel_fd"
+     [[ $release == released ]]
+   fi
    printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
    if [[ $FAKE_NATIVE_FAULT == sidecar_identity_bad ]]; then printf '\n'; fi
  else
@@ -2111,7 +2119,8 @@ esac
         with ExitStack() as fixtures, ExitStack() as executors:
             children = None
             # Failfast retains the original stop-before-next-case boundary.
-            failfast = getattr(getattr(self._outcome, "result", None), "failfast", False)
+            failfast = self.case_result is None or self.case_result.failfast
+            cleanup_workers = 4
             serial_faults = {
                 "sidecar_health_dead", "sidecar_health_race",
                 "cancel_after_sidecar", "sidecar_inspect_hang",
@@ -2133,6 +2142,8 @@ esac
                     state = root / "state"
                     bin_dir = root / "bin"
                     state.mkdir()
+                    if fault == "cancel_after_sidecar":
+                        os.mkfifo(state / "sidecar-release", 0o600)
                     (state / "foreign-resource").write_text("untouched")
                     bin_dir.mkdir()
                     self._tool(bin_dir, "sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n")
@@ -2190,8 +2201,8 @@ esac
             def scheduled_cases():
                 nonlocal children
                 pending = []
-                for lane, fault in selected_cases:
-                    serial = failfast or cases is not None or fault in serial_faults
+                for index, (lane, fault) in enumerate(selected_cases):
+                    serial = index == 0 or failfast or cases is not None or fault in serial_faults
                     if serial:
                         while pending:
                             yield pending.pop(0)
@@ -2200,7 +2211,16 @@ esac
                     if error is None and not serial:
                         try:
                             if children is None:
-                                children = executors.enter_context(ThreadPoolExecutor(max_workers=2))
+                                children = ThreadPoolExecutor(max_workers=cleanup_workers)
+                                executors.callback(children.shutdown, wait=True, cancel_futures=True)
+                                # Admit only inert work until every worker start is registered.
+                                release = Event()
+                                try:
+                                    starters = [children.submit(release.wait) for _ in range(cleanup_workers)]
+                                finally:
+                                    release.set()
+                                for starter in starters:
+                                    starter.result()
                             command, env = prepared[-2:]
                             future = children.submit(
                                 subprocess.run, command, env=env, capture_output=True,
@@ -2217,7 +2237,7 @@ esac
                     if serial or error is not None:
                         while pending:
                             yield pending.pop(0)
-                    elif len(pending) == 2:
+                    elif len(pending) == cleanup_workers:
                         yield pending.pop(0)
                 while pending:
                     yield pending.pop(0)
@@ -2246,10 +2266,15 @@ esac
                                 ) as process:
                                     try:
                                         deadline = time.monotonic() + 5
-                                        while not (state / "sidecar").exists() and time.monotonic() < deadline:
+                                        waiting = state / "sidecar-awaiting-release"
+                                        while not waiting.exists() and time.monotonic() < deadline:
                                             time.sleep(0.02)
                                         self.assertTrue((state / "sidecar").exists())
+                                        self.assertTrue(waiting.exists())
                                         process.terminate()
+                                        release_fd = os.open(state / "sidecar-release", os.O_WRONLY | os.O_NONBLOCK)
+                                        with os.fdopen(release_fd, "wb") as release:
+                                            release.write(b"released\n")
                                         stdout, stderr = process.communicate(timeout=15)
                                         result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
                                     finally:

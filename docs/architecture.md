@@ -2,18 +2,22 @@
 
 ## Explicit logging source invocation 32
 
-[ADR 0050](decisions/0050-logging-native-source-proof.md) and the
-[logging contract](native-logging-contract.md) append six explicit CLI/rendered
-controls after original29/read, memory30/read and capabilities31/read. The
-canonical 32-invocation sequence has eleven delegated cleanup owners. One actual
-read retains exact canary/refusal bytes and actual CLI status, including NUL
-rejection, without shell-variable normalization. The immediate private reader
-runs without publication; the nineteen-argument emitter repeats validation and
-independently enforces a closed non-admitting result before output. This proves
-configured retention and a bounded read only. Rotation, durability, default
-behavior and public admission remain outside scope. Final source review/gates
-and fresh whole32 four-profile native time/output/cleanup qualification remain due.
+[ADR 0050](decisions/0050-logging-native-source-proof.md) registers logging
+after invocation 31 and its reader in the 32-invocation, eleven-owner sequence.
+The [logging contract](native-logging-contract.md) keeps the six original
+CLI/rendered slots for json-file `1m`, local and none. The same owner adds an
+omitted CLI/rendered pair under the observed json-file default and three
+rendered slots for explicit empty configuration, `64k` and `1g`.
 
+The private `logging-v2.json` holds the eleven configured-state and one-shot
+read results. The mandatory reader verifies the exact frame bytes and inner
+CLI status even when publication is disabled. The nineteen-argument emitter
+revalidates the private proof and adds only the closed logging dispositions to
+`resource_logging_source` under `resource-logging-native-source-v2`.
+[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md) governs
+that raw-source projection. Rotation, durability and broad default behavior
+remain outside the fixture. The exact four-lane run and its measured resource
+fit and cleanup remain pending.
 
 ## Named capabilities source invocation 31
 
@@ -36,8 +40,9 @@ omitted/finite 64 MiB/zero controls use one supervisor and one bound allocation
 child, real live leaf-local pressure/victim counters, a processed OOM event before
 parent release and the genuine final Engine flag. Private guest root `/` is valid;
 hidden ancestors remain unobserved. Actual child 137 and supervisor-propagated
-parent 137 are distinct. No public memory field, capability or catalogue admission
-is added. Complete final-source gates, independent review and fresh four-profile
+parent 137 are distinct. [ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md)
+adds finite memory case dispositions to current raw evidence after the strict reader succeeds;
+capability and catalogue admission remain unchanged. Complete final-source gates, independent review and fresh four-profile
 whole 32 execution/fit/cleanup remain pending. Capabilities31 source follows
 under ADR 0049; logging32/read follows under ADR 0050.
 
@@ -46,16 +51,17 @@ under ADR 0049; logging32/read follows under ADR 0050.
 
 [ADR 0047](decisions/0047-device-mapping-native-source-proof.md) appends the
 [finite device proof](native-device-mapping-contract.md) after unchanged
-PIDs27/read and nofile28/read. The current 32-call lane has eleven delegated owners;
-original invocation22 resolver semantics, private custody and non-admission
-rules remain intact. Independent CLI/rendered controls check exact mapping,
-nonsymlink character identity and a bounded held-descriptor read only. The
-private reader is mandatory without emission and repeated by the unchanged
-19-argument emitter. No denied-write/create or DeviceMappings admission claim
-follows. Fresh complete and exact-candidate whole-four-lane native gates,
-actual byte/time fit and verified cleanup remain pending. Memory and named capability source are appended under ADR 0048/0049;
-logging32/read follows under ADR 0050.
-
+PIDs27/read and nofile28/read. Its independent CLI and rendered cases bind
+`/dev/null:/dev/native-null:r` to an exact configured mapping and a
+nonsymlink character-device descriptor whose bounded read returns EOF.
+The immediate private `device-mapping-v1` reader is mandatory even without
+emission. After repeating validation, the nineteen-argument emitter adds
+`device_mapping_source` for that one owned read with raw-source-only and
+unadmitted scope under
+[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md).
+The fixture covers configured read permission and EOF. It leaves write and
+device creation outside its scope. Fresh exact-candidate four-lane
+qualification, measured fit and verified cleanup remain pending.
 
 ## Hostname/resolver private proof v2
 
@@ -63,8 +69,10 @@ The current [hostname/resolver contract](native-hostname-contract.md) and
 [ADR 0046](decisions/0046-hostname-resolver-source-proof-v2.md) expand
 invocation 22 under its existing HealthRun/owner with four fresh resolver fixtures,
 while preserving all four hostname controls. Private schema 2/hostname-v2.json
-requires both sections; public hostname-v1, the 19-argument emitter and capability/
-catalogue maps remain unchanged. The original 29 invocation names and readers retain their order; memory30 now
+requires both sections. [ADR 0059](decisions/0059-resolver-raw-source-projection.md)
+projects the two complete resolver groups into current raw evidence after full
+proof validation. Hostname-v1, the 19-argument emitter interface and the reviewed
+catalogue keep their existing contracts. The original 29 invocation names and readers retain their order; memory30 now
 appends a ninth owner scope under ADR 0048. Resolver failure can prevent reaching PIDs27.
 PIDs27/read and nofile28/read must succeed before device29/read and memory30/read. Earlier qualification is not reusable;
 source checks and actual combined native byte/time fit remain pending. No resolver
@@ -79,8 +87,10 @@ immediate PIDs27 reader. It has a separate one-child cleanup-owner scope and
 retains the original wrapper deadline and cleanup reserve. The existing
 12-fact nofile reader runs immediately, including without evidence emission;
 the 19-argument emitter revalidates with independent lane/context and selected
-outer-backend facts and requires the exact three-key unadmitted result. It
-adds no public nofile projection, schema, capability or catalogue grant.
+outer-backend facts. The immediate private CLI remains silent and retains its
+three-key unadmitted result. ADR 0061 adds the two independently validated
+unlimited-case dispositions to current raw evidence; capability maps, the
+historical reviewed envelope and catalogue grants remain unchanged.
 [ADR 0056](decisions/0056-nofile-case-bridge-proof-schema-2.md) now requires private
 schema 2 under the same filename/contract: the finite fixtures retain the borrowed
 default bridge and each unlimited pair has its own owned bridge. The reader binds
@@ -446,7 +456,11 @@ container inspections. Literal name, name-prefix, and label selectors inspect
 only matching container IDs from that metadata. Direct container-ID selection
 requires a full 64-character hexadecimal ID and does not list ambient
 containers. A completed socket capture retains opaque selected-root references
-and closed selection reasons; replay checks their inspect and list closure.
+and closed selection reasons. Scoped replay checks the exact roots and the
+network and volume inspections required by those roots, using the acquisition
+rules for unique identities and network-name fallback. A redacted reference
+collection supplies no lookup. Caller-assembled captures without that scope
+can still describe partial inventories.
 Unmatched peer metadata stays protected. Effective runtime, network IPAM, and
 mount observations are not authored target intent. Unmapped native bytes remain
 in the protected capture for an explicit downstream loss decision.

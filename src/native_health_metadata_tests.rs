@@ -278,6 +278,115 @@ fn capture_room(calls: usize, bytes: usize, cleanup: bool) -> bool {
             .is_some_and(|total| total <= bytes_limit)
 }
 
+/// Only the five-case CommandClear owner uses these phase reservations.
+#[derive(Clone, Copy)]
+enum CommandClearPhase {
+    Work,
+    Cleanup,
+    Final,
+}
+
+impl CommandClearPhase {
+    // Eleven slots each need five removal/readback and four absence calls.
+    // The derived image needs three removal calls and four absence reads.
+    const CLEANUP_CALLS: usize = 11 * 9 + 7;
+    // Borrowed image GET, outer inspect and its hosted Docker accounting charge.
+    const FINAL_CALLS: usize = 3;
+    const FINAL_BYTES: usize = 2 * (65550 + 8192) + 65536;
+    const CLEANUP_SECONDS: u64 = 60;
+    const FINAL_SECONDS: u64 = 22;
+
+    fn reserve_seconds(self, cleanup: bool) -> u64 {
+        // Leave the original one-second kill grace in each phase.
+        match (self, cleanup) {
+            (Self::Work, false) => Self::CLEANUP_SECONDS + Self::FINAL_SECONDS + 1,
+            (Self::Cleanup, true) => Self::FINAL_SECONDS + 1,
+            (Self::Final, false) => 1,
+            _ => panic!("closed command-clear budget phase"),
+        }
+    }
+
+    fn capture_room(self, calls: usize, bytes: usize, cleanup: bool) -> bool {
+        let (reserved_calls, reserved_bytes, envelope) = match (self, cleanup) {
+            (Self::Work, false) => (
+                Self::CLEANUP_CALLS + Self::FINAL_CALLS,
+                CLEANUP_BYTES + Self::FINAL_BYTES,
+                65550 + 8192,
+            ),
+            (Self::Cleanup, true) => (Self::FINAL_CALLS, Self::FINAL_BYTES, 8192 + 2048),
+            (Self::Final, false) => (0, 0, 65550 + 8192),
+            _ => return false,
+        };
+        calls < MAX_CALLS - reserved_calls
+            && bytes
+                .checked_add(envelope)
+                .is_some_and(|total| total <= MAX_BYTES - reserved_bytes)
+    }
+}
+
+// Only ShmSize and GroupAdd use this window. All three phases share the
+// original owner cutoff; unused time from earlier phases never extends it.
+#[derive(Clone, Copy)]
+enum BorrowedOwnerPhase {
+    Work,
+    Cleanup(Instant),
+    Final {
+        started: Instant,
+        cleanup_calls: usize,
+        cleanup_bytes: usize,
+    },
+}
+
+impl BorrowedOwnerPhase {
+    const CLEANUP: Duration = Duration::from_secs(46);
+    const FINAL: Duration = Duration::from_secs(22);
+
+    fn cutoff(self, deadline: Instant, cleanup: bool) -> Instant {
+        match (self, cleanup) {
+            (Self::Work, false) => deadline - Self::CLEANUP - Self::FINAL,
+            (Self::Cleanup(start), true) => (deadline - Self::FINAL).min(start + Self::CLEANUP),
+            (Self::Final { started, .. }, false) => deadline.min(started + Self::FINAL),
+            _ => panic!("closed borrowed owner budget phase"),
+        }
+    }
+
+    fn capture_room(self, calls: usize, bytes: usize, cleanup: bool) -> bool {
+        match (self, cleanup) {
+            (Self::Work, false) | (Self::Cleanup(_), true) => capture_room(calls, bytes, cleanup),
+            (
+                Self::Final {
+                    cleanup_calls,
+                    cleanup_bytes,
+                    ..
+                },
+                false,
+            ) => {
+                let (Some(ordinary_calls), Some(ordinary_bytes)) = (
+                    calls.checked_sub(cleanup_calls),
+                    bytes.checked_sub(cleanup_bytes),
+                ) else {
+                    return false;
+                };
+                // Cleanup is separately bounded. Both ledgers must fit this
+                // ordinary read's full stdout/stderr envelope.
+                capture_room(ordinary_calls, ordinary_bytes, false)
+                    && calls < MAX_CALLS
+                    && bytes
+                        .checked_add(65_550 + 8192)
+                        .is_some_and(|total| total <= MAX_BYTES)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn native_timer_seconds(remaining: Duration, reserve_seconds: u64) -> Option<u64> {
+    remaining
+        .checked_sub(Duration::from_secs(reserve_seconds))
+        .map(|left| left.as_secs().min(8))
+        .filter(|seconds| *seconds > 0)
+}
+
 // A read-only absence control is not an owned mutation slot. Binding is closed
 // to this one invocation, exact legacy profile, and the original run token; no
 // caller-supplied path/name or arbitrary authorization callback is accepted.
@@ -700,6 +809,8 @@ impl MemoryContextTrace {
 }
 
 struct HealthRun {
+    command_clear_phase: Option<CommandClearPhase>,
+    borrowed_owner_phase: Option<BorrowedOwnerPhase>,
     nofile_command_observation: Option<NofileCommandObservation>,
     run: String,
     lane: String,
@@ -825,6 +936,8 @@ impl HealthRun {
         let absence_lookup =
             HealthAbsenceLookup::for_invocation(candidate_key, deadline_key, &run, &lane, &api);
         Self {
+            command_clear_phase: None,
+            borrowed_owner_phase: None,
             nofile_command_observation: None,
             derived_tag: format!("dl-health-{}:inherited", run.to_ascii_lowercase()),
             run,
@@ -855,32 +968,154 @@ impl HealthRun {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    fn timer(&self, cleanup: bool, elevated: bool) -> Command {
-        let reserved = Duration::from_secs(if cleanup { 1 } else { 46 });
-        let seconds = self
-            .remaining()
-            .checked_sub(reserved)
-            .map(|left| left.as_secs().min(8))
-            .filter(|seconds| *seconds > 0)
-            .unwrap_or_else(|| panic!("shared health metadata deadline"));
-        let mut command = Command::new(if elevated {
-            "sudo"
+    fn reserve_seconds(&self, cleanup: bool) -> u64 {
+        self.command_clear_phase
+            .map_or(if cleanup { 1 } else { 46 }, |phase| {
+                phase.reserve_seconds(cleanup)
+            })
+    }
+
+    fn timer_budget(&self, now: Instant, cleanup: bool) -> (Duration, u64) {
+        if let Some(phase) = self.borrowed_owner_phase {
+            let cutoff = phase.cutoff(self.deadline, cleanup);
+            // The one-second GNU kill grace must also fit within this phase.
+            (cutoff.saturating_duration_since(now), 1)
         } else {
-            crate::native_outer_test_command::timeout_program()
+            (
+                self.deadline.saturating_duration_since(now),
+                self.reserve_seconds(cleanup),
+            )
+        }
+    }
+
+    fn acquisition_remaining(&self) -> Duration {
+        let (remaining, reserve) = self.timer_budget(Instant::now(), false);
+        remaining
+            .checked_sub(Duration::from_secs(reserve))
+            .filter(|left| !left.is_zero())
+            .unwrap_or_else(|| panic!("bounded native acquisition reserve"))
+    }
+
+    fn finish_borrowed_work(&self) {
+        assert!(
+            Instant::now() <= BorrowedOwnerPhase::Work.cutoff(self.deadline, false),
+            "borrowed owner work deadline"
+        );
+    }
+
+    fn begin_borrowed_final(
+        &mut self,
+        now: Instant,
+        before_calls: usize,
+        before_bytes: usize,
+    ) -> (usize, usize) {
+        let Some(phase @ BorrowedOwnerPhase::Cleanup(_)) = self.borrowed_owner_phase else {
+            panic!("borrowed owner cleanup phase");
+        };
+        assert!(
+            self.cleaned && now <= phase.cutoff(self.deadline, true),
+            "borrowed owner cleanup deadline"
+        );
+        let calls = self.calls.get();
+        let bytes = self.bytes.get();
+        let cleanup_calls = calls
+            .checked_sub(before_calls)
+            .expect("monotonic borrowed owner cleanup call count");
+        let cleanup_bytes = bytes
+            .checked_sub(before_bytes)
+            .expect("monotonic borrowed owner cleanup byte count");
+        assert!(
+            (1..=CLEANUP_CALLS).contains(&cleanup_calls)
+                && (1..=CLEANUP_BYTES).contains(&cleanup_bytes)
+                && cleanup_bytes <= cleanup_calls * (8192 + 2048)
+                && calls <= MAX_CALLS
+                && bytes <= MAX_BYTES,
+            "bounded measured borrowed owner cleanup"
+        );
+        self.borrowed_owner_phase = Some(BorrowedOwnerPhase::Final {
+            started: now,
+            cleanup_calls,
+            cleanup_bytes,
         });
+        (cleanup_calls, cleanup_bytes)
+    }
+
+    fn borrowed_final_cutoff(&self) -> Instant {
+        assert!(
+            self.cleaned,
+            "verified cleanup precedes final authentication"
+        );
+        let Some(phase @ BorrowedOwnerPhase::Final { .. }) = self.borrowed_owner_phase else {
+            panic!("final borrowed owner phase");
+        };
+        phase.cutoff(self.deadline, false)
+    }
+
+    fn timer(&self, cleanup: bool, elevated: bool) -> Command {
+        let program = crate::native_outer_test_command::timeout_program();
+        self.timer_at(Instant::now(), cleanup, elevated, program)
+    }
+
+    fn timer_at(&self, now: Instant, cleanup: bool, elevated: bool, program: &str) -> Command {
+        let (remaining, reserve) = self.timer_budget(now, cleanup);
+        let seconds = native_timer_seconds(remaining, reserve)
+            .unwrap_or_else(|| panic!("shared health metadata deadline"));
+        let mut command = Command::new(if elevated { "sudo" } else { program });
         if elevated {
-            command.args(["-n", crate::native_outer_test_command::timeout_program()]);
+            command.args(["-n", program]);
         }
         command.args(["--signal=TERM", "--kill-after=1s", &format!("{seconds}s")]);
         command
     }
 
+    fn capture_timed(
+        &self,
+        args: &[impl AsRef<std::ffi::OsStr>],
+        input: Option<&[u8]>,
+        cleanup: bool,
+        elevated: bool,
+    ) -> Vec<u8> {
+        self.capture_with(
+            || {
+                let mut command = self.timer(cleanup, elevated);
+                command.args(args);
+                command
+            },
+            input,
+            cleanup,
+        )
+    }
+
     fn capture(&self, command: &mut Command, input: Option<&[u8]>, cleanup: bool) -> Vec<u8> {
+        assert!(
+            self.command_clear_phase.is_none() && self.borrowed_owner_phase.is_none(),
+            "scoped capture needs a launch-time timer"
+        );
+        self.capture_with(|| command, input, cleanup)
+    }
+
+    fn command_capture_room(&self, calls: usize, bytes: usize, cleanup: bool) -> bool {
+        match (self.command_clear_phase, self.borrowed_owner_phase) {
+            (Some(phase), None) => phase.capture_room(calls, bytes, cleanup),
+            (None, Some(phase)) => phase.capture_room(calls, bytes, cleanup),
+            (None, None) => capture_room(calls, bytes, cleanup),
+            (Some(_), Some(_)) => false,
+        }
+    }
+
+    fn capture_with<C: std::borrow::BorrowMut<Command>>(
+        &self,
+        launch: impl FnOnce() -> C,
+        input: Option<&[u8]>,
+        cleanup: bool,
+    ) -> Vec<u8> {
         if let Some(observation) = &self.nofile_command_observation {
             observation.begin_capture();
         }
+        let calls = self.calls.get();
+        let bytes = self.bytes.get();
         assert!(
-            capture_room(self.calls.get(), self.bytes.get(), cleanup),
+            self.command_capture_room(calls, bytes, cleanup),
             "reserved native command/byte budget"
         );
         let lookup = self
@@ -892,7 +1127,9 @@ impl HealthRun {
                 .active_lookup
                 .set(Some(NofileLookupFailure::CaptureIncomplete));
         }
-        self.calls.set(self.calls.get() + 1);
+        let mut pending = launch();
+        let command = pending.borrow_mut();
+        self.calls.set(calls + 1);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         if input.is_some() {
             command.stdin(Stdio::piped());
@@ -963,13 +1200,30 @@ impl HealthRun {
     }
 
     fn charge_outer_snapshot(&self, cleanup: bool) {
-        let extra = crate::native_outer_test_command::snapshot_extra_calls();
-        self.calls.set(self.calls.get() + extra);
-        self.bytes.set(self.bytes.get() + extra * 65536);
+        self.charge_outer_snapshot_with_extra(
+            crate::native_outer_test_command::snapshot_extra_calls(),
+            cleanup,
+        );
+    }
+
+    fn charge_outer_snapshot_with_extra(&self, extra: usize, cleanup: bool) {
+        if self.command_clear_phase.is_none() && self.borrowed_owner_phase.is_none() {
+            self.calls.set(self.calls.get() + extra);
+            self.bytes.set(self.bytes.get() + extra * 65536);
+            assert!(
+                capture_room(self.calls.get(), self.bytes.get(), cleanup),
+                "outer snapshot reserve"
+            );
+            return;
+        }
+        let calls = self.calls.get() + extra;
+        let bytes = self.bytes.get() + extra * 65536;
         assert!(
-            capture_room(self.calls.get(), self.bytes.get(), cleanup),
+            self.command_capture_room(calls, bytes, cleanup),
             "outer snapshot reserve"
         );
+        self.calls.set(calls);
+        self.bytes.set(bytes);
     }
 
     fn outer(&self, args: &[String], cleanup: bool) -> Vec<u8> {
@@ -978,11 +1232,10 @@ impl HealthRun {
             "1" => true,
             _ => panic!("closed privilege selector"),
         };
-        let mut command = self.timer(cleanup, elevated);
-        command.args(crate::native_outer_test_command::prefix());
-        command.args(["exec", &required("NATIVE_OUTER_CONTAINER_ID")]);
-        command.args(args);
-        self.capture(&mut command, None, cleanup)
+        let mut command = crate::native_outer_test_command::prefix();
+        command.extend(["exec".to_owned(), required("NATIVE_OUTER_CONTAINER_ID")]);
+        command.extend_from_slice(args);
+        self.capture_timed(&command, None, cleanup, elevated)
     }
 
     fn docker(&self, args: &[String], cleanup: bool) -> Vec<u8> {
@@ -1081,8 +1334,7 @@ impl HealthRun {
         let input = body.map(|body| {
             serde_json::to_vec(body).unwrap_or_else(|_| panic!("private request encoding"))
         });
-        let mut command = self.timer(cleanup, false);
-        command.args([
+        let mut command = vec![
             "curl",
             "-q",
             "--noproxy",
@@ -1099,18 +1351,15 @@ impl HealthRun {
             method,
             "--header",
             "Content-Type: application/json",
-        ]);
+        ];
         if input.is_some() {
-            command.args(["--data-binary", "@-"]);
+            command.extend(["--data-binary", "@-"]);
         } else if method == "POST" {
-            command.args(["--data-binary", ""]);
+            command.extend(["--data-binary", ""]);
         }
-        command.args([
-            "--write-out",
-            "\n%{http_code}",
-            &format!("http://localhost{path}"),
-        ]);
-        let output = self.capture(&mut command, input.as_deref(), cleanup);
+        let url = format!("http://localhost{path}");
+        command.extend(["--write-out", "\n%{http_code}", &url]);
+        let output = self.capture_timed(&command, input.as_deref(), cleanup, false);
         let lookup = self
             .nofile_command_observation
             .as_ref()
@@ -1575,10 +1824,7 @@ impl HealthRun {
         );
         assert_eq!(image_start_period(&base_image), Some(0));
         MemoryContextTrace::select(MemoryContextOperation::Acquire);
-        let elapsed = self
-            .remaining()
-            .checked_sub(Duration::from_secs(46))
-            .unwrap_or_else(|| panic!("capture cleanup reserve"));
+        let elapsed = self.acquisition_remaining();
         let selected = NativeId::new(required("NATIVE_CONTAINER_ID"))
             .unwrap_or_else(|| panic!("known context fixture ID"));
         let capture = acquire(
@@ -2177,6 +2423,20 @@ impl ProofTarget {
     }
 
     fn publish_bounded(&self, proof: &Value, max_bytes: usize) {
+        self.publish_with_cutoff(proof, max_bytes, None);
+    }
+
+    fn publish_before(&self, proof: &Value, cutoff: Instant) {
+        self.publish_with_cutoff(proof, PRIVATE_PROOF_LIMIT, Some(cutoff));
+    }
+
+    fn publish_with_cutoff(&self, proof: &Value, max_bytes: usize, cutoff: Option<Instant>) {
+        let check_deadline = || {
+            assert!(
+                cutoff.is_none_or(|deadline| Instant::now() < deadline),
+                "private proof publication deadline"
+            );
+        };
         self.check();
         let bytes = private_proof_bytes(proof, max_bytes);
         let relative = PathBuf::from(format!(
@@ -2184,6 +2444,7 @@ impl ProofTarget {
             std::os::fd::AsRawFd::as_raw_fd(&self.held),
             self.filename
         ));
+        check_deadline();
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2213,6 +2474,7 @@ impl ProofTarget {
                         == u64::try_from(bytes.len()).unwrap_or_else(|_| panic!("proof size")),
                 "exclusive stable private proof"
             );
+            check_deadline();
         }))
         .is_ok();
         if !passed

@@ -8,31 +8,41 @@ is mandatory without publication, and the nineteen-argument emitter repeats
 validation before output. Source controls are not native compatibility or
 capability/catalogue admission.
 
-## Six finite, independently authored controls
+## Eleven finite controls in one owner
 
-One HealthRun borrows the existing digest-pinned BusyBox 1.37.0. Six fresh
-containers run in this exact order:
+One HealthRun borrows the existing digest-pinned BusyBox 1.37.0. It runs the
+six original cases first, then five controls for the distinct authored forms.
+Each pair runs the ordinary CLI first and the typed renderer second.
 
-| Driver | Role | Exact requested LogConfig | Actual one-shot read |
+| Configured driver | Roles | Authored LogConfig | Actual one-shot read |
 | --- | --- | --- | --- |
-| json-file | oracle | Type=json-file, Config={max-size: 1m} | Exit0, exact canary plus LF |
-| json-file | rendered | Type=json-file, Config={max-size: 1m} | Exit0, exact canary plus LF |
-| local | oracle | Type=local, Config={} | Exit0, exact canary plus LF |
-| local | rendered | Type=local, Config={} | Exit0, exact canary plus LF |
-| none | oracle | Type=none, Config={} | Exit1, exact unreadable-driver diagnostic plus LF |
-| none | rendered | Type=none, Config={} | Exit1, exact unreadable-driver diagnostic plus LF |
+| json-file | CLI and renderer | Type=json-file, Config={max-size: 1m} | Exit 0, exact canary plus LF |
+| local | CLI and renderer | Type=local, Config={} | Exit 0, exact canary plus LF |
+| none | CLI and renderer | Type=none, Config={} | Exit 1, exact unreadable-driver diagnostic plus LF |
+| json-file | CLI and renderer | LogConfig omitted | Exit 0, exact canary plus LF |
+| json-file | renderer | Type=json-file, Config={} | Exit 0, exact canary plus LF |
+| json-file | renderer | Type=json-file, Config={max-size: 64k} | Exit 0, exact canary plus LF |
+| json-file | renderer | Type=json-file, Config={max-size: 1g} | Exit 0, exact canary plus LF |
+
+The ordinary CLI observes the daemon's exact json-file default before creating
+any container. The omitted CLI request supplies no logging flags and the
+omitted rendered body has an empty HostConfig. The explicit empty form
+supplies LogConfig with Type=json-file and Config={}. Both forms require
+the same independently expected empty configured options before and after the
+canary. Readback alone cannot identify which request produced that state.
 
 PID1 runs `test "$$" = 1 || exit 61; printf "%s\n" "$1"` through
 `sh -c`, with argv0 `dl-log` and canary
-`dockerlens-log-v1:<run>:<driver>:<role>`. Its single output line is at most96
+`dockerlens-log-v1:<run>:<case>:<role>`. Its single output line is at most 96
 bytes. The image must have no inherited volume, entrypoint or health behavior.
 Full owned inspections bind actual Cmd, Tty=false, image, owner, no inserted init,
 exact configured option strings and created/exited states. Terminal PID0 is
 never described as a live identity sample. Actual wait must return exactly0 LF;
 nonzero exit, never-started timestamps, OOM, restart or State.Error fails.
 
-The CLI oracle is independently authored with `--log-driver`; only json-file adds
-`--log-opt max-size=1m`. The rendered path uses typed intent/planner/renderer and
+The CLI oracle explicitly sets `--log-driver` in the original cases and passes
+`--log-opt max-size=1m` for the sized json-file case. The rendered path uses the
+typed intent, planner and renderer and
 compares its entire POST, path and body against an independent literal before
 mutation. Start is CLI for oracle and API204 for rendered. Offline Rust controls
 preserve absent LogConfig versus explicit empty Config for both rendering APIs
@@ -54,66 +64,74 @@ status0. None requires actual status1 and exactly
 `Error response from daemon: configured logging driver does not support reading`
 plus one LF. Empty success/failure, permission/404/generic errors, timeout,
 cancellation, different spelling, extra lines or injected status frames fail.
-The canary is far below1m: this establishes explicit configured retention and one
-bounded read only, not rotation, max-file enforcement, compression, durability,
-restart/crash persistence, throughput, other drivers or universal logging support.
+The canary is smaller than every configured limit. It establishes one bounded
+read and exact configured size strings. Rotation, max-file enforcement, size
+enforcement, compression, durability, restart or crash persistence, throughput
+and other drivers are outside this scope.
 
-Schema1 `logging-v1.json` fits the existing16KiB default private held-descriptor
-custody limit. Directory0700, regular direct-child mode0600 single-link file,
-identity stability, complete bounded JSON and duplicate/unknown-member rejection
-remain mandatory. Independent Python semantics reconstruct all six settings,
-commands/canaries, exact success/refusal bytes and hashes, caller context,
-backend, cleanup and accounting. Rebinding hashes cannot legitimize false output.
-The result has only contract=logging-v1, capability_admission=[] and
-catalogue_admission=false. It carries no raw/public logging projection.
+The current private file is `logging-v2.json`, with schema 2 and the existing
+16 KiB held-descriptor custody limit. The directory is mode 0700 and the
+regular direct-child file is mode 0600 with one link. The reader verifies
+stable identity, complete bounded JSON and absence of duplicate or unknown
+members. The original six individual records retain complete configuration and
+terminal state. The five added records retain the authored, created and exited
+logging settings, ID/name ownership binding, terminal timestamps, wait status,
+exact canary frame, binding digest and cleanup. The compact binding digests
+the actual log target, both observed inspect identities and the unmodified
+frame. Both identities carry the Engine ID, slash-prefixed name, owner and
+borrowed image. The Python reader reconstructs those identities against the
+candidate slot and caller context, then checks the exact frame, settings,
+backend, cleanup and accounting. The producer uses the same full owned
+inspections for all eleven cases.
+The result has only contract=logging-v2, capability_admission=[] and
+catalogue_admission=false. The current raw manifest projects closed fixture
+labels; the historical reviewed envelope is unchanged.
 
 The twelve-argument private reader runs immediately after the producer even
 without emission. The existing nineteen-argument public emitter repeats
 independently bound validation and separately enforces the exact typed three-key
-result before creating output. It adds no logging public shape or field.
+result before creating output. It adds no logging capability or shape.
 
-## Exact captured-output reservations
+## Existing owner limits and accounted cleanup
 
-Let A=73742, S=9216 and K=10240 bytes; delta is0 for outer Podman or1 for outer
-Docker, with E=65536*delta. These are subprocess stdout/stderr envelopes, not
-measured wire traffic, storage or kernel-read counts.
+Let A=73742, S=9216 and K=10240 bytes. Delta is 0 for outer Podman or 1
+for outer Docker, with E=65536*delta. These are captured stdout and stderr
+envelopes.
 
-| Stage | Captures | Reserved captured bytes |
+| Stage | Captures | Captured-byte envelope |
 | --- | --- | --- |
-| Authenticated context and borrowed image | C=8+delta upstream;9+delta Debian | Actual measured B |
-| Each CLI oracle slot |7 |2A+5S=193564 |
-| Each rendered slot |7 |4A+3S=322616 |
-| Final daemon health |1 |A |
-| Final borrowed image and authenticated outer |2+delta |2A+E |
-| Cleanup, including two ID/name absence rounds |54 |54K=552960 |
+| Authenticated context, borrowed image and default-driver read | C=9+delta upstream and 10+delta Debian | Measured |
+| Each CLI oracle slot | 7 | 2A+5S=193564 |
+| Each rendered slot | 7 | 4A+3S=322616 |
+| Final daemon health before cleanup | 1 | A |
+| Final borrowed image and authenticated outer | 2+delta | 2A+E |
+| Cleanup, including two rounds of ID/name absence reads | 99 | 99K=1013760 |
 
-Each slot is exact-name freshness404, create, full bound pre-start inspection,
-start, actual wait, one status-framed logs read, full terminal inspection.
-A source-local invocation of the existing Unix HTTP helper reads only the exact
-run-owned name via GET, no body, response cap1000, timeout at most7 seconds clipped
-against the original work cutoff. It requires an exact single-message404;
-unknown/duplicate keys fail. Shared authorization and full inspection envelopes
-remain unchanged.
+Each slot checks exact name absence, creates the owned container, inspects it
+before start, starts it, verifies wait status, reads one bounded log frame and
+inspects its terminal state. The existing Unix HTTP helper reads only the exact
+run-owned name by GET. It accepts a single-message 404, allows at most 1000
+response bytes and clips its timeout to the existing owner window.
+An attempted create without a verified canonical ID requires verified outer
+teardown before any inner cleanup. Acceptance requires verified inner absence,
+unchanged borrowed image and authenticated outer, no outstanding liability and
+no uncertainty.
 
-Before the first mutation require B+21A+24S+E <=2097152. Pending reservation is
-1769766 Podman or1835302 Docker; B must be <=327386 or261850 respectively. Final
-ordinary captures total C+45+delta:53 upstream Podman,54 Debian Podman,55 upstream
-Docker,56 Debian Docker. Aggregate including cleanup is107–110.
+The producer checks the remaining call and final-read envelopes before the
+first mutation, then checks actual captured use before each slot and at work
+completion. The final phase counts measured cleanup against the total and
+subtracts it from ordinary capacity without resetting counters. Ordinary
+calls total C+80+delta, or 89–92. With cleanup, total calls are 188–191.
+The original 300 ordinary, 100 cleanup and 400 aggregate calls and 2 MiB
+ordinary, 2 MiB cleanup and 4 MiB aggregate captured output still apply.
 
-The shared capture guard counts cumulative cleanup bytes before final ordinary
-reads. A separate checked pre-cleanup guard therefore requires actual bytes
-before cleanup <=1396708 Podman or1331172 Docker, reserving54K+2A+E without any
-counter reset. Exceeding this bound fails even if ordinary-only arithmetic fits.
-Unknown attempted creation without a verified canonical ID requires verified
-outer teardown before any unsafe inner cleanup. The first observation failure
-is preserved; accepted proof requires verified inner absence, unchanged borrowed
-image and authenticated outer, zero outstanding liability and no uncertainty.
-
-The original180-second absolute deadline,46-second cleanup reserve,
-300 ordinary/100 cleanup/400 aggregate calls,2MiB ordinary/2MiB cleanup/4MiB
-aggregate output and1800-second lane ceiling remain. All commands retain clipped
-timers and no case renews time. Static feasibility does not prove actual
-54-command cleanup fits46 seconds or the full32-call lane fits1800 seconds.
+The shared owner preserves the 180-second absolute deadline and leaves 46
+seconds for cleanup and 22 seconds for final authentication and private
+publication. Work ends before the two reserves. Commands recheck available
+time at launch and include the existing GNU timer's one-second kill grace.
+The lane ceiling remains 1800 seconds. These static bounds leave room for all
+captures by count. Measured byte use, all 99 cleanup commands and the final
+reads must still fit their existing limits in each real lane.
 
 ## Qualification, provenance and unchanged policy
 

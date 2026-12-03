@@ -23,10 +23,12 @@ from native_device_mapping_proof import (
 )
 from native_pids_proof import CONTRACT as PIDS_CONTRACT, FILENAME as PIDS_FILENAME, read_pids_proof
 from native_shm_size_proof import (
-    CONTRACT as SHM_SIZE_CONTRACT, FILENAME as SHM_SIZE_FILENAME, read_shm_size_proof,
+    CONTRACT as SHM_SIZE_CONTRACT, FILENAME as SHM_SIZE_FILENAME,
+    SCOPE as SHM_SIZE_SCOPE, read_shm_size_proof,
 )
 from native_supplementary_groups_proof import (
-    CONTRACT as SUPPLEMENTARY_GROUPS_CONTRACT, FILENAME as SUPPLEMENTARY_GROUPS_FILENAME, read_supplementary_groups_proof,
+    CONTRACT as SUPPLEMENTARY_GROUPS_CONTRACT, FILENAME as SUPPLEMENTARY_GROUPS_FILENAME,
+    SCOPE as SUPPLEMENTARY_GROUPS_SCOPE, read_supplementary_groups_proof,
 )
 from native_kernel_settings_proof import (
     CONTRACT as KERNEL_SETTINGS_CONTRACT, FILENAME as KERNEL_SETTINGS_FILENAME, read_kernel_settings_proof,
@@ -47,10 +49,11 @@ from native_lifecycle_default_effect_proof import (
     read_lifecycle_default_effect_proof,
 )
 from native_hostname_proof import (
-    CONTRACT as HOSTNAME_CONTRACT, FILENAME as HOSTNAME_FILENAME, read_hostname_proof,
+    CONTRACT as HOSTNAME_CONTRACT, FILENAME as HOSTNAME_FILENAME, read_resolver_source_shapes,
 )
 from native_command_clear_proof import (
-    CONTRACT as COMMAND_CLEAR_CONTRACT, FILENAME as COMMAND_CLEAR_FILENAME, read_command_clear_proof,
+    CONTRACT as COMMAND_CLEAR_CONTRACT, FILENAME as COMMAND_CLEAR_FILENAME,
+    read_command_clear_inherited_cmd_proof, read_command_clear_proof,
 )
 from native_command_clear_projection import (
     HEALTH_DISABLED_PROJECTION_CONTRACT, PROJECTION_CONTRACT as COMMAND_CLEAR_PROJECTION_CONTRACT,
@@ -71,6 +74,7 @@ from native_health_start_interval_boundary_proof import (
     read_health_start_interval_boundary_proof,
 )
 from native_network_attachment_proof import CONTRACT as NETWORK_ATTACHMENT_CONTRACT, read_network_attachment_proof
+from native_network_rich_proof import FILENAME as NETWORK_RICH_FILENAME, read_rich_bridge
 from native_bind_relabel_proof import CONTRACT as BIND_RELABEL_CONTRACT, read_bind_relabel_proof
 from native_external_network_proof import (
     CONTRACT as EXTERNAL_NETWORK_CONTRACT, FILENAME as EXTERNAL_NETWORK_FILENAME,
@@ -92,6 +96,7 @@ LIFECYCLE_SOURCE_SHAPES = {
 HEALTH_INTERVAL_SOURCE_SHAPES = ("HealthStartIntervalZero", "HealthStartIntervalPositive")
 LIFECYCLE_PROJECTION_CONTRACT = "lifecycle-native-source-v1"
 LIFECYCLE_SOURCE_STATUS = {"admission": "raw_source_only", "catalogue_admission": "unadmitted"}
+SHM_SIZE_SUPPLEMENTARY_GROUPS_PROJECTION_CONTRACT = "shm-size-supplementary-groups-native-source-v2"
 REQUIRED_SHAPES = {
     "StandaloneContainer": ("StandaloneCreate",),
     "NamedVolume": ("NamedVolumeCreate", "NamedVolumeMountReadWrite", "NamedVolumeMountReadOnly"),
@@ -441,6 +446,38 @@ def read_port_proof(path: Path, capture_dir: Path, lane: str, engine: str,
     ]
 
 
+def require_nonadmitting_resource_result(result, contract, *extra_fields):
+    if (type(result) is not dict
+            or set(result) != {"contract", "capability_admission", "catalogue_admission", *extra_fields}
+            or type(result["contract"]) is not str or result["contract"] != contract
+            or type(result["capability_admission"]) is not list or result["capability_admission"] != []
+            or result["catalogue_admission"] is not False):
+        raise ValueError("invalid private resource reader result")
+
+
+def nofile_source_outcomes(result):
+    require_nonadmitting_resource_result(result, NOFILE_CONTRACT, "schema_version", "unlimited_outcomes")
+    if type(result["schema_version"]) is not int or result["schema_version"] != 2:
+        raise ValueError("invalid private nofile schema version")
+    unlimited = result["unlimited_outcomes"]
+    if type(unlimited) is not dict or set(unlimited) != {"soft64_hard_unlimited", "both_unlimited"}:
+        raise ValueError("invalid private nofile dispositions")
+    common = ("finite_kernel_normalization", "specific_nofile_start_refusal")
+    soft64 = unlimited["soft64_hard_unlimited"]
+    both = unlimited["both_unlimited"]
+    if (type(soft64) is not str or soft64 not in (*common, "exact_hard_unlimited_finite_soft_emfile")
+            or type(both) is not str or both not in (*common, "exact_both_unlimited_bounded_success")):
+        raise ValueError("invalid private nofile dispositions")
+    return {
+        "contract": NOFILE_CONTRACT,
+        "private_schema_version": result["schema_version"],
+        "soft64_hard128": "exact_finite_emfile",
+        "soft128_hard128": "exact_finite_emfile",
+        "soft64_hard_unlimited": soft64,
+        "both_unlimited": both,
+    }
+
+
 def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path: Path, volume_path: Path, volume_label_path: Path, identity_path: Path, port_path: Path, health_metadata_path: Path, network_attachment_path: Path, bind_relabel_path: Path, capture_dir: Path, destination: Path, lane: str, image: str,
          mode: str, package: str, candidate_sha: str, run_id: str) -> None:
     if lane not in OUTER_IMAGE_NAMES or mode != lane.rsplit("-", 1)[1]:
@@ -537,6 +574,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     }
     network_attachment_probes = list(read_network_attachment_proof(
         network_attachment_path, capture_dir, network_context))
+    network_rich_bridge = read_rich_bridge(capture_dir / NETWORK_RICH_FILENAME, capture_dir, network_context)
     daemon_uid = os.environ.get("NATIVE_BIND_RELABEL_DAEMON_UID", "")
     if re.fullmatch(r"0|[1-9][0-9]{0,9}", daemon_uid) is None:
         raise ValueError("invalid independently observed daemon UID")
@@ -566,10 +604,12 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         capture_dir / HEALTH_START_INTERVAL_BOUNDARY_FILENAME, capture_dir, external_context)
     lifecycle_default_effect_outcomes = list(read_lifecycle_default_effect_proof(
         capture_dir / LIFECYCLE_DEFAULT_EFFECT_FILENAME, capture_dir, external_context))
-    read_hostname_proof(capture_dir / HOSTNAME_FILENAME, capture_dir, external_context)
+    resolver_shapes = read_resolver_source_shapes(
+        capture_dir / HOSTNAME_FILENAME, capture_dir, external_context)
     if read_command_clear_proof(
             capture_dir / COMMAND_CLEAR_FILENAME, capture_dir, external_context) != ("ClearCommand", "ClearEntrypoint"):
         raise ValueError("invalid private command clear proof")
+    inherited_cmd_outcome = read_command_clear_inherited_cmd_proof(capture_dir, external_context)
 
     # Separately bound canonical selection, never inferred from private proof data.
     outer_backend = os.environ.get("NATIVE_OUTER_ENGINE")
@@ -581,55 +621,38 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         "fixture_image": network_context["fixture_image"], "outer": network_context["outer"],
     }
     # Repeat private custody and actual prebuild/raw/source binding before publication.
-    read_pids_proof(capture_dir / PIDS_FILENAME, capture_dir, pids_context)
-    read_shm_size_proof(
+    pids = read_pids_proof(capture_dir / PIDS_FILENAME, capture_dir, pids_context)
+    require_nonadmitting_resource_result(pids, PIDS_CONTRACT)
+    shm_size = read_shm_size_proof(
         capture_dir / SHM_SIZE_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    read_supplementary_groups_proof(
+    supplementary_groups = read_supplementary_groups_proof(
         capture_dir / SUPPLEMENTARY_GROUPS_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    read_kernel_settings_proof(
+    for result, contract in ((shm_size, SHM_SIZE_CONTRACT), (supplementary_groups, SUPPLEMENTARY_GROUPS_CONTRACT)):
+        if (type(result) is not dict or set(result) != {"contract", "capability_admission", "catalogue_admission"}
+                or type(result["contract"]) is not str or result["contract"] != contract
+                or type(result["capability_admission"]) is not list or result["capability_admission"] != []
+                or result["catalogue_admission"] is not False):
+            raise ValueError("invalid private shm size or supplementary groups reader result")
+    kernel_settings = read_kernel_settings_proof(
         capture_dir / KERNEL_SETTINGS_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    nofile = read_nofile_proof(
-        capture_dir / NOFILE_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    if (type(nofile) is not dict
-            or set(nofile) != {"contract", "capability_admission", "catalogue_admission"}
-            or type(nofile["contract"]) is not str or nofile["contract"] != NOFILE_CONTRACT
-            or type(nofile["capability_admission"]) is not list or nofile["capability_admission"] != []
-            or nofile["catalogue_admission"] is not False):
-        raise ValueError("invalid private nofile reader result")
+    require_nonadmitting_resource_result(kernel_settings, KERNEL_SETTINGS_CONTRACT)
+    nofile = nofile_source_outcomes(read_nofile_proof(
+        capture_dir / NOFILE_FILENAME, capture_dir, external_context, outer_backend=outer_backend,
+        include_unlimited_outcomes=True))
 
     device = read_device_mapping_proof(
         capture_dir / DEVICE_MAPPING_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    if (type(device) is not dict
-            or set(device) != {"contract", "capability_admission", "catalogue_admission"}
-            or type(device["contract"]) is not str or device["contract"] != DEVICE_MAPPING_CONTRACT
-            or type(device["capability_admission"]) is not list or device["capability_admission"] != []
-            or device["catalogue_admission"] is not False):
-        raise ValueError("invalid private device mapping reader result")
+    require_nonadmitting_resource_result(device, DEVICE_MAPPING_CONTRACT)
     memory = read_memory_proof(
         capture_dir / MEMORY_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    if (type(memory) is not dict
-            or set(memory) != {"contract", "capability_admission", "catalogue_admission"}
-            or type(memory["contract"]) is not str or memory["contract"] != MEMORY_CONTRACT
-            or type(memory["capability_admission"]) is not list or memory["capability_admission"] != []
-            or memory["catalogue_admission"] is not False):
-        raise ValueError("invalid private memory reader result")
+    require_nonadmitting_resource_result(memory, MEMORY_CONTRACT)
     capabilities = read_capabilities_proof(
         capture_dir / CAPABILITIES_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    if (type(capabilities) is not dict
-            or set(capabilities) != {"contract", "capability_admission", "catalogue_admission"}
-            or type(capabilities["contract"]) is not str or capabilities["contract"] != CAPABILITIES_CONTRACT
-            or type(capabilities["capability_admission"]) is not list or capabilities["capability_admission"] != []
-            or capabilities["catalogue_admission"] is not False):
-        raise ValueError("invalid private named capabilities reader result")
+    require_nonadmitting_resource_result(capabilities, CAPABILITIES_CONTRACT)
 
     logging = read_logging_proof(
         capture_dir / LOGGING_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    if (type(logging) is not dict
-            or set(logging) != {"contract", "capability_admission", "catalogue_admission"}
-            or type(logging["contract"]) is not str or logging["contract"] != LOGGING_CONTRACT
-            or type(logging["capability_admission"]) is not list or logging["capability_admission"] != []
-            or logging["catalogue_admission"] is not False):
-        raise ValueError("invalid private logging reader result")
+    require_nonadmitting_resource_result(logging, LOGGING_CONTRACT)
     # Only these closed mappings follow the complete, validated native proof
     # files above. They extend raw lane evidence, never the reviewed catalogue.
     # Other network probes and source daemon reports grant no capability here.
@@ -746,6 +769,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         },
         "network_attachment_contract": NETWORK_ATTACHMENT_CONTRACT,
         "network_attachment_probes": network_attachment_probes,
+        "network_rich_bridge": network_rich_bridge,
         "bind_relabel_contract": BIND_RELABEL_CONTRACT,
         "bind_relabel_probes": bind_relabel_probes,
         "bind_relabel_selinux_effect": "unverified",
@@ -772,26 +796,88 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
             "capability": "CommandClear", "shapes": ["ClearCommand"],
             "scope": "explicit_exec_entrypoint_required", "outcome": "all_four_process_controls_verified",
         },
+        "entrypoint_clear_inherited_cmd": inherited_cmd_outcome,
         "pids_contract": PIDS_CONTRACT,
         "pids_outcomes": {
             "admission": "unadmitted", "scope": "controlled_live_leaf_enforcement_only",
             "outcome": "leaf_enforcement_with_higher_capacity_controls",
             "qualification": "requires_complete_lane_exit_and_fresh_aggregate",
         },
+        # These fixture dispositions do not establish complete planning groups.
+        "resource_logging_source": {
+            "contract": "resource-logging-native-source-v2",
+            "source_admission": "raw_source_only",
+            "catalogue_admission": "unadmitted",
+            "memory": {
+                "contract": MEMORY_CONTRACT,
+                "omitted": "no_leaf_cap_and_write_completed",
+                "finite_64mib": "leaf_oom_child_and_engine_oom_verified",
+                "explicit_zero": "no_leaf_cap_and_write_completed",
+            },
+            "pids": {
+                "contract": PIDS_CONTRACT,
+                "finite_16": "leaf_limit_attributed_eagain_and_reuse",
+                "finite_64": "higher_capacity_and_reuse",
+                "explicit_unlimited_create": "observed_null_higher_capacity_and_reuse",
+            },
+            "nofile": nofile,
+            "logging": {
+                "contract": LOGGING_CONTRACT,
+                "json_file_omitted": "default_configured_and_canary_read",
+                "json_file_empty": "configured_and_canary_read",
+                "json_file_max_size_64k": "configured_and_canary_read",
+                "json_file_max_size_1g": "configured_and_canary_read",
+                "json_file_max_size_1m": "configured_and_canary_read",
+                "local": "configured_and_canary_read",
+                "none": "configured_and_read_refused",
+            },
+        },
+        "device_mapping_source": {
+            "contract": DEVICE_MAPPING_CONTRACT,
+            "source_admission": "raw_source_only",
+            "catalogue_admission": "unadmitted",
+            "scope": "owned_dev_null_read_mapping_only",
+            "outcome": "configured_read_permission_and_held_character_fd_eof",
+        },
+        "shm_size_supplementary_groups_projection_contract": SHM_SIZE_SUPPLEMENTARY_GROUPS_PROJECTION_CONTRACT,
         "shm_size_contract": SHM_SIZE_CONTRACT,
         "shm_size_outcomes": {
-            "admission": "unadmitted", "scope": "explicit_1MiB_2MiB_with_observed_omission_only",
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted", "scope": SHM_SIZE_SCOPE,
             "outcome": "tmpfs_effect_and_ipc_isolation_verified",
         },
         "supplementary_groups_contract": SUPPLEMENTARY_GROUPS_CONTRACT,
         "supplementary_groups_outcomes": {
-            "admission": "unadmitted", "scope": "numeric_nonroot_omitted_one_pair_dac_only",
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted", "scope": SUPPLEMENTARY_GROUPS_SCOPE,
             "outcome": "kernel_groups_and_dac_verified",
         },
         "kernel_settings_contract": KERNEL_SETTINGS_CONTRACT,
         "kernel_settings_outcomes": {
             "admission": "unadmitted", "scope": "diagonal_omitted_false0_true1_only",
             "outcome": "pid1_and_bound_child_kernel_effects_verified",
+        },
+        "finite_identity_security_source": {
+            "contract": "finite-identity-security-native-source-v1",
+            "source_admission": "raw_source_only",
+            "catalogue_admission": "unadmitted",
+            "hostname": {
+                "omitted": "short_id_matches_configuration_and_process",
+                "explicit": "authored_value_matches_configuration_and_process",
+            },
+            "named_capabilities": {
+                "contract": CAPABILITIES_CONTRACT,
+                "add": "NET_BIND_SERVICE", "drop": "SYS_ADMIN",
+                "rendered_cases": ["add_only", "drop_only", "add_and_drop"],
+                "outcome": "configured_retention_namespace_local_pid1_matches_default",
+                "causal_comparison": "independent_cli_only_controls",
+            },
+            "kernel_settings": {
+                "omitted": "observed_unconfigured_baseline",
+                "authored_cells": [
+                    {"no_new_privileges": False, "net.ipv4.ip_forward": "0"},
+                    {"no_new_privileges": True, "net.ipv4.ip_forward": "1"},
+                ],
+                "outcome": "pid1_and_bound_exec_child_nnp_and_owned_namespace_forwarding",
+            },
         },
         "runtime_filesystem_contract": RUNTIME_FILESYSTEM_CONTRACT,
         "runtime_filesystem_outcomes": {
@@ -816,13 +902,31 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         record, expected_lane=lane, identity_version=2 if parameterized_identity else 1,
         port_outcomes=port_probes, expected_projection_contract=COMMAND_CLEAR_PROJECTION_CONTRACT,
         expected_health_disabled_contract=HEALTH_DISABLED_PROJECTION_CONTRACT)
-    # The preceding validator checks every entry in the existing raw maps.
-    # Only the fixed, separately validated lifecycle groups extend those maps.
+    # The preceding validator checks every entry in the base raw maps before
+    # the separately validated source groups extend them.
     lifecycle_shapes = {name: list(shapes) for name, shapes in LIFECYCLE_SOURCE_SHAPES.items()}
     if not debian:
         lifecycle_shapes["HealthStartInterval"] = list(HEALTH_INTERVAL_SOURCE_SHAPES)
     record["capability_outcome"].update(dict.fromkeys(lifecycle_shapes, "available"))
     record["admitted_shapes"].update(lifecycle_shapes)
+    # The complete private receipt contributes only closed shape names to the raw maps.
+    record["capability_outcome"].update(dict.fromkeys(resolver_shapes, "available"))
+    record["admitted_shapes"].update(resolver_shapes)
+    # Complete groups from the strict readers above. For kernel settings the
+    # raw outcome binds the two coupled cells, not every combination of shapes.
+    finite_shapes = {
+        "ShmSize": ["ShmSize"],
+        "SupplementaryGroups": ["SupplementaryGroups"],
+        "ContainerHostname": ["ContainerHostname"],
+        "LinuxCapabilities": ["LinuxCapAdd", "LinuxCapDrop"],
+        "CapAddNetBindService": ["CapAddNetBindService"],
+        "CapDropSysAdmin": ["CapDropSysAdmin"],
+        "SecurityOptions": ["NoNewPrivilegesEnabled", "NoNewPrivilegesDisabled"],
+        "Sysctls": ["Sysctls"],
+        "SysctlIpv4Forward": ["SysctlIpv4Forward"],
+    }
+    record["capability_outcome"].update(dict.fromkeys(finite_shapes, "available"))
+    record["admitted_shapes"].update(finite_shapes)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 

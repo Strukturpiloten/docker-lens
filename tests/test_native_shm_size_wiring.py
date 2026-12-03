@@ -105,7 +105,7 @@ else:
                             '"$server_version"', '"$api_version"', '"$expected_mode"', '"$installed_docker_package"',
                             '"$NATIVE_FIXTURE_IMAGE"', '"$image"', '"$NATIVE_OUTER_CONTAINER_ID"', '"$NATIVE_BIND_RELABEL_DAEMON_UID"'):
             self.assertIn(independent, invocation)
-        self.assertIn('export NATIVE_SHM_SIZE_PROOF_PATH="$run_dir/shm-size-v1.json"', source)
+        self.assertIn('export NATIVE_SHM_SIZE_PROOF_PATH="$run_dir/shm-size-v2.json"', source)
         self.assertIn('export NATIVE_SHM_SIZE_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA', source)
         self.assertIn('#[path = "native_shm_size_tests.rs"]\nmod shm_size;',
                       (ROOT / "src/native_lifecycle_tests.rs").read_text())
@@ -167,10 +167,10 @@ else:
     def source(self):
         return re.sub(r"\s+", " ", (ROOT / "src/native_shm_size_tests.rs").read_text())
 
-    def test_finite_cases_use_borrowed_six_slot_ownership_and_once_only_cleanup(self):
+    def test_finite_cases_use_borrowed_eight_slot_ownership_and_once_only_cleanup(self):
         source = self.source()
         self.assertRegex(source, r'\("omitted", None\).*\("one_mib", Some\(1_048_576\)\).*\("two_mib", Some\(2_097_152\)\)')
-        for text in ('run.ids = vec![None; 6]', 'run.attempted = vec![false; 6]',
+        for text in ('run.ids = vec![None; OWNER_SLOTS]', 'run.attempted = vec![false; OWNER_SLOTS]',
                      'let owner = BoundOuterCleanupOwner::bind(&run)', 'image_snapshot(&run)',
                      'outer_context(&run)', '!run.image_attempted && run.derived_id.is_none()'):
             self.assertIn(text, source)
@@ -181,13 +181,21 @@ else:
         cleanup = source.index('cleanup(&mut run)')
         terminal = source.index('terminal_cleanup(&mut run, &owner, disposition)')
         verified = source.index('require_verified_result(result, disposition)')
-        publication = source.index('target.publish(&proof)')
+        publication = source.index('target.publish_before(&proof, run.borrowed_final_cutoff())')
+        self.assertLess(source.index('Some(BorrowedOwnerPhase::Work)'),
+                        source.index('let owner = BoundOuterCleanupOwner::bind(&run)'))
+        self.assertLess(source.index('Some(BorrowedOwnerPhase::Cleanup(cleanup_started))'), cleanup)
         self.assertLess(cleanup, terminal)
         self.assertLess(terminal, verified)
-        self.assertLess(verified, source.index('image_snapshot(&run) == image'))
-        self.assertLess(verified, publication)
+        for snapshot in ('let before_calls = run.calls.get()', 'let before_bytes = run.bytes.get()'):
+            self.assertLess(source.index(snapshot), source.index('cleanup(&mut run)'))
+        final_phase = source.index('run.begin_borrowed_final(Instant::now(), before_calls, before_bytes)')
+        final_read = source.index('image_snapshot(&run) == image && outer_context(&run) == outer')
+        self.assertLess(verified, final_phase)
+        self.assertLess(final_phase, final_read)
+        self.assertLess(final_read, publication)
         self.assertIn('CleanupDisposition::OuterTeardownRequired', source)
-        self.assertIn('cleanup_calls == 54', source)
+        self.assertIn('cleanup_calls == OWNER_SLOTS * 9', source)
 
     def test_cli_and_literal_requests_keep_omission_separate_from_native_default(self):
         source = self.source()
@@ -206,13 +214,13 @@ else:
         self.assertNotIn('67_108_864', source)
         self.assertNotIn('67108864', source)
 
-    def test_independent_effects_keep_all_six_canaries_and_private_ipc_live(self):
+    def test_independent_effects_keep_all_eight_canaries_and_private_ipc_live(self):
         source = self.source()
         for text in ('stat -f -c %T /dev/shm', 'stat -f -c %S /dev/shm', 'stat -f -c %b /dev/shm',
                      'readlink /proc/self/ns/ipc', 'namespaces.insert(observed.ipc)',
                      'value["HostConfig"]["IpcMode"] == "private"',
                      'No space left on device', 'cmp /dev/shm/dl-shm-payload -',
-                     'stat -c %s /dev/shm/dl-shm-payload', 'own_value_retained_after_all_six_seeds'):
+                     'stat -c %s /dev/shm/dl-shm-payload', 'own_value_retained_after_all_eight_seeds'):
             self.assertIn(text, source)
         self.assertLess(source.index('measured.push(observed)'), source.index('effect_shm(&run, index, observed)'))
         self.assertIn('test ! -e /dev/shm/dl-shm-canary', source)
@@ -231,7 +239,7 @@ else:
             self.assertLess(capture.index(text), capture.index('let capture = acquire('))
         for text in ('Selector::ContainerIds(selected)', 'max_selected_resources: 6', 'max_expansions: 8',
                      'max_response_bytes: 128 * 1024', 'max_total_bytes: ACQUISITION_BYTES',
-                     'elapsed.min(Duration::from_secs(10))', 'checked_sub(Duration::from_secs(46))',
+                     'elapsed.min(Duration::from_secs(10))', 'run.acquisition_remaining()',
                      'capture.selected_roots().len() == 6', 'capture.route() == CaptureRoute::ExplicitUnixSocket',
                      'exchange.status().code() == 200', 'exchange.api_version()', 'decode_capture(&capture)',
                      'decoded.containers.len() == 6', 'seen.insert(index)', 'Availability::Present',

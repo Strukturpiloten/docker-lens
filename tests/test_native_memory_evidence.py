@@ -34,7 +34,10 @@ class MemoryEvidenceTests(unittest.TestCase):
                     record = json.loads(path.read_text())
                     legacy.assert_canonical_raw_maps(self, record)
                     self.assertEqual(len(result.args) - 2, 19)
-                    for private in ("memory", "memory-limits", "MemoryLimit", "dl-memory-", "report_sha256", "held_fd", "ordinary_calls"):
+                    self.assertEqual(record["resource_logging_source"]["memory"]["contract"], "memory-limits-v1")
+                    self.assertNotIn("memory", record)
+                    for private in ("MemoryLimit", "dl-memory-", "report_sha256", "held_fd", "ordinary_calls",
+                                    "67108864", "100663296", "memory.max", "/sys/fs/cgroup"):
                         self.assertNotIn(private, path.read_text())
                     result, path = self.emit(lane, outer_backend=backend, memory_missing=True)
                     self.assertNotEqual(result.returncode, 0)

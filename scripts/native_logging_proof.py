@@ -1,4 +1,4 @@
-"""Closed logging-v1 private source reader; configured retention/read only."""
+"""Closed logging-v2 private source reader; configured retention/read only."""
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -11,18 +11,21 @@ from native_network_attachment_proof import canonical, keys, read_private_proof
 from native_shm_size_proof import exact, integer
 from native_source_accounting import outer_snapshot_cost
 
-CONTRACT = "logging-v1"
+CONTRACT = "logging-v2"
 FILENAME = CONTRACT + ".json"
 LIMIT = 16384
 FULL = 73742
 SMALL = 9216
-CLEANUP = 552960
+CLEANUP = 1013760
 PROCESS = 'test "$$" = 1 || exit 61; printf "%s\\n" "$1"'
 REFUSAL = "Error response from daemon: configured logging driver does not support reading\n"
 DELIMITER = "\nDOCKERLENS_LOG_EXIT:"
 DRIVERS = ("json-file", "local", "none")
 ROLES = ("oracle", "rendered")
-SLOTS = tuple((driver, role) for driver in DRIVERS for role in ROLES)
+ORIGINAL_SLOTS = tuple((driver, role) for driver in DRIVERS for role in ROLES)
+EXTRA_SLOTS = (("json-file-omitted", "oracle", None), ("json-file-omitted", "rendered", None),
+               ("json-file-empty", "rendered", {}), ("json-file-64k", "rendered", {"max-size": "64k"}),
+               ("json-file-1g", "rendered", {"max-size": "1g"}))
 
 
 def fail():
@@ -36,10 +39,11 @@ def expected_config(driver):
 
 
 def expected_token(context, driver, role):
-    if driver not in DRIVERS or role not in ROLES:
+    if (driver, role) not in ORIGINAL_SLOTS and not any(
+            (driver, role) == (case, expected_role) for case, expected_role, _ in EXTRA_SLOTS):
         fail()
     token = f"dockerlens-log-v1:{context['run_id']}:{driver}:{role}"
-    if re.fullmatch(r"dockerlens-log-v1:[A-Za-z0-9]{8}:(?:json-file|local|none):(?:oracle|rendered)", token) is None or len(token.encode()) + 1 > 96:
+    if re.fullmatch(r"dockerlens-log-v1:[A-Za-z0-9]{8}:(?:json-file(?:-omitted|-empty|-64k|-1g)?|local|none):(?:oracle|rendered)", token) is None or len(token.encode()) + 1 > 96:
         fail()
     return token
 
@@ -84,15 +88,37 @@ def configured(value, context, driver, role, terminal):
         exact(value["finished_at"], "0001-01-01T00:00:00Z")
 
 
+def validate_extra(item, context, case, role, options, image_id):
+    keys(item, ("case", "role", "id", "name", "wire", "requested", "created", "exited",
+                "started_at", "finished_at", "frame", "bound_sha256", "wait_exit", "cleanup"))
+    effective = {"Type": "json-file", "Config": {} if options is None else options}
+    owner = context["run_id"]
+    name = f"dl-log-{owner}-{case}-{role}"
+    for key, value in (("case", case), ("role", role), ("name", name), ("wire", "independent_cli" if role == "oracle" else "literal_rendered"),
+                       ("requested", None if options is None else effective), ("created", effective), ("exited", effective),
+                       ("wait_exit", 0), ("cleanup", "absent")):
+        exact(item[key], value)
+    if not 0 < timestamp_ns(item["started_at"]) <= timestamp_ns(item["finished_at"]):
+        fail()
+    status, payload = parse_frame(item["frame"])
+    exact(status, 0)
+    exact(payload, expected_token(context, case, role) + "\n")
+    ident = item["id"]
+    inspection = [ident, "/" + name, owner, image_id]
+    fields = ["dockerlens-logging-identity-v1", ident, inspection, inspection, item["frame"]]
+    encoded = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
+    exact(item["bound_sha256"], sha256(encoded).hexdigest())
+
+
 def validate_logging_proof(proof, expected_context, *, outer_backend):
     try:
         delta, extra = outer_snapshot_cost(outer_backend)
         validate_context(expected_context)
         if not expected_context["fixture_image"].startswith("docker.io/library/busybox:"):
             fail()
-        keys(proof, ("schema_version", "contract", "capability_admission", "catalogue_admission", "scope", "context", "outer_backend", "borrowed_image", "containers", "daemon_health", "accounting", "cleanup"))
-        for key, value in (("schema_version", 1), ("contract", CONTRACT), ("capability_admission", []), ("catalogue_admission", False),
-                           ("scope", "explicit_drivers_configured_one_line_read_only"), ("context", expected_context), ("outer_backend", outer_backend),
+        keys(proof, ("schema_version", "contract", "capability_admission", "catalogue_admission", "scope", "context", "outer_backend", "borrowed_image", "containers", "default_driver", "daemon_health", "accounting", "cleanup"))
+        for key, value in (("schema_version", 2), ("contract", CONTRACT), ("capability_admission", []), ("catalogue_admission", False),
+                           ("scope", "json_file_omitted_empty_k_m_g_and_local_none_canary"), ("default_driver", "json-file"), ("context", expected_context), ("outer_backend", outer_backend),
                            ("daemon_health", "version_matches_after_controls"), ("cleanup", {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False})):
             exact(proof[key], value)
         image = proof["borrowed_image"]
@@ -101,10 +127,10 @@ def validate_logging_proof(proof, expected_context, *, outer_backend):
             fail()
         exact(image["identity"], "unchanged")
         exact(image["removal"], "not_owned")
-        if type(proof["containers"]) is not list or len(proof["containers"]) != 6:
+        if type(proof["containers"]) is not list or len(proof["containers"]) != len(ORIGINAL_SLOTS) + len(EXTRA_SLOTS):
             fail()
         ids = {expected_context["outer"]["id"]}
-        for item, (driver, role) in zip(proof["containers"], SLOTS):
+        for item, (driver, role) in zip(proof["containers"][:len(ORIGINAL_SLOTS)], ORIGINAL_SLOTS):
             keys(item, ("driver", "role", "id", "name", "owner", "image_id", "wire", "requested", "before", "after", "wait_exit", "read", "cleanup"))
             if not canonical(item["id"]) or item["id"] in ids:
                 fail()
@@ -117,36 +143,43 @@ def validate_logging_proof(proof, expected_context, *, outer_backend):
             configured(item["before"], expected_context, driver, role, False)
             configured(item["after"], expected_context, driver, role, True)
             validate_read(item["read"], expected_context, driver, role, item["id"])
+        for item, (case, role, options) in zip(proof["containers"][len(ORIGINAL_SLOTS):], EXTRA_SLOTS):
+            if not canonical(item["id"]) or item["id"] in ids:
+                fail()
+            validate_extra(item, expected_context, case, role, options, image["id"])
+            ids.add(item["id"])
         a = proof["accounting"]
         keys(a, ("context_calls", "context_bytes", "slot_calls", "slot_bytes", "daemon_health_calls", "daemon_health_bytes",
                  "before_cleanup_calls", "before_cleanup_bytes", "ordinary_calls", "ordinary_bytes", "cleanup_calls", "cleanup_bytes",
                  "final_readback_calls", "final_readback_bytes", "reservation", "deadline_seconds", "cleanup_reserve_seconds",
                  "ordinary_elapsed_ns", "cleanup_elapsed_ns", "elapsed_ns", "initial_context_acquisition"))
-        context_calls = (9 if expected_context["lane"].startswith("debian11-") else 8) + delta
-        slot_limits = [193564, 322616] * 3
-        pending = 1769766 + extra
-        for key, value in (("context_calls", context_calls), ("slot_calls", [7] * 6), ("daemon_health_calls", 1),
-                           ("before_cleanup_calls", context_calls + 43), ("ordinary_calls", context_calls + 45 + delta),
-                           ("cleanup_calls", 54), ("final_readback_calls", 2 + delta), ("deadline_seconds", 180), ("cleanup_reserve_seconds", 46),
-                           ("reservation", {"pending_ordinary_bytes": pending, "slot_byte_limits": slot_limits,
-                                            "cleanup_calls": 54, "cleanup_bytes": 552960, "final_calls": 2 + delta,
-                                            "final_bytes": 147484 + extra, "byte_scope": "captured_stdout_stderr_not_wire"}),
+        context_calls = (10 if expected_context["lane"].startswith("debian11-") else 9) + delta
+        slot_limits = [193564, 322616] * 4 + [322616] * 3
+        final_bound = 2 * FULL + extra
+        for key, value in (("context_calls", context_calls), ("slot_calls", [7] * 11), ("daemon_health_calls", 1),
+                           ("before_cleanup_calls", context_calls + 78), ("ordinary_calls", context_calls + 80 + delta),
+                           ("cleanup_calls", 99), ("final_readback_calls", 2 + delta), ("deadline_seconds", 180), ("cleanup_reserve_seconds", 46),
+                           ("reservation", {"slot_byte_limits": slot_limits,
+                                            "cleanup_calls": 99, "cleanup_bytes": CLEANUP, "final_calls": 2 + delta,
+                                            "final_bytes": final_bound, "byte_scope": "captured_stdout_stderr_not_wire"}),
                            ("initial_context_acquisition", {"max_requests": 16, "max_total_bytes": 2097152, "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})):
             exact(a[key], value)
-        context_bytes = integer(a["context_bytes"], 1 + extra, 2097152 - pending)
-        if type(a["slot_bytes"]) is not list or len(a["slot_bytes"]) != 6:
+        context_bytes = integer(a["context_bytes"], 1 + extra, 2097152 - final_bound)
+        if type(a["slot_bytes"]) is not list or len(a["slot_bytes"]) != 11:
             fail()
         slot_bytes = sum(integer(value, 1, bound) for value, bound in zip(a["slot_bytes"], slot_limits))
         health_bytes = integer(a["daemon_health_bytes"], 1, FULL)
         before = integer(a["before_cleanup_bytes"], 1, 2097152)
         exact(before, context_bytes + slot_bytes + health_bytes)
-        # Shared capture_room sees cumulative cleanup, not a reset ordinary ledger.
-        if before + CLEANUP + 147484 + extra > 2097152:
+        # Final authentication charges both the separate ordinary ledger and total.
+        if before + final_bound > 2097152:
             fail()
-        final = integer(a["final_readback_bytes"], 1 + extra, 147484 + extra)
+        final = integer(a["final_readback_bytes"], 1 + extra, final_bound)
         exact(a["ordinary_bytes"], before + final)
         integer(a["ordinary_bytes"], 1 + 2 * extra, 2097152)
-        integer(a["cleanup_bytes"], 1, CLEANUP)
+        cleanup_bytes = integer(a["cleanup_bytes"], 1, CLEANUP)
+        if a["ordinary_calls"] + a["cleanup_calls"] > 400 or a["ordinary_bytes"] + cleanup_bytes > 4194304:
+            fail()
         work = integer(a["ordinary_elapsed_ns"], 1, 134 * 10**9)
         cleanup = integer(a["cleanup_elapsed_ns"], 1, 46 * 10**9)
         if work + cleanup > integer(a["elapsed_ns"], 1, 180 * 10**9):

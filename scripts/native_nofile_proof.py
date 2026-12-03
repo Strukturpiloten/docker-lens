@@ -257,7 +257,7 @@ def validate_networks(proof, context, container_ids):
     return setup_calls, setup_bytes, cleanup_calls, cleanup_bytes, len(captured)
 
 
-def validate_nofile_proof(proof, expected_context, *, outer_backend):
+def validate_nofile_proof(proof, expected_context, *, outer_backend, include_unlimited_outcomes=False):
     """Independent external context is mandatory, even without public evidence."""
     try:
         extra_calls, extra_bytes = outer_snapshot_cost(outer_backend)
@@ -282,6 +282,7 @@ def validate_nofile_proof(proof, expected_context, *, outer_backend):
             fail()
         ids, counts, ceilings, slot_calls = {expected_context["outer"]["id"]}, [], set(), []
         container_ids = []
+        unlimited_outcomes = {}
         for case, (name, soft, hard) in zip(proof["cases"], CASES):
             keys(case, ("case", "containers"))
             exact(case["case"], name)
@@ -313,7 +314,7 @@ def validate_nofile_proof(proof, expected_context, *, outer_backend):
                     exact(effect["witness"], {"outcome": "specific_nofile_start_refusal", "status": "created", "pid": 0,
                                              "never_started": True, "terminal_unchanged": True,
                                              "error": "setting_rlimit_nofile_eperm"})
-                    pair.append(("start_refused", None, None))
+                    pair.append(("specific_nofile_start_refusal", None, None))
                     slot_calls.append(7)
                 else:
                     exact(effect["diagnostic"], None)
@@ -322,6 +323,8 @@ def validate_nofile_proof(proof, expected_context, *, outer_backend):
                     ceilings.add(ceiling)
                     slot_calls.append(8)
             exact(pair[0], pair[1])
+            if hard == -1:
+                unlimited_outcomes[name] = pair[0][0]
             counts.append(pair[0][2])
         if len(ceilings) != 1 or counts[0] is None or counts[1] is None or counts[1] <= counts[0]:
             fail()
@@ -384,7 +387,10 @@ def validate_nofile_proof(proof, expected_context, *, outer_backend):
             fail()
         if metadata_size(proof) > METADATA_LIMIT:
             fail()
-        return {"contract": CONTRACT, "capability_admission": [], "catalogue_admission": False}
+        result = {"contract": CONTRACT, "capability_admission": [], "catalogue_admission": False}
+        if include_unlimited_outcomes:
+            result.update(schema_version=SCHEMA_VERSION, unlimited_outcomes=unlimited_outcomes)
+        return result
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, IndexError, AttributeError):
         fail()
 
@@ -399,13 +405,14 @@ def metadata_size(proof):
     return len(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode())
 
 
-def read_nofile_proof(path, capture_dir, expected_context, *, outer_backend):
+def read_nofile_proof(path, capture_dir, expected_context, *, outer_backend, include_unlimited_outcomes=False):
     """Shared held no-follow custody; only this new protocol opts into 512KiB."""
     try:
         outer_snapshot_cost(outer_backend)
         return read_private_proof(path, capture_dir, FILENAME, expected_context,
                                   lambda value, context: validate_nofile_proof(
-                                      value, context, outer_backend=outer_backend),
+                                      value, context, outer_backend=outer_backend,
+                                      include_unlimited_outcomes=include_unlimited_outcomes),
                                   max_bytes=PROOF_LIMIT)
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         fail()

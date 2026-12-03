@@ -1,4 +1,4 @@
-"""Mandatory named-capability revalidation without a public projection or admission."""
+"""Mandatory named-capability revalidation before finite raw projection."""
 from hashlib import sha256
 import importlib.util
 import inspect
@@ -34,7 +34,17 @@ class CapabilitiesEvidenceTests(unittest.TestCase):
                     record = json.loads(path.read_text())
                     legacy.assert_canonical_raw_maps(self, record)
                     self.assertEqual(len(result.args) - 2, 19)
-                    for private in ("named-capabilities", "LinuxCapabilities", "dl-cap-", "CapEff", "ordinary_calls"):
+                    self.assertEqual(record["finite_identity_security_source"]["named_capabilities"], {
+                        "contract": "named-capabilities-v1",
+                        "add": "NET_BIND_SERVICE", "drop": "SYS_ADMIN",
+                        "rendered_cases": ["add_only", "drop_only", "add_and_drop"],
+                        "outcome": "configured_retention_namespace_local_pid1_matches_default",
+                        "causal_comparison": "independent_cli_only_controls",
+                    })
+                    self.assertEqual(record["admitted_shapes"]["LinuxCapabilities"], ["LinuxCapAdd", "LinuxCapDrop"])
+                    self.assertEqual(record["admitted_shapes"]["CapAddNetBindService"], ["CapAddNetBindService"])
+                    self.assertEqual(record["admitted_shapes"]["CapDropSysAdmin"], ["CapDropSysAdmin"])
+                    for private in ('"ALL"', "dl-cap-", "CapEff", "ordinary_calls", "drop-all-cli", "all-minus-sysadmin-cli"):
                         self.assertNotIn(private, path.read_text())
                     result, path = self.emit(lane, outer_backend=backend, capabilities_missing=True)
                     self.assertNotEqual(result.returncode, 0)

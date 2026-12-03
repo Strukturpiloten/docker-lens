@@ -4679,6 +4679,8 @@ impl NativeProducer {
 
 fn pids_cleanup_test_run() -> HealthRun {
     HealthRun {
+        command_clear_phase: None,
+        borrowed_owner_phase: None,
         nofile_command_observation: None,
         run: "Ab12Cd34".into(),
         lane: "upstream-rootful".into(),

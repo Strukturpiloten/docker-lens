@@ -18,13 +18,14 @@ from unittest.mock import patch
 
 from test_native_health_metadata_proof import IMAGE as HEALTH_FIXTURE_IMAGE, proof as health_metadata_proof
 from test_native_network_attachment_proof import fixture as network_attachment_fixture
+from test_native_network_rich_proof import fixture as rich_bridge_fixture
 from test_native_bind_relabel_proof import fixture as bind_relabel_fixture
 from test_native_external_network_proof import fixture as external_network_fixture
 from test_native_stop_signal_proof import fixture as stop_signal_fixture
 from test_native_lifecycle_proof import fixture as lifecycle_fixture
 from test_native_lifecycle_default_effect_proof import fixture as lifecycle_default_effect_fixture
 from test_native_hostname_proof import fixture as hostname_fixture
-from test_native_command_clear_proof import fixture as command_clear_fixture
+from test_native_command_clear_proof import fixture as command_clear_fixture, write_inherited_cmd_fixture
 from test_native_shm_size_proof import fixture as shm_size_fixture
 from test_native_supplementary_groups_proof import fixture as supplementary_groups_fixture
 from test_native_kernel_settings_proof import fixture as kernel_settings_fixture
@@ -96,6 +97,17 @@ EXPECTED_RAW_SHAPES = {
     "NetworkExternalInternalExpectation": ["ExternalNetworkInternalFalse", "ExternalNetworkInternalTrue"],
     "StopSignal": ["StopSignal"],
     "CommandClear": ["ClearCommand"],
+    "DnsServers": ["DnsIpv4", "DnsIpv6"],
+    "ExtraHosts": ["ExtraHostsIpv4", "ExtraHostsIpv6"],
+    "ShmSize": ["ShmSize"],
+    "SupplementaryGroups": ["SupplementaryGroups"],
+    "ContainerHostname": ["ContainerHostname"],
+    "LinuxCapabilities": ["LinuxCapAdd", "LinuxCapDrop"],
+    "CapAddNetBindService": ["CapAddNetBindService"],
+    "CapDropSysAdmin": ["CapDropSysAdmin"],
+    "SecurityOptions": ["NoNewPrivilegesEnabled", "NoNewPrivilegesDisabled"],
+    "Sysctls": ["Sysctls"],
+    "SysctlIpv4Forward": ["SysctlIpv4Forward"],
 }
 EXPECTED_PORT_CAPABILITY_SHAPES = {
     "PortHostIpv4": ["FixedIpv4HostPort", "EphemeralIpv4HostPort"],
@@ -226,6 +238,10 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(family["properties"]["command_clear_projection_contract"], {"const": "command-clear-native-source-v1"})
         self.assertEqual(outcomes["properties"]["scope"], {"const": "explicit_exec_entrypoint_required"})
         self.assertEqual(family["properties"]["admitted_shapes"]["properties"]["CommandClear"], {"const": ["ClearCommand"]})
+        inherited = defs["entrypoint_clear_inherited_cmd_outcomes"]
+        self.assertFalse(inherited["additionalProperties"])
+        self.assertEqual(inherited["properties"]["catalogue_admission"], {"const": "unadmitted"})
+        self.assertNotIn("entrypoint_clear_inherited_cmd", schema["properties"])
         self.assertNotIn("command_clear_projection_contract", schema["properties"])
         self.assertNotIn("identity_probes", schema["properties"])
         self.assertNotIn("identity_probes", schema["required"])
@@ -237,6 +253,7 @@ class NativeEvidenceTests(unittest.TestCase):
                                      "bind_relabel_shape_vocabulary", "external_network_probes",
                                      "external_network_projection", "command_clear_native_source_outcomes",
                                      "command_clear_native_source_projection",
+                                     "entrypoint_clear_inherited_cmd_outcomes",
                                      "pids_native_source_outcomes", "pids_native_source_projection",
                                      "lifecycle_source_projection", "current_native_lane_group_names",
                                      "current_native_lane_manifest"})
@@ -247,6 +264,7 @@ class NativeEvidenceTests(unittest.TestCase):
                      "bind_relabel_capability_vocabulary", "bind_relabel_shape_vocabulary",
                      "external_network_probes", "external_network_projection",
                      "command_clear_native_source_outcomes", "command_clear_native_source_projection",
+                     "entrypoint_clear_inherited_cmd_outcomes",
                      "pids_native_source_outcomes", "pids_native_source_projection",
                      "lifecycle_source_projection", "current_native_lane_group_names",
                      "current_native_lane_manifest"):
@@ -413,6 +431,8 @@ class NativeEvidenceTests(unittest.TestCase):
                  health_metadata_missing: bool = False,
                  network_attachment: object = None,
                  network_attachment_missing: bool = False,
+                 rich_bridge: object = None,
+                 rich_bridge_missing: bool = False,
                  bind_relabel: object = None,
                  bind_relabel_missing: bool = False,
                  external_network: object = None,
@@ -433,6 +453,7 @@ class NativeEvidenceTests(unittest.TestCase):
                  hostname_missing: bool = False,
                  command_clear: object = None,
                  command_clear_missing: bool = False,
+                 inherited_cmd_missing: bool = False,
                  shm_size: object = None, shm_size_missing: bool = False,
                  supplementary_groups: object = None, supplementary_groups_missing: bool = False,
                  kernel_settings: object = None, kernel_settings_missing: bool = False,
@@ -502,6 +523,11 @@ class NativeEvidenceTests(unittest.TestCase):
         if not network_attachment_missing:
             network_attachment_path.write_text(json.dumps(network if network_attachment is None else network_attachment), encoding="utf-8")
             network_attachment_path.chmod(0o600)
+        if not rich_bridge_missing:
+            rich_path = root / "network-rich-bridge-v2.json"
+            rich_value = rich_bridge_fixture(network["context"]) if rich_bridge is None else rich_bridge
+            rich_path.write_text(json.dumps(rich_value), encoding="utf-8")
+            rich_path.chmod(0o600)
         bind = bind_relabel_fixture(lane)
         bind["context"].update(network["context"])
         for case in bind["cases"]:
@@ -575,10 +601,12 @@ class NativeEvidenceTests(unittest.TestCase):
         if not command_clear_missing:
             command_clear_path.write_text(json.dumps(command if command_clear is None else command_clear), encoding="utf-8")
             command_clear_path.chmod(0o600)
+        if not inherited_cmd_missing:
+            write_inherited_cmd_fixture(root, command)
         for family_fixture, family_name, override, missing in (
-            (shm_size_fixture, "shm-size", shm_size, shm_size_missing),
-            (supplementary_groups_fixture, "supplementary-groups", supplementary_groups, supplementary_groups_missing),
-            (kernel_settings_fixture, "kernel-settings", kernel_settings, kernel_settings_missing),
+            (shm_size_fixture, "shm-size-v2", shm_size, shm_size_missing),
+            (supplementary_groups_fixture, "supplementary-groups-v2", supplementary_groups, supplementary_groups_missing),
+            (kernel_settings_fixture, "kernel-settings-v1", kernel_settings, kernel_settings_missing),
         ):
             payload = family_fixture(lane)
             payload["context"].update(external["context"])
@@ -586,7 +614,7 @@ class NativeEvidenceTests(unittest.TestCase):
                 payload["accounting"]["ordinary_calls"] += 2
                 payload["accounting"]["ordinary_bytes"] += 131072
             if not missing:
-                family_path = root / (family_name + "-v1.json")
+                family_path = root / (family_name + ".json")
                 family_path.write_text(json.dumps(payload if override is None else override), encoding="utf-8")
                 family_path.chmod(0o600)
         if not nofile_missing:
@@ -616,7 +644,7 @@ class NativeEvidenceTests(unittest.TestCase):
             cap_path.chmod(0o600)
         if not logging_missing:
             payload = bind_logging_context(logging_fixture(lane, outer_backend=outer_backend if outer_backend in ("podman", "docker") else "podman"), external["context"])
-            logging_path = root / "logging-v1.json"
+            logging_path = root / "logging-v2.json"
             logging_path.write_text(json.dumps(payload if logging is None else logging, separators=(",", ":")), encoding="utf-8")
             logging_path.chmod(0o600)
         if not pids_missing:

@@ -82,16 +82,24 @@ exact_device_mapping=0
 exact_memory=0
 exact_capabilities=0
 exact_logging=0
+exact_command_clear=0
+exact_network_rich=0
 capture_directory=
 if [[ $target == native_memory ]]; then exact_memory=1; fi
 if [[ $target == native_capabilities ]]; then exact_capabilities=1; fi
 if [[ $target == native_logging ]]; then exact_logging=1; fi
+if [[ $target == native_command_clear && $test_name == live_command_clear_matches_engine ]]; then
+  exact_command_clear=1
+fi
+if [[ $target == native_network && $test_name == live_network_render_matches_engine ]]; then
+  exact_network_rich=1
+fi
 if [[ $target == native_device_mapping ]]; then exact_device_mapping=1; fi
 if [[ $target == native_pids && $test_name == live_pids_limits_and_effects_match_engine ]]; then
   exact_pids=1
 fi
 if [[ $target == native_nofile ]]; then exact_nofile=1; fi
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging )) ||
+if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging || exact_command_clear || exact_network_rich )) ||
    [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
   capture_directory=$(mktemp -d 2>/dev/null) || {
     echo "required native test private capture unavailable" >&2
@@ -173,6 +181,10 @@ except (OSError, ValueError):
 
 run_exact_native_test() {
 prepare_exact_native_test "$@"
+local capture_shell_stderr=2
+if (( exact_network_rich )); then
+  exec {capture_shell_stderr}>/dev/null
+fi
 # Resolve once in this wrapper, before either independently bounded child. The
 # value is local to this process, never accepted from an environment/cache.
 timer_status=0
@@ -188,8 +200,10 @@ readonly native_gnu_timeout
 list_status=0
 if [[ -n $capture_directory ]]; then
   set +e
-  "$native_gnu_timeout" 180 cargo test --locked "${cargo_target[@]}" -- --ignored --list 2>&1 | capture_native_raw "$capture_directory/list.raw"
-  capture_status=("${PIPESTATUS[@]}")
+  {
+    "$native_gnu_timeout" 180 cargo test --locked "${cargo_target[@]}" -- --ignored --list 2>&1 | capture_native_raw "$capture_directory/list.raw"
+    capture_status=("${PIPESTATUS[@]}")
+  } 2>&"$capture_shell_stderr"
   set -e
   list_status=${capture_status[0]}
   listing=
@@ -222,8 +236,10 @@ run_exact_native() {
 raw_capture_invalid=0
 if [[ -n $capture_directory ]]; then
   set +e
-  run_exact_native | capture_native_raw "$capture_directory/run.raw"
-  capture_status=("${PIPESTATUS[@]}")
+  {
+    run_exact_native | capture_native_raw "$capture_directory/run.raw"
+    capture_status=("${PIPESTATUS[@]}")
+  } 2>&"$capture_shell_stderr"
   set -e
   run_status=${capture_status[0]}
   original_run_status=$run_status
@@ -1050,11 +1066,11 @@ native_last_marker internal_cleanup 'DOCKERLENS_NATIVE_CLEANUP: internal_proof='
 # A panic's selected test source and numeric location identify an assertion
 # without disclosing its message, compared values, or an absolute build path.
 panic_site=
-if [[ $target == native_command_clear ]]; then
-  command_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: command_clear_(context|derive|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
+if (( exact_command_clear && !raw_capture_invalid )); then
+  command_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: command_clear_(context|derive|inherited_cmd_bad_request|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
   if [[ -n $command_marker ]]; then marker=$command_marker; fi
-  lifecycle_causal_marker=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup(_unverified)?$/ { exit } /^DOCKERLENS_NATIVE_CHECK: command_clear_(context|derive|evidence)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
-  lifecycle_stage=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup(_unverified)?$/ { exit } /^DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case=(image_defaults|entrypoint_inherit|command_clear|entrypoint_clear) role=(oracle|rendered) stage=(create|effect)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
+  lifecycle_causal_marker=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup(_unverified)?$/ { exit } /^DOCKERLENS_NATIVE_CHECK: command_clear_(context|derive|inherited_cmd_bad_request|evidence)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
+  lifecycle_stage=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup(_unverified)?$/ { exit } /^DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case=(image_defaults|entrypoint_inherit|command_clear|entrypoint_clear|entrypoint_clear_inherited_cmd) role=(oracle|rendered) stage=(create|effect)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
   if grep -Eq '^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup_unverified$' <<<"$result" ||
       grep -Fxq 'DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified' <<<"$result" ||
       grep -Fxq 'DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_v1 scope=outer_container_and_data_volume state=required' <<<"$result"; then
@@ -1185,7 +1201,8 @@ if (( run_status != 0 )); then
         seen++
         if (!active || panic_seen) next
         if ($0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(network_create|volume_create|container_create|network_lookup|volume_lookup|container_start) exit=(http_bad_request|http_forbidden|http_not_found|http_conflict|http_server|http_rejected|connect|timeout|curl_nonzero|signal)$/ ||
-            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(tcp_read|udp_send|udp_read) exit=(exit_124|exit_125|exit_126_or_127|exit_137|cli_nonzero|signal)$/)
+            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(tcp_read|udp_send|udp_read) exit=(exit_124|exit_125|exit_126_or_127|exit_137|cli_nonzero|signal)$/ ||
+            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=tcp_read exit=exit_125 stderr=(empty|unavailable|unclassified|inner_socket|oci_create|oci_start|oci_exec|containerd_task|daemon_response)$/)
           candidate = $0
       }
       END { if (phase_count == 1 && seen == 1 && causal != "") print causal }

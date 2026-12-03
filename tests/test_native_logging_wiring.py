@@ -132,32 +132,33 @@ class LoggingCoreWiringTests(unittest.TestCase):
         live = source[source.index("fn live_logging_matches_engine()"):source.index("fn unit_facts(")]
         self.assertEqual(live.count("HealthRun::new_for("), 1)
         self.assertEqual(live.count("BoundOuterCleanupOwner::bind"), 1)
-        self.assertLess(live.index("context_bytes\n"), live.index("for index in 0..6"))
-        self.assertLess(live.index("checked_add(pending)"), live.index("create(&mut run"))
+        self.assertLess(live.index('let default_driver = small_docker('), live.index("for (index, limit)"))
+        self.assertLess(live.index("final_room(backend"), live.index("create(&mut run"))
         self.assertLess(live.index('small_docker(&run, &["wait"'), live.index("let read = read(&run"))
         self.assertLess(live.index("let read = read(&run"), live.index("let after = configured"))
-        self.assertLess(live.index("final_room(backend"), live.index("cleanup_with(&attempted"))
+        self.assertLess(live.index("run.finish_borrowed_work()"), live.index("cleanup_with(&attempted"))
+        self.assertLess(live.index("BorrowedOwnerPhase::Cleanup("), live.index("cleanup_with(&attempted"))
         self.assertLess(live.index("terminal_cleanup("), live.index("require_verified_result("))
-        self.assertLess(live.index("require_verified_result("), live.index("target.publish(&proof)"))
+        self.assertLess(live.index("require_verified_result("), live.index("run.begin_borrowed_final("))
+        self.assertLess(live.index("run.begin_borrowed_final("), live.index("target.publish_before(&proof"))
         for forbidden in ("run.calls.set(", "run.bytes.set(", "run.cleanup()", "LogPath", "--follow", "max-file", "--privileged"):
             # Unsupported max-file appears only in offline refusal tests below unit_facts.
             self.assertNotIn(forbidden, live)
         for token in ("Duration::from_secs(134)", "Duration::from_secs(46)", "Duration::from_secs(180)",
-                      "cleanup_calls == 54", "run.calls.get() - before_calls == 7", "!run.image_attempted"):
+                      "cleanup_calls == CLEANUP_UNITS", "run.calls.get() - before_calls == 7", "!run.image_attempted"):
             self.assertIn(token, live)
 
     def test_local_absence_and_unknown_id_guard_keep_shared_authorization_closed(self):
         source = SOURCE.read_text()
         absence = source[source.index("fn absence("):source.index("fn small_docker(")]
-        for token in ('run.request_allowed("GET", &path)', '.checked_sub(Duration::from_secs(46))', '.min(7)',
-                      '"/scripts/native-unix-http.py"', '"--max-response-bytes",\n        "1000"', 'run.capture(&mut command, None, false)'):
+        for token in ('run.request_allowed("GET", &path)', 'run.acquisition_remaining().as_secs().min(7)',
+                      '"/scripts/native-unix-http.py"', '"--max-response-bytes"', '"1000"', 'run.capture_timed('):
             self.assertIn(token, absence)
         self.assertNotIn("--body-stdin", absence)
         guard = source[source.index("fn cleanup_with("):source.index("#[test]", source.index("fn cleanup_with("))]
         self.assertIn("*a && !id.as_deref().is_some_and(identifier)", guard)
         self.assertLess(guard.index("CleanupDisposition::OuterTeardownRequired"), guard.index("inner()"))
-        self.assertIn("checked_add(54)", guard)
-        self.assertIn("checked_add(54 * CLEANUP_ENVELOPE)", guard)
+        self.assertIn("const CLEANUP_UNITS: usize = SLOTS.len() * 9;", source)
         self.assertIn("backend.final_snapshot_room(calls, bytes, 2)", guard)
         for prepared in ("logging_frames_require_real_inner_exit_exact_bytes_and_no_injected_records",
                          "logging_absence_is_exact_bounded_and_rejects_duplicate_or_unknown_json",

@@ -114,6 +114,30 @@ class TargetFailureWiringTests(unittest.TestCase):
                 self.assertNotIn(PRIVATE, result.stderr)
                 self.assertIn(PANIC_SITE, result.stderr)
 
+    def test_tcp_125_projects_only_closed_stderr_categories(self):
+        prefix = f"{PREFIX} stage=tcp_read exit=exit_125 stderr="
+        for category in ("empty", "unavailable", "unclassified", "inner_socket", "oci_create",
+                         "oci_start", "oci_exec", "containerd_task", "daemon_response"):
+            with self.subTest(category=category):
+                diagnostic = prefix + category
+                result = self.run_wrapper([PHASE, diagnostic, PANIC, PRIVATE])
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertEqual(result.stderr.splitlines(),
+                                 [f"required native test {TARGET}::{TEST} failed (exit 101)", PHASE,
+                                  diagnostic, PANIC_SITE, FAILED])
+        for diagnostic in (prefix + "oci_create " + PRIVATE, prefix + "other",
+                           prefix.replace("tcp_read", "udp_send") + "oci_create",
+                           prefix.replace("exit_125", "exit_124") + "oci_create",
+                           prefix.replace("exit_125", "http_server") + "oci_create"):
+            with self.subTest(diagnostic=diagnostic):
+                result = self.run_wrapper([PHASE, diagnostic, PANIC, PRIVATE])
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertNotIn(PREFIX, result.stderr)
+                self.assertNotIn(PRIVATE, result.stderr)
+        result = self.run_wrapper([PHASE, prefix + "oci\x00_create", PANIC])
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, f"required native test {TARGET}::{TEST} failed (exit 101)\n")
+
     def test_suppresses_wrong_phase_panic_test_and_success(self):
         diagnostic = f"{PREFIX} stage=container_start exit=http_server"
         for lines in (

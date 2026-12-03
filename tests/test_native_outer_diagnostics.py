@@ -96,6 +96,28 @@ class ObservationDiagnosticsTests(unittest.TestCase):
 
 
 class ShellPreflightDiagnosticsTests(unittest.TestCase):
+    def test_refused_or_interrupted_selector_removes_only_lane_scratch(self):
+        source = (ROOT / "scripts/native-conformance.sh").read_text()
+        start = source.index("# A random directory, two containers")
+        setup = source[start:source.index("watchdog_pid=", start)]
+        for disposition, status in (("refuse", 1), ("interrupt", 143)):
+            with self.subTest(disposition=disposition), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                sibling = root / "dockerlens-native.unrelated"
+                sibling.mkdir()
+                body = """script_dir=$TMPDIR
+native_outer_engine=docker
+git() { printf '%040d\\n' 0; }
+native_outer_select() {
+  test -d "$2/diagnostics" || exit 91
+  if [[ $1 == docker && $DISPOSITION == interrupt ]]; then kill -TERM "$$"; fi
+  return 2
+}
+""" + setup
+                result = shell(body, environment={"TMPDIR": temporary, "DISPOSITION": disposition})
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(list(root.iterdir()), [sibling])
+
     BODY = '''native_outer_engine=docker
 native_outer_privilege=()
 native_outer_directory=/private/held-run

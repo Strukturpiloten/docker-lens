@@ -110,7 +110,7 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
         command = shlex.split(source[positions[-2]:source.index('\n\n', positions[-2])].replace('\\\n', ' '))
         self.assertEqual(command[2:], ["$run_dir", "$NATIVE_LOGGING_CANDIDATE_SHA", "$run_id", "$lane", "$server_version", "$api_version",
                                       "$expected_mode", "$installed_docker_package", "$NATIVE_FIXTURE_IMAGE", "$image", "$NATIVE_OUTER_CONTAINER_ID", "$NATIVE_BIND_RELABEL_DAEMON_UID"])
-        self.assertIn('export NATIVE_LOGGING_PROOF_PATH="$run_dir/logging-v1.json"', source)
+        self.assertIn('export NATIVE_LOGGING_PROOF_PATH="$run_dir/logging-v2.json"', source)
         lifecycle = (ROOT / "src/native_lifecycle_tests.rs").read_text()
         self.assertIn('#[path = "native_logging_tests.rs"]\nmod logging;', lifecycle)
 
@@ -149,10 +149,21 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
                 result, path = self.emit(lane, outer_backend=backend)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(result.args) - 2, 19)
-                legacy.assert_canonical_raw_maps(self, json.loads(path.read_text()))
-                for private in ("logging-v1", "dl-log-", "max-size", "frame_sha256", "ordinary_calls"):
+                raw = json.loads(path.read_text())
+                legacy.assert_canonical_raw_maps(self, raw)
+                self.assertEqual(raw["resource_logging_source"]["logging"], {
+                    "contract": "logging-v2",
+                    "json_file_omitted": "default_configured_and_canary_read",
+                    "json_file_empty": "configured_and_canary_read",
+                    "json_file_max_size_64k": "configured_and_canary_read",
+                    "json_file_max_size_1m": "configured_and_canary_read",
+                    "json_file_max_size_1g": "configured_and_canary_read",
+                    "local": "configured_and_canary_read",
+                    "none": "configured_and_read_refused",
+                })
+                for private in ("dl-log-", "max-size", "frame_sha256", "ordinary_calls"):
                     self.assertNotIn(private, path.read_text())
-                source = path.parent.parent / "logging-v1.json"
+                source = path.parent.parent / "logging-v2.json"
                 proof = json.loads(source.read_text())
                 value = proof["containers"][0]["read"]
                 value.update(raw="wrong\n", frame="wrong\n\nDOCKERLENS_LOG_EXIT:0\n")
@@ -172,14 +183,14 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertEqual(len(inspect.signature(module.emit).parameters), 19)
-        empty = {"contract": "logging-v1", "capability_admission": [], "catalogue_admission": False}
+        empty = {"contract": "logging-v2", "capability_admission": [], "catalogue_admission": False}
         for backend in ("podman", "docker"):
             result, path = self.emit("upstream-rootless", outer_backend=backend)
             self.assertEqual(result.returncode, 0, result.stderr)
             path.unlink()
             path.parent.rmdir()
             arguments = [Path(value) for value in result.args[2:15]] + result.args[15:]
-            expected = json.loads((path.parent.parent / "logging-v1.json").read_text())["context"]
+            expected = json.loads((path.parent.parent / "logging-v2.json").read_text())["context"]
             environment = {"NATIVE_FIXTURE_IMAGE": legacy.HEALTH_FIXTURE_IMAGE, "NATIVE_OUTER_CONTAINER_ID": "f" * 64,
                            "NATIVE_BIND_RELABEL_DAEMON_UID": "1000", "NATIVE_OUTER_ENGINE": backend}
             for invalid in (None, [], {}, {**empty, "extra": SECRET.decode()}, {**empty, "contract": 1}, {**empty, "contract": "wrong"},
@@ -188,11 +199,11 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
                 with patch.dict(os.environ, environment, clear=True), patch.object(module, "read_logging_proof", return_value=invalid) as held, self.assertRaises(ValueError):
                     module.emit(*arguments)
                 self.assertFalse(path.parent.exists())
-                held.assert_called_once_with(path.parent.parent / "logging-v1.json", path.parent.parent, expected, outer_backend=backend)
+                held.assert_called_once_with(path.parent.parent / "logging-v2.json", path.parent.parent, expected, outer_backend=backend)
             with patch.dict(os.environ, environment, clear=True), patch.object(module, "read_logging_proof", wraps=module.read_logging_proof) as held:
                 module.emit(*arguments)
             self.assertTrue(path.exists())
-            held.assert_called_once_with(path.parent.parent / "logging-v1.json", path.parent.parent, expected, outer_backend=backend)
+            held.assert_called_once_with(path.parent.parent / "logging-v2.json", path.parent.parent, expected, outer_backend=backend)
 
 
 if __name__ == "__main__":

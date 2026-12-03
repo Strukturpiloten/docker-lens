@@ -279,8 +279,8 @@ class NofileSourceTests(unittest.TestCase):
 
     def test_status_observation_is_disabled_elsewhere_and_cleared_before_capture_failures(self):
         shared = (ROOT / "src/native_health_metadata_tests.rs").read_text()
-        capture = shared.split("fn capture(", 1)[1].split("fn charge_outer_snapshot", 1)[0]
-        self.assertLess(capture.index("observation.begin_capture()"), capture.index("capture_room("))
+        capture = shared.split("fn capture_with<", 1)[1].split("fn charge_outer_snapshot", 1)[0]
+        self.assertLess(capture.index("observation.begin_capture()"), capture.index("self.command_capture_room("))
         self.assertLess(capture.index("original native command must complete successfully"), capture.index("output\n"))
         observed = capture.index("observation.observe_stderr(status, &error)")
         self.assertLess(capture.index('"private stream budget"'), observed)

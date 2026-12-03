@@ -318,7 +318,7 @@ exit 1
             logging = bind_logging_context(logging_fixture(lane, outer_backend=backend), context)
             if logging_mutate is not None:
                 logging_mutate(logging)
-            logging_path = root / "logging-v1.json"
+            logging_path = root / "logging-v2.json"
             logging_path.write_text(json.dumps(logging, separators=(",", ":")))
             logging_path.chmod(0o600)
             cap_path = root / "named-capabilities-v1.json"
@@ -548,10 +548,12 @@ cat(){ command test "$FAIL_SITE" != transcript; }
         definitions += self.cases_source(nofile)
         begin = nofile.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum NofileOperation")
         definitions += self.cleanup_phase_source() + nofile[begin:nofile.index("fn number(", begin)]
+        phases = health[health.index("/// Only the five-case CommandClear owner"):health.index("// A read-only absence control")]
         functions = "\n".join(item(health, signature) for signature in
-            ("fn required(", "fn stream(", "fn capture_room("))
+            ("fn required(", "fn stream(", "fn capture_room(")) + phases
         methods = "\n".join(item(health, signature) for signature in
-            ("fn remaining(", "fn timer(", "fn capture(", "fn outer(", "fn docker("))
+            ("    fn reserve_seconds(&self", "fn timer_budget(", "fn timer(", "fn timer_at(",
+             "fn capture_timed(", "fn command_capture_room(", "fn capture_with<", "fn outer(", "fn docker("))
         timer_bridge = (ROOT / "src/native_outer_test_command.rs").read_text()
         timer_functions = "\n".join(item(timer_bridge, signature) for signature in
             ("pub(crate) fn timeout_program(", "fn accept_timeout_path("))
@@ -567,12 +569,14 @@ mod native_outer_test_command {
     pub fn prefix() -> Vec<String> { vec![std::env::var("INERT_OUTER").unwrap()] }
 }
 struct HealthRun {
+    command_clear_phase: Option<CommandClearPhase>,
+    borrowed_owner_phase: Option<BorrowedOwnerPhase>,
     nofile_command_observation: Option<NofileCommandObservation>,
     deadline: Instant, calls: Cell<usize>, bytes: Cell<usize>,
 }
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
-    let run = HealthRun { nofile_command_observation: Some(NofileCommandObservation::default()),
+    let run = HealthRun { command_clear_phase: None, borrowed_owner_phase: None, nofile_command_observation: Some(NofileCommandObservation::default()),
         deadline: Instant::now() + Duration::from_secs(180), calls: Cell::new(0), bytes: Cell::new(0) };
     let diagnostics = NofileDiagnostics::default();
     let operation = if std::env::var("OPERATION").unwrap() == "observe" {

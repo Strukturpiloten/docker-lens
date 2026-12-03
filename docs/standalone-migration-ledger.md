@@ -1,5 +1,19 @@
 # Standalone Docker migration ledger
 
+## Finite identity and security raw source evidence
+
+[ADR 0062](decisions/0062-finite-identity-security-raw-source-projection.md) projects
+omitted and explicit hostname, the finite named capability groups, and
+no-new-privileges with `net.ipv4.ip_forward` from the existing complete strict
+readers. The kernel proof scope is the omission control and exactly false with
+`0` and true with `1`. Both off-diagonal combinations remain withheld. Named
+capability output distinguishes configured retention and the measured
+namespace-local PID1 state from independent CLI-only causal comparisons.
+[ADR 0019](decisions/0019-reviewed-stop-signal-cohort.md) already covers the
+existing StopSignal singleton. The new projections remain raw source evidence
+pending fresh four-lane qualification and independent catalogue selection.
+The BoxFerry authored-intent and export gaps remain separate.
+
 ## Lifecycle raw source evidence
 
 [ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) recovers the #122
@@ -11,18 +25,18 @@ requirements. The current reviewed catalogue is still selected by ADR 0037.
 
 ## Explicit logging source invocation 32
 
-[ADR 0050](decisions/0050-logging-native-source-proof.md) and the
-[logging contract](native-logging-contract.md) append six explicit CLI/rendered
-controls after original29/read, memory30/read and capabilities31/read. The
-canonical 32-invocation sequence has eleven delegated cleanup owners. One actual
-read retains exact canary/refusal bytes and actual CLI status, including NUL
-rejection, without shell-variable normalization. The immediate private reader
-runs without publication; the nineteen-argument emitter repeats validation and
-independently enforces a closed non-admitting result before output. This proves
-configured retention and a bounded read only. Rotation, durability, default
-behavior and public admission remain outside scope. Final source review/gates
-and fresh whole32 four-profile native time/output/cleanup qualification remain due.
-
+The [logging owner](native-logging-contract.md) keeps the six original
+CLI/rendered slots for json-file `1m`, local and none under
+[ADR 0050](decisions/0050-logging-native-source-proof.md). It adds an omitted
+CLI/rendered pair under the observed json-file default and three rendered
+slots for explicit empty configuration, `64k` and `1g`.
+[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md) moves
+the current private proof to `logging-v2.json` and projects closed logging
+labels through `resource-logging-native-source-v2` after strict validation.
+These fixtures cover exact configured values and one bounded read or
+prescribed refusal. LogConfig and LogOptionMaxSize admission still require
+independently reviewed exact-profile evidence. The 32-invocation, eleven-owner
+sequence needs fresh four-lane qualification, measured fit and verified cleanup.
 
 ## Named capabilities source invocation 31
 
@@ -32,8 +46,8 @@ idle controls after the unchanged 30/read prefix, with 32 invocations and eleven
 delegated owners. Independent CLI zero/add-back and ALL/minus controls establish
 transitions; the three unmodified product artifacts establish exact configured
 retention and consistent namespace-local kernel state against measured defaults.
-The mandatory private reader recomputes raw evidence without public projection
-or admission. Complete final-source review/gates and fresh exact-candidate
+The mandatory private reader recomputes the receipt. ADR 0062 adds the finite
+raw projection and leaves catalogue admission pending. Complete final-source review/gates and fresh exact-candidate
 four-lane whole 32 time/output fit and cleanup remain pending. Logging32 follows capabilities31/read under ADR 0050.
 
 ## Inner memory source invocation 30
@@ -45,8 +59,9 @@ omitted/finite 64 MiB/zero controls use one supervisor and one bound allocation
 child, real live leaf-local pressure/victim counters, a processed OOM event before
 parent release and the genuine final Engine flag. Private guest root `/` is valid;
 hidden ancestors remain unobserved. Actual child 137 and supervisor-propagated
-parent 137 are distinct. No public memory field, capability or catalogue admission
-is added. Complete final-source gates, independent review and fresh four-profile
+parent 137 are distinct. [ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md)
+adds finite memory case dispositions to current raw evidence after strict validation;
+capability and catalogue admission remain unchanged. Complete final-source gates, independent review and fresh four-profile
 whole 32 execution/fit/cleanup remain pending. Capabilities31 source follows
 under ADR 0049; logging32/read follows under ADR 0050.
 
@@ -55,16 +70,14 @@ under ADR 0049; logging32/read follows under ADR 0050.
 
 [ADR 0047](decisions/0047-device-mapping-native-source-proof.md) appends the
 [finite device proof](native-device-mapping-contract.md) after unchanged
-PIDs27/read and nofile28/read. The current 32-call lane has eleven delegated owners;
-original invocation22 resolver semantics, private custody and non-admission
-rules remain intact. Independent CLI/rendered controls check exact mapping,
-nonsymlink character identity and a bounded held-descriptor read only. The
-private reader is mandatory without emission and repeated by the unchanged
-19-argument emitter. No denied-write/create or DeviceMappings admission claim
-follows. Fresh complete and exact-candidate whole-four-lane native gates,
-actual byte/time fit and verified cleanup remain pending. Memory and named capability source are appended under ADR 0048/0049;
-logging32/read follows under ADR 0050.
-
+PIDs27/read and nofile28/read. The owned CLI/rendered pair covers exactly
+`/dev/null:/dev/native-null:r`, configured read permission and EOF through a
+held character-device descriptor. The mandatory private `device-mapping-v1`
+proof now feeds the source-only `device_mapping_source` disposition under
+[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md).
+Writes, device creation and arbitrary paths are outside those fixtures.
+DeviceMappings remains unadmitted pending fresh exact-profile native
+qualification and independent catalogue review.
 
 ## Resolver source recovery #148
 
@@ -72,8 +85,10 @@ The current [hostname/resolver contract](native-hostname-contract.md) and
 [ADR 0046](decisions/0046-hostname-resolver-source-proof-v2.md) expand
 invocation 22 under its existing HealthRun/owner with four fresh resolver fixtures,
 while preserving all four hostname controls. Private schema 2/hostname-v2.json
-requires both sections; public hostname-v1, the 19-argument emitter and capability/
-catalogue maps remain unchanged. The original 29 invocation names and readers retain their order; memory30 now
+requires both sections. [ADR 0059](decisions/0059-resolver-raw-source-projection.md)
+projects the two complete resolver groups into current raw evidence after full
+proof validation. Hostname-v1, the 19-argument emitter interface and the reviewed
+catalogue keep their existing contracts. The original 29 invocation names and readers retain their order; memory30 now
 appends a ninth owner scope under ADR 0048. Resolver failure can prevent reaching PIDs27.
 PIDs27/read and nofile28/read must succeed before device29/read and memory30/read. Earlier qualification is not reusable;
 source checks and actual combined native byte/time fit remain pending. No resolver
@@ -179,7 +194,7 @@ or migration acceptance is established; #31/#343/#366 remain open.
 | #30 target branch | Typed request contract | Remaining proof / owner |
 | --- | --- | --- |
 | Publication | `PortPublication` has exposed-only or ordered `HostBinding` values; each binding distinguishes omitted/explicit IPv4 or IPv6 `HostIp` and fixed/ephemeral `HostPort`. Duplicate or wildcard-overlapping fixed bindings fail before planning. | #31 must inspect resulting fixed/repeated/dynamic bindings, loopback isolation and IPv6 behavior per exact lane; #343 must retain authored address versus observed assigned port. |
-| Process and health | Command and entrypoint distinguish native omission, clear intent and exec. Command clear with inherited or cleared entrypoint fails intent validation; ADR 0037 selects only explicit exec entrypoint plus clear command for candidate rehearsal. Health test distinguishes exec, one shell string, disabled and inherited absence; timing retains omitted versus explicit start values. | Independently reviewed source run 40119803977 proves accepted Cmd `[]` under that guard, including the entrypoint-only control with intentionally identical process effect. The admission head still needs fresh complete/package/native26 and actual consumer gates. `EntrypointClear`, including inherited image command, needs separate proof. #343 must not infer authored clear from effective source `Config.Cmd`. No empty-string workaround, generic API floor, or offline-only compatibility claim. |
+| Process and health | Command and entrypoint distinguish native omission, clear intent and exec. Command clear with inherited or cleared entrypoint fails intent validation; ADR 0037 selects only explicit exec entrypoint plus clear command for candidate rehearsal. Health test distinguishes exec, one shell string, disabled and inherited absence; timing retains omitted versus explicit start values. | Independently reviewed source run 40119803977 proves accepted Cmd `[]` under that guard, including the entrypoint-only control with intentionally identical process effect. The admission head still needs fresh complete/package/native26 and actual consumer gates. `EntrypointClear` remains withheld. The additional authored control compares a literal Engine `Entrypoint: []` request with omitted `Cmd` against the real renderer and requires the inherited image command to run as PID 1. Fresh exact four-lane proof and independent review remain due. #343 must not infer authored clear from effective source `Config.Cmd`. No empty-string workaround, generic API floor, or offline-only compatibility claim. |
 | Identity and runtime | Protected labels/user/workdir/hostname; typed tmpfs, read-only rootfs, init, stop settings, limits, devices, caps/security/sysctls/groups, DNS/extra hosts and logging render behind individual capabilities. | #31 checks resulting process, mount, resolver and security/resource behavior. #343 maps each neutral field or records actionable loss; a typed branch alone does not close the full application contract. |
 
 The existing source-to-target rows below remain the finite release blockers.
@@ -241,11 +256,11 @@ version and daemon mode before the catalog admits it.
 | `Config.Healthcheck.Test` (`CMD`, `CMD-SHELL`, `NONE`), `StartPeriod`, `StartInterval` → typed exec, shell and disabled health with duration/version rules | Neutral health command/form, disabled flag and grace period | #28 source; #30 target; #343 promotion; #31 evidence. Dropping `NONE` or start period blocks full claim. |
 | `Config.User`, `WorkingDir`, `Hostname`, `Labels` → typed protected identity and metadata settings | `Service` user, working directory, hostname and labels; Forgejo user | #28/#30/#343/#31. Missing required fields blocks full claim. |
 | `HostConfig.ReadonlyRootfs` → read-only root filesystem flag; alternate root source is a separate unsupported/source decision | `Service.read_only_root_filesystem` versus `Service.rootfs` | #28/#30/#343/#31. Conflation blocks full claim; an alternate root source needs an explicit diagnostic if Docker cannot represent it. |
-| `HostConfig.Mounts` / inspected mounts → bind, named volume, read-only access, tmpfs, and device settings as distinct typed forms | `Service` mounts, tmpfs, devices; Observability read-only shared mount | #28/#30/#343/#31. Missing required mount form blocks full claim. |
+| `HostConfig.Mounts` / inspected mounts → bind, named volume, read-only access and tmpfs. `HostConfig.Devices` supplies separate device observations. | `Service` mounts, tmpfs, devices and the Observability read-only shared mount | #28/#30/#343/#31. Missing required mount forms block the full claim. The finite owned device read leaves general device admission pending. |
 | `HostConfig.Memory`, `PidsLimit`, `ShmSize`, `Ulimits` → checked numeric resource settings and zero/unlimited semantics | `Service.memory_limit`, `pids_limit`, `shm_size`, `ulimits` | #28/#30/#343/#31. No silent overflow, unit change, or omission. |
 | `HostConfig.CapAdd/CapDrop/SecurityOpt`, `Sysctls`, `GroupAdd` → typed security and process identity settings with closed unsupported cases | `Service.cap_add`, `cap_drop`, `security_options`, `sysctls`, supplementary groups | #28/#30/#343/#31. A missing required core field blocks full claim; privileged/host escape behavior needs separately reviewed native scope. |
 | `HostConfig.Dns/ExtraHosts/Init` and related inspect values → explicit resolver/host mappings and init setting | `Service` DNS, host mappings and `run_init` | #28/#30/#343/#31. Protected host data remains redacted in findings. |
-| `Config.StopSignal/StopTimeout`, `HostConfig.LogConfig`, restart policy → typed lifecycle and logging request fields | `Service.stop_signal`, `stop_timeout`, logging and restart | #28/#30/#343/#31. Distinct absent/default/explicit values need boundary tests; confirm exact per-version field location from native responses. |
+| `Config.StopSignal/StopTimeout`, `HostConfig.LogConfig`, restart policy → typed lifecycle and logging request fields | `Service.stop_signal`, `stop_timeout`, logging and restart | #28/#30/#343/#31. Logging scopes omission to an observed json-file default and checks explicit empty json-file and `64k`/`1m`/`1g` settings with one bounded read per slot. The tested sizes describe configured options. Exact-profile evidence for the logging groups remains pending. |
 | Container dependencies and readiness observed at application level → ordered inert graph and independently started test resources, with no DockerLens executor | `Service` dependencies, health readiness, data prerequisites, peer traffic and reacquisition | #3 graph; BoxFerry #343/#366 consumer. Missing app behavior blocks full scenario claim. |
 
 Swarm services, Dockerfile/build-context execution, Kubernetes, mutating

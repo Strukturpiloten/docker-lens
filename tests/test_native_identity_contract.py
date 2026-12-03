@@ -126,7 +126,9 @@ class ParameterizedIdentityTests(unittest.TestCase):
                 for capability in ("ContainerUser", "ContainerWorkdir"):
                     self.assertEqual(evidence["admitted_shapes"][capability], [capability])
                     self.assertEqual(evidence["capability_outcome"][capability], "available")
-                self.assertNotIn("SupplementaryGroups", evidence["admitted_shapes"])
+                self.assertEqual(evidence["supplementary_groups_contract"], "supplementary-groups-v2")
+                self.assertEqual(evidence["supplementary_groups_outcomes"]["scope"],
+                                 "numeric_named_mixed_nonroot_dac_and_unknown_start_refusal")
                 for private in ("dl-identity", RUN_ID, "runtime_uid", "rejection_phase"):
                     self.assertNotIn(private, destination.read_text())
                 # Closed configured_absent outcomes are public vocabulary; the

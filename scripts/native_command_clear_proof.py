@@ -7,6 +7,9 @@ CONTRACT = "command-clear-v1"
 FILENAME = "command-clear-v1.json"
 SHAPES = ("ClearCommand", "ClearEntrypoint")
 CASES = ("image_defaults", "entrypoint_inherit", "command_clear", "entrypoint_clear")
+INHERITED_CMD_CONTRACT = "entrypoint-clear-inherited-cmd-v1"
+INHERITED_CMD_FILENAME = INHERITED_CMD_CONTRACT + ".json"
+INHERITED_CMD_CASE = "entrypoint_clear_inherited_cmd"
 IMAGE_ENTRY = "/dl-image-entrypoint"
 EXPLICIT_ENTRY = "/dl-explicit-entrypoint"
 COMMAND = "/dl-command-process"
@@ -128,5 +131,68 @@ def validate_command_clear_proof(proof, expected_context):
 def read_command_clear_proof(path, capture_dir, expected_context):
     try:
         return read_private_proof(path, capture_dir, FILENAME, expected_context, validate_command_clear_proof)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        fail()
+
+
+
+def validate_command_clear_inherited_cmd_proof(proof, controls):
+    """Validate the extra case against the already validated four-control proof."""
+    try:
+        keys(proof, ("schema_version", "contract", "context", "derived_image", "case"))
+        exact(proof["schema_version"], 1)
+        exact(proof["contract"], INHERITED_CMD_CONTRACT)
+        context = controls["context"]
+        exact(proof["context"], context)
+        image = controls["derived_image"]["id"]
+        exact(proof["derived_image"], image)
+        case = proof["case"]
+        keys(case, ("case", "containers"))
+        exact(case["case"], INHERITED_CMD_CASE)
+        records = case["containers"]
+        if type(records) is not list or len(records) != 2:
+            fail()
+        seen = {controls["seed"]["id"], context["outer"]["id"]}
+        seen.update(record["id"] for case in controls["cases"] for record in case["containers"])
+        run = context["run_id"]
+        for record, role in zip(records, ("oracle", "rendered")):
+            keys(record, FIELDS)
+            if not canonical(record["id"]) or record["id"] in seen:
+                fail()
+            seen.add(record["id"])
+            effective(record["entrypoint"], record["entrypoint_variant"], [])
+            effective(record["command"], record["command_variant"], ["image-command"])
+            wire = {"source": "literal_api" if role == "oracle" else "dockerlens_renderer",
+                    "entrypoint": "empty_array", "command": "omitted"}
+            for field, value in (
+                ("role", role), ("name", f"dl-command-{run}-{INHERITED_CMD_CASE}-{role}"),
+                ("owner", run), ("image", image), ("wire", wire), ("path", "image-command"),
+                ("args", []), ("process_argv", ["/bin/sh", "/bin/image-command"]),
+                ("marker", "/bin/image-command\n"), ("state", "running"),
+                ("running", True), ("restart_count", 0), ("cleanup", "absent"),
+            ):
+                exact(record[field], value)
+        return {
+            "contract": INHERITED_CMD_CONTRACT,
+            "source_admission": "raw_source_only",
+            "catalogue_admission": "unadmitted",
+            "scope": "empty_entrypoint_omitted_cmd",
+            "outcome": "inherited_cmd_process_verified",
+        }
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        fail()
+
+
+def read_command_clear_inherited_cmd_proof(capture_dir, expected_context):
+    def validated_controls(proof, context):
+        validate_command_clear_proof(proof, context)
+        return proof
+
+    try:
+        controls = read_private_proof(capture_dir / FILENAME, capture_dir, FILENAME,
+                                      expected_context, validated_controls)
+        return read_private_proof(capture_dir / INHERITED_CMD_FILENAME, capture_dir,
+                                  INHERITED_CMD_FILENAME, controls,
+                                  validate_command_clear_inherited_cmd_proof)
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         fail()

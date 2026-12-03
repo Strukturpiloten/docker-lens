@@ -5248,6 +5248,8 @@ fn live_network_render_matches_engine() {
         "create",
         "--driver",
         "bridge",
+        "--ipam-driver",
+        "default",
         "--internal",
         "--ipv6",
         "--subnet",
@@ -6347,6 +6349,7 @@ fn live_network_render_matches_engine() {
         backend_cleaned && edge_cleaned,
         "exact isolation fixture cleanup succeeds"
     );
+    crate::native_network_attachment_tests::rich::verify();
     eprintln!("DOCKERLENS_NATIVE_CHECK: network_evidence");
     fs::write(
         required("NATIVE_NETWORK_PROBES_PATH"),

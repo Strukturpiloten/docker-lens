@@ -401,9 +401,13 @@ fn resolver_host_matches(bytes: &[u8], target: &str) -> Option<Vec<Value>> {
         {
             return None;
         }
-        if fields[1..].contains(&target) {
-            // Retain every exact-target row, including duplicates/wrong IPs.
-            if fields.len() != 2 {
+        if fields[1..]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(target))
+        {
+            // Classify case variants as target occurrences before enforcing the
+            // singleton alias and exact fixture spelling.
+            if fields.len() != 2 || fields[1] != target {
                 return None;
             }
             matches.push(json!({"address":address,"names":[fields[1]]}));
@@ -793,6 +797,50 @@ fn resolver_file_records_are_complete_bounded_and_unambiguous() {
     assert!(resolver_lines("\n".repeat(65).as_bytes()).is_none());
     assert!(resolver_lines("x ".repeat(17).as_bytes()).is_none());
     assert!(resolver_lines("x".repeat(256).as_bytes()).is_none());
+}
+
+#[test]
+fn resolver_hosts_reject_case_variant_targets_in_both_address_families() {
+    for (target, address, spelling, conflicting) in [
+        ("fixture-v4.local", "192.0.2.10", "192.0.2.10", "192.0.2.11"),
+        (
+            "fixture-v6.local",
+            "2001:db8::10",
+            "2001:0DB8:0:0:0:0:0:0010",
+            "2001:db8::11",
+        ),
+    ] {
+        let variant = target.to_ascii_uppercase();
+        let correct = format!("{spelling}\t{target}\n");
+        let conflicting_row = format!("{conflicting} {variant}\n");
+        let expected = Some(vec![json!({"address": address, "names": [target]})]);
+
+        let valid = format!(
+            "127.0.0.1 LOCALHOST PREFIX-{variant}\n::1 ip6-loopback\n{correct}# {variant}\n"
+        );
+        assert_eq!(resolver_host_matches(valid.as_bytes(), target), expected);
+
+        for ambiguous in [
+            format!("{correct}{conflicting_row}"),
+            format!("{conflicting_row}{correct}"),
+            format!("{correct}{conflicting} unrelated {variant}\n"),
+            format!("{correct}{spelling} {variant}\n"),
+            format!("{spelling} {variant}\n"),
+            format!("{spelling} {target} {variant}\n"),
+        ] {
+            assert!(
+                resolver_host_matches(ambiguous.as_bytes(), target).is_none(),
+                "case-variant target must refuse the file"
+            );
+        }
+
+        for unproved in [
+            format!("{correct}{correct}"),
+            format!("{conflicting} {target}\n"),
+        ] {
+            assert_ne!(resolver_host_matches(unproved.as_bytes(), target), expected);
+        }
+    }
 }
 
 #[test]

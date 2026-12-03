@@ -64,7 +64,8 @@ class FailureDiagnosticsTests(unittest.TestCase):
                     "script_dir": str(ROOT / "scripts"), "native_outer_script_dir": str(ROOT / "scripts")}
 
     def tool(self, path, body):
-        path.write_text(f"#!{sys.executable}\n" + body)
+        # The authored fakes use only the standard library.
+        path.write_text(f"#!{sys.executable} -S\n" + body)
         path.chmod(0o700)
 
     def client_reply(self, stdout="", status=0, stderr=""):

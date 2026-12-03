@@ -23,7 +23,7 @@ class LoggingEvidenceTests(unittest.TestCase):
             proof = fixture(lane, outer_backend=backend)
             context = proof["context"]
             context["outer"]["socket_source"] = str(root / "socket")
-            path = root / "logging-v1.json"
+            path = root / "logging-v2.json"
             arguments = [str(root), context["candidate_sha"], context["run_id"], lane,
                          context["engine_release"], context["rendering_api"], context["mode"],
                          context["docker_package"], context["fixture_image"], context["outer"]["image"],
@@ -83,7 +83,7 @@ class LoggingEvidenceTests(unittest.TestCase):
     def test_reader_returns_exact_typed_non_admitting_shape_without_native_data(self):
         for backend in ("podman", "docker"):
             proof = fixture(outer_backend=backend)
-            expected = {"contract": "logging-v1", "capability_admission": [], "catalogue_admission": False}
+            expected = {"contract": "logging-v2", "capability_admission": [], "catalogue_admission": False}
             result = reader.validate_logging_proof(proof, deepcopy(proof["context"]), outer_backend=backend)
             self.assertEqual(result, expected)
             self.assertIs(type(result), dict)
@@ -109,7 +109,7 @@ class LoggingEvidenceTests(unittest.TestCase):
         context["outer"]["socket_source"] = "/private/capture/socket"
         with patch.dict(os.environ, {"NATIVE_OUTER_ENGINE": "podman"}, clear=True), patch.object(reader, "read_logging_proof") as held:
             reader.main(arguments)
-        held.assert_called_once_with(Path("/private/capture/logging-v1.json"), "/private/capture", context, outer_backend="podman")
+        held.assert_called_once_with(Path("/private/capture/logging-v2.json"), "/private/capture", context, outer_backend="podman")
 
 
 if __name__ == "__main__":

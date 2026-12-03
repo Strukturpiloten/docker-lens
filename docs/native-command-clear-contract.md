@@ -22,8 +22,8 @@ that discriminator, closed `command_clear_outcomes` identifies source admission
 shapes `[ClearCommand]`, scope `explicit_exec_entrypoint_required`, and outcome
 `all_four_process_controls_verified`. Append exactly available CommandClear and
 its singleton to the complete baseline raw maps; EntrypointClear stays absent.
-The latter's case is a mandatory control, not a second grant. No hostname, argv,
-IDs, timestamps or private payloads are projected. The raw record remains
+The latter's case remains a mandatory control. No hostname, argv, IDs, timestamps
+or private payloads are projected. The raw record remains
 catalogue-unadmitted. [ADR 0037](decisions/0037-reviewed-command-clear-cohort.md)
 separately selects four independently reviewed source-run envelopes to admit
 only CommandClear under the existing guard for candidate rehearsal. EntrypointClear
@@ -36,7 +36,7 @@ attempt 1 at 5fef54d supplies semantic prerequisites, not qualification of this
 changed emitter/provider-integrated head. Canonical calls 1–26 remain mandatory;
 PIDs27/nofile28 and milestone completion remain unresolved.
 
-Four ordered cases each require an independently authored Docker CLI oracle and
+The four original ordered cases each require an independently authored Docker CLI oracle and
 a DockerLens-planned/rendered request applied only by the isolated native fixture:
 
 | Case | Rendered entrypoint | Rendered command | Required effect |
@@ -55,8 +55,35 @@ No empty-string Cmd substitution is introduced. Entrypoint clear is independent.
 Existing Exec argument semantics provide composition without a new scalar,
 executable lookup or shell rule. This singleton claims retained/accepted Cmd `[]`
 under the explicit Exec-entrypoint guard, not a new effect relative to omission.
-Case4 does not cover empty entrypoint with inherited image Cmd; EntrypointClear
-therefore remains withheld rather than narrowing its public intent contract.
+## Inherited image command
+
+The four historical controls keep their original wire and effects. A fifth case,
+`entrypoint_clear_inherited_cmd`, uses the same invocation, seed and derived
+image. Its independent oracle submits literal Engine JSON with `Entrypoint: []`
+and an absent `Cmd` field. The typed renderer must emit the same complete
+request. The existing image Cmd token `image-command` is made executable by
+the owned seed copying the fixed PID 1 probe to `/bin/image-command`. Both
+roles require a successful create and start, effective empty entrypoint, the
+inherited Cmd token and the same PID 1 marker and complete NUL argv. An
+unexpected rejection, configuration, process or cleanup outcome fails the
+required invocation.
+
+The Docker CLI's `--entrypoint=` sends `[""]`. In the selected Moby sources,
+that sentinel bypasses image Cmd inheritance before the Engine resets the
+entrypoint. Without an explicit command, create rejects the resulting
+commandless request. The literal empty array uses the separate Engine merge
+branch that inherits Cmd without inheriting the image entrypoint. This
+distinction is why the fifth oracle uses the direct Engine API. [Debian-base Engine merge](https://github.com/moby/moby/blob/v20.10.5/daemon/commit.go) · [Upstream Engine merge](https://github.com/moby/moby/blob/docker-v29.8.1/daemon/commit.go#L73) · [Upstream CLI option encoding](https://github.com/docker/cli/blob/v29.8.1/cli/command/container/opts.go)
+
+The invocation publishes the separate `entrypoint-clear-inherited-cmd-v1.json`
+only after exact-ID/name cleanup and borrowed/outer readbacks. Both the mandatory
+inline harness reader and the emitter bind it to the independent lane context,
+the original strict four-control proof and its derived image. The raw
+`entrypoint_clear_inherited_cmd` outcome carries only its contract, wire scope,
+fixed verified outcome and raw-source/catalogue authority. The old private
+proof and raw CommandClear fields retain their existing contract. Fresh
+four-lane evidence and a separate review are still required for EntrypointClear
+catalogue admission.
 
 ## Public projection validation
 
@@ -86,8 +113,7 @@ remain due at the trusted-harness/public-projection tier, not private-proof repl
 
 The harness borrows only its existing digest-pinned BusyBox. One exact stopped
 seed is created, started with a fixed bounded script, and inspected for exact
-ownership, command and successful exit. It writes three fixed executable probes
-only in its own image layer. One bounded commit sets image ENTRYPOINT to
+ownership, command and successful exit. It writes the fixed executable probes only in its own image layer. One bounded commit sets image ENTRYPOINT to
 `/dl-image-entrypoint` and CMD to `image-command`. The sole derived tag is
 `dl-command-clear-<lowercase-run>:fixture`; both original tag absence and the
 committed canonical image ID/default vectors/run label must be checked.
@@ -131,27 +157,32 @@ attempts once, preserves the original observation failure and emits fixed
 publishes proof or becomes a successful native outcome. The canonical outer
 container/storage owner remains responsible for final cleanup after failure.
 
-Nine exact run-owned slots comprise eight case containers and the seed. Cleanup
-rechecks name/ID/image/run ownership, deletes only bound exact IDs, and verifies
-immediate ID/name absence. It removes the sole derived image by canonical ID
-with `force=0` only after all container removals verify and tag/ID/default/owner
-checks agree. Two subsequent complete direct ID/name and image ID/tag absence
-rounds are mandatory. Ownership ambiguity retains resources and fails; no global
-cleanup or borrowed-image deletion is permitted. The nine-slot complete path
-uses at most 89 reserved commands (45 container removal/readback operations,
-36 final container absence reads, four image operations and four image absence
-reads), within the unchanged 100-call cleanup reserve. Actual elapsed cleanup
-completion still requires native evidence.
+Eleven exact run-owned slots comprise ten case containers and the seed.
+Cleanup rechecks name/ID/image/run ownership, deletes only bound exact IDs,
+and verifies immediate ID/name absence. It removes the sole derived image
+by canonical ID with `force=0` only after all container removals verify and
+tag/ID/default/owner checks agree. Two subsequent complete direct ID/name and
+image ID/tag absence rounds are mandatory. Ownership ambiguity retains
+resources and fails. Cleanup never deletes the borrowed image. The complete
+path uses 106 calls: 55 container removal and immediate reads, 44 subsequent
+container absence reads, three image removal calls and four image absence
+reads.
 
-HealthRun's existing 400-command/4-MiB total, 300-command/2-MiB ordinary-work,
-100-command/2-MiB cleanup and 46-second work cutoff are reused unchanged.
-Commands retain existing at-most-eight-second timers and kill grace; counters
-and the original invocation deadline are never reset. Actual acquisition,
-CLI/Engine identity, daemon effective UID and package checks are reused.
-Locally authored before/after outer snapshots bind the immutable outer ID,
-run/image/resource limits, storage/socket mounts and network. The borrowed base
-ID/digests/config must remain identical. These final snapshots use ordinary
-work limits rather than cleanup streams.
+This invocation retains the 180-second wall limit, 400-call limit and 4-MiB
+stream limit. Its ordinary work admits at most 291 calls and holds 106 calls,
+2 MiB and 60 seconds for cleanup. It also holds three calls, 213,020 bytes
+and the last 22 seconds for the authenticated final borrowed-image read and
+outer snapshot, including the hosted Docker-only accounting charge. Both
+final captures retain the ordinary stream limits. Each command still has at
+most eight seconds and one second of kill grace. The shared acquisition
+retains its 16-request and 15-second bounds within the work phase. Counters
+and the original invocation deadline are never reset. These limits allocate
+time for cleanup and final reads within the original deadline. Native
+execution still has to demonstrate their completion on each applicable lane.
+
+The outer snapshots bind the immutable outer ID, run/image/resource limits,
+storage/socket mounts and network. The borrowed base ID/digests/config must
+remain identical.
 The snapshot uses the current selected outer-runtime prefix under the same
 timer/capture owner. Before each snapshot it charges the existing Docker-only
 extra image-observation call and 65,536-byte reservation; two snapshots spend

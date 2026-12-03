@@ -4,18 +4,24 @@ use super::*;
 
 const CONTRACT: &str = "command-clear-v1";
 const FILENAME: &str = "command-clear-v1.json";
-const CASE_NAMES: [&str; 4] = [
+const INHERITED_CMD_CONTRACT: &str = "entrypoint-clear-inherited-cmd-v1";
+const INHERITED_CMD_FILENAME: &str = "entrypoint-clear-inherited-cmd-v1.json";
+const CASE_NAMES: [&str; 5] = [
     "image_defaults",
     "entrypoint_inherit",
     "command_clear",
     "entrypoint_clear",
+    "entrypoint_clear_inherited_cmd",
 ];
 const IMAGE_ENTRY: &str = "/dl-image-entrypoint";
 const EXPLICIT_ENTRY: &str = "/dl-explicit-entrypoint";
 const COMMAND: &str = "/dl-command-process";
 const MARKER: &str = "/tmp/dl-command-marker";
 const PROBE: &str = "#!/bin/sh\n[ \"$$\" -eq 1 ] || exit 43\nprintf '%s\\n' \"$0\" \"$@\" > /tmp/dl-command-marker\nwhile :; do sleep 1; done\n";
-const SEED: usize = 8;
+const INHERITED_CMD_CASE: usize = 4;
+const IMAGE_CMD: &str = "image-command";
+const IMAGE_CMD_PATH: &str = "/bin/image-command";
+const SEED: usize = CASE_NAMES.len() * 2;
 
 fn empty_variant(value: &Value) -> Option<&'static str> {
     if value.is_null() {
@@ -32,6 +38,7 @@ fn vectors(case: usize) -> (Vec<&'static str>, Vec<&'static str>) {
         0 => (vec![IMAGE_ENTRY], vec!["image-command"]),
         1 | 2 => (vec![EXPLICIT_ENTRY], vec![]),
         3 => (vec![], vec![COMMAND, "explicit-command"]),
+        INHERITED_CMD_CASE => (vec![], vec![IMAGE_CMD]),
         _ => panic!("closed command case"),
     }
 }
@@ -42,18 +49,22 @@ fn invocation(case: usize) -> Vec<&'static str> {
 }
 
 fn process_argv(case: usize) -> Vec<&'static str> {
-    std::iter::once("/bin/sh").chain(invocation(case)).collect()
+    if case == INHERITED_CMD_CASE {
+        vec!["/bin/sh", IMAGE_CMD_PATH]
+    } else {
+        std::iter::once("/bin/sh").chain(invocation(case)).collect()
+    }
 }
 
 fn marker(case: usize) -> String {
-    format!("{}\n", invocation(case).join("\n"))
+    format!("{}\n", process_argv(case)[1..].join("\n"))
 }
 
 fn seed_script() -> String {
     // Escape the fixed body as one shell argument; JSON quoting is not shell quoting.
     let script = PROBE.replace('\'', "'\\''");
     format!(
-        "set -eu; printf '%s' '{}' > {IMAGE_ENTRY}; chmod 0755 {IMAGE_ENTRY}; cp {IMAGE_ENTRY} {EXPLICIT_ENTRY}; cp {IMAGE_ENTRY} {COMMAND}",
+        "set -eu; printf '%s' '{}' > {IMAGE_ENTRY}; chmod 0755 {IMAGE_ENTRY}; cp {IMAGE_ENTRY} {EXPLICIT_ENTRY}; cp {IMAGE_ENTRY} {COMMAND}; test ! -e {IMAGE_CMD_PATH}; cp {IMAGE_ENTRY} {IMAGE_CMD_PATH}",
         script
     )
 }
@@ -70,6 +81,7 @@ impl CommandRun {
             "NATIVE_COMMAND_CLEAR_CANDIDATE_SHA",
             "NATIVE_COMMAND_CLEAR_DEADLINE_EPOCH",
         );
+        native.command_clear_phase = Some(CommandClearPhase::Work);
         native.cleanup_delegated = true;
         let mut owned = Self {
             native,
@@ -84,6 +96,8 @@ impl CommandRun {
             })
             .chain(std::iter::once(format!("dl-command-{}-seed", run.run)))
             .collect();
+        run.ids.resize(run.names.len(), None);
+        run.attempted.resize(run.names.len(), false);
         run.derived_tag = format!("dl-command-clear-{}:fixture", run.run.to_ascii_lowercase());
         owned
     }
@@ -224,7 +238,14 @@ impl CommandRun {
         let run = &self.native;
         assert_eq!(run.inspect(&run.names[index], false).0, 404);
         let image = self.image_for(index).to_owned();
-        let id = if index.is_multiple_of(2) {
+        let path = format!("/v{}/containers/create?name={}", run.api, run.names[index]);
+        let id = if case == INHERITED_CMD_CASE && index.is_multiple_of(2) {
+            // Docker CLI --entrypoint= sends [""], a different request that
+            // suppresses image Cmd. Author the literal wire oracle independently.
+            let body = json!({"Image":image,"Labels":{(OWNER):run.run},
+                              "HostConfig":{},"Entrypoint":[]});
+            self.create_api(index, &path, &body)
+        } else if index.is_multiple_of(2) {
             let mut args = vec![
                 "create".into(),
                 "--name".into(),
@@ -273,11 +294,11 @@ impl CommandRun {
                 entrypoint: match case {
                     0 => ImageCommand::Inherit,
                     1 | 2 => exec(&[EXPLICIT_ENTRY]),
-                    3 => ImageCommand::Clear,
+                    3 | INHERITED_CMD_CASE => ImageCommand::Clear,
                     _ => unreachable!(),
                 },
                 command: match case {
-                    0 | 1 => ImageCommand::Inherit,
+                    0 | 1 | INHERITED_CMD_CASE => ImageCommand::Inherit,
                     2 => ImageCommand::Clear,
                     3 => exec(&[COMMAND, "explicit-command"]),
                     _ => unreachable!(),
@@ -304,7 +325,6 @@ impl CommandRun {
                 .unwrap_or_else(|_| panic!("command rendering"));
             let request: Value = serde_json::from_slice(artifact.bytes())
                 .unwrap_or_else(|_| panic!("one inert request"));
-            let path = format!("/v{}/containers/create?name={}", run.api, run.names[index]);
             let mut body = json!({"Image":image,"Labels":{(OWNER):run.run},"HostConfig":{}});
             match case {
                 0 => {}
@@ -317,20 +337,26 @@ impl CommandRun {
                     body["Entrypoint"] = json!([]);
                     body["Cmd"] = json!([COMMAND, "explicit-command"]);
                 }
+                INHERITED_CMD_CASE => body["Entrypoint"] = json!([]),
                 _ => unreachable!(),
             }
             assert_eq!(request, json!({"method":"POST","path":path,"body":body}));
-            self.native.attempted[index] = true;
-            let (status, created) = self
-                .native
-                .api("POST", &path, Some(&request["body"]), false);
-            assert_eq!(status, 201);
-            created["Id"]
-                .as_str()
-                .unwrap_or_else(|| panic!("closed rendered ID"))
-                .to_owned()
+            self.create_api(index, &path, &request["body"])
         };
         self.bind(index, &id);
+    }
+
+    fn create_api(&mut self, index: usize, path: &str, body: &Value) -> String {
+        self.native.attempted[index] = true;
+        let (status, created) = self.native.api("POST", path, Some(body), false);
+        if index / 2 == INHERITED_CMD_CASE && status == 400 {
+            eprintln!("DOCKERLENS_NATIVE_CHECK: command_clear_inherited_cmd_bad_request");
+        }
+        assert_eq!(status, 201);
+        created["Id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("closed command create ID"))
+            .to_owned()
     }
 
     fn configured(&self, index: usize) -> (Value, &'static str, &'static str) {
@@ -428,8 +454,14 @@ impl CommandRun {
                 && after["State"]["Error"] == "",
             "actual uninterrupted process effect"
         );
+        let wire = if case == INHERITED_CMD_CASE {
+            json!({"source": if role == "oracle" {"literal_api"} else {"dockerlens_renderer"},
+                   "entrypoint": "empty_array", "command": "omitted"})
+        } else {
+            json!("passed")
+        };
         json!({"role":role,"id":id,"name":self.native.names[index],"owner":self.native.run,
-            "image":self.native.derived_id,"wire":"passed","entrypoint":after["Config"]["Entrypoint"],
+            "image":self.native.derived_id,"wire":wire,"entrypoint":after["Config"]["Entrypoint"],
             "command":after["Config"]["Cmd"],"entrypoint_variant":entry_variant,"command_variant":command_variant,
             "path":after["Path"],"args":after["Args"],"process_argv":process_argv(case),"marker":marker(case),
             "state":"running","running":true,"restart_count":0,"cleanup":"absent"})
@@ -565,6 +597,7 @@ impl CommandRun {
             return;
         }
         self.cleanup_attempted = true;
+        self.native.command_clear_phase = Some(CommandClearPhase::Cleanup);
         self.cleanup_verified =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.cleanup_inner()))
                 .unwrap_or(false);
@@ -618,10 +651,14 @@ fn outer_snapshot(run: &HealthRun) -> Value {
         _ => panic!("closed privilege selector"),
     };
     run.charge_outer_snapshot(false);
-    let mut command = run.timer(false, elevated);
-    command.args(crate::native_outer_test_command::prefix());
-    command.args(["inspect", "--format", "{{json .}}", &id]);
-    let value: Value = serde_json::from_slice(&run.capture(&mut command, None, false))
+    let mut command = crate::native_outer_test_command::prefix();
+    command.extend([
+        "inspect".to_owned(),
+        "--format".to_owned(),
+        "{{json .}}".to_owned(),
+        id.clone(),
+    ]);
+    let value: Value = serde_json::from_slice(&run.capture_timed(&command, None, false, elevated))
         .unwrap_or_else(|_| panic!("private outer snapshot"));
     let directory = PathBuf::from(required("NATIVE_CAPTURE_DIR"));
     let mounts = value["Mounts"]
@@ -670,6 +707,10 @@ fn outer_snapshot(run: &HealthRun) -> Value {
 #[ignore = "requires isolated exact-profile Docker Engine and authenticated harness"]
 fn live_command_clear_matches_engine() {
     let target = ProofTarget::new_for("NATIVE_COMMAND_CLEAR_PROOF_PATH", FILENAME);
+    let inherited_target = ProofTarget::new_for(
+        "NATIVE_COMMAND_CLEAR_INHERITED_CMD_PROOF_PATH",
+        INHERITED_CMD_FILENAME,
+    );
     let mut owned = CommandRun::new();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: command_clear_context");
@@ -710,7 +751,10 @@ fn live_command_clear_matches_engine() {
         std::panic::resume_unwind(error);
     }
     assert!(owned.cleanup_verified, "verified command cleanup required");
-    let (outer, uid, base, cases) = result.unwrap_or_else(|_| unreachable!());
+    let (outer, uid, base, mut cases) = result.unwrap_or_else(|_| unreachable!());
+    let inherited_case = cases.pop().expect("final inherited image command case");
+    assert_eq!(inherited_case["case"], CASE_NAMES[INHERITED_CMD_CASE]);
+    owned.native.command_clear_phase = Some(CommandClearPhase::Final);
     let run = &owned.native;
     assert_eq!(base_snapshot(run), base);
     assert_eq!(outer_snapshot(run), outer);
@@ -726,6 +770,13 @@ fn live_command_clear_matches_engine() {
         "cases":cases,"cleanup":{"containers":"absent","images":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: command_clear_evidence");
     target.publish(&proof);
+    inherited_target.publish(&json!({
+        "schema_version": 1,
+        "contract": INHERITED_CMD_CONTRACT,
+        "context": proof["context"],
+        "derived_image": run.derived_id,
+        "case": inherited_case,
+    }));
 }
 
 #[test]
@@ -750,11 +801,12 @@ fn command_clear_empty_readback_is_closed_and_controls_keep_distinct_defaults() 
 
 #[test]
 fn command_clear_process_vectors_require_complete_nul_delimited_bytes() {
-    let expected: [&[u8]; 4] = [
+    let expected: [&[u8]; 5] = [
         b"/bin/sh\0/dl-image-entrypoint\0image-command\0",
         b"/bin/sh\0/dl-explicit-entrypoint\0",
         b"/bin/sh\0/dl-explicit-entrypoint\0",
         b"/bin/sh\0/dl-command-process\0explicit-command\0",
+        b"/bin/sh\0/bin/image-command\0",
     ];
     for (case, literal) in expected.into_iter().enumerate() {
         let bytes = process_argv(case)

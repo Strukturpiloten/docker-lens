@@ -1,4 +1,4 @@
-"""Strict private supplementary-groups-v1 reader; never admission or I/O oracle."""
+"""Strict private supplementary-groups-v2 reader; never admission or I/O oracle."""
 
 from pathlib import Path
 import re
@@ -9,10 +9,12 @@ from native_source_accounting import outer_snapshot_cost
 from native_external_network_proof import validate_context
 from native_network_attachment_proof import canonical, keys, read_private_proof
 
-CONTRACT = "supplementary-groups-v1"
-FILENAME = "supplementary-groups-v1.json"
-SCOPE = "numeric_nonroot_omitted_one_pair_dac_only"
-CASES = (("omitted", []), ("one", [23456]), ("pair", [23456, 34567]))
+CONTRACT = "supplementary-groups-v2"
+FILENAME = "supplementary-groups-v2.json"
+SCOPE = "numeric_named_mixed_nonroot_dac_and_unknown_start_refusal"
+CASES = (("omitted", [], []), ("one", ["23456"], [23456]),
+         ("pair", ["23456", "34567"], [23456, 34567]),
+         ("named", ["daemon"], [1]), ("mixed", ["daemon", "34567"], [1, 34567]))
 SECOND = 1_000_000_000
 BODY_ALLOWANCE = 524288
 
@@ -50,8 +52,9 @@ def validate_supplementary_groups_proof(proof, expected_context, *, outer_backen
         if not expected_context["fixture_image"].startswith("docker.io/library/busybox:"):
             fail()
         keys(proof, ("schema_version", "contract", "scope", "capability_admission", "catalogue_admission",
-                     "context", "borrowed_image", "cases", "acquisition", "accounting", "cleanup"))
-        for key, value in (("schema_version", 1), ("contract", CONTRACT), ("scope", SCOPE),
+                     "context", "borrowed_image", "cases", "acquisition", "accounting", "cleanup",
+                     "borrowed_group_resolution", "unknown_group_start"))
+        for key, value in (("schema_version", 2), ("contract", CONTRACT), ("scope", SCOPE),
                            ("capability_admission", []), ("catalogue_admission", False), ("context", expected_context)):
             exact(proof[key], value)
         validate_context(proof["context"])
@@ -82,10 +85,10 @@ def validate_supplementary_groups_proof(proof, expected_context, *, outer_backen
         budget = proof["accounting"]
         keys(budget, ("ordinary_calls", "ordinary_bytes", "cleanup_calls", "cleanup_bytes", "ordinary_elapsed_ns",
                       "cleanup_elapsed_ns", "elapsed_ns", "deadline_seconds", "cleanup_reserve_seconds", "initial_context_acquisition"))
-        exact(budget["ordinary_calls"], (75 if expected_context["lane"].startswith("debian11-") else 74) + 2 * extra_calls)
+        exact(budget["ordinary_calls"], (114 if expected_context["lane"].startswith("debian11-") else 113) + 2 * extra_calls)
         integer(budget["ordinary_bytes"], 524289 + 2 * extra_bytes, 2097152)
-        exact(budget["cleanup_calls"], 54)
-        integer(budget["cleanup_bytes"], 1, 54 * 10240)
+        exact(budget["cleanup_calls"], 99)
+        integer(budget["cleanup_bytes"], 1, 99 * 10240)
         ordinary = integer(budget["ordinary_elapsed_ns"], 1, 134 * SECOND)
         cleanup = integer(budget["cleanup_elapsed_ns"], 1, 46 * SECOND)
         elapsed = integer(budget["elapsed_ns"], 1, 180 * SECOND)
@@ -95,13 +98,13 @@ def validate_supplementary_groups_proof(proof, expected_context, *, outer_backen
         exact(budget["cleanup_reserve_seconds"], 46)
         exact(budget["initial_context_acquisition"], {"max_requests": 16, "max_body_bytes": 2097152,
               "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})
-        if type(proof["cases"]) is not list or len(proof["cases"]) != 3:
+        if type(proof["cases"]) is not list or len(proof["cases"]) != len(CASES):
             fail()
         ids = {expected_context["outer"]["id"]}
-        for case, (name, groups) in zip(proof["cases"], CASES):
+        for case, (name, authored, groups) in zip(proof["cases"], CASES):
             keys(case, ("case", "authored_groups", "containers"))
             exact(case["case"], name)
-            exact(case["authored_groups"], groups)
+            exact(case["authored_groups"], authored)
             if type(case["containers"]) is not list or len(case["containers"]) != 2:
                 fail()
             for item, role in zip(case["containers"], ("oracle", "rendered")):
@@ -134,7 +137,7 @@ def validate_supplementary_groups_proof(proof, expected_context, *, outer_backen
                 exact(effect["primary_gid_in_groups"], 3456 in kernel)
                 if type(effect["files"]) is not list or len(effect["files"]) != 2:
                     fail()
-                for file, gid in zip(effect["files"], (23456, 34567)):
+                for file, gid in zip(effect["files"], (1 if name in ("named", "mixed") else 23456, 34567)):
                     keys(file, ("owner_uid", "group_gid", "mode", "write_exit", "outcome", "readback"))
                     for key, value in (("owner_uid", 0), ("group_gid", gid), ("mode", 432)):
                         exact(file[key], value)
@@ -146,6 +149,18 @@ def validate_supplementary_groups_proof(proof, expected_context, *, outer_backen
                         integer(file["write_exit"], 1, 255)
                         exact(file["outcome"], "native_permission_denied")
                         exact(file["readback"], "baseline_unchanged")
+        exact(proof["borrowed_group_resolution"], {"daemon_gid": 1, "unknown_name_absent": True,
+                                                  "read_as_nonroot": True})
+        negative = proof["unknown_group_start"]
+        keys(negative, ("id", "name", "owner", "image_id", "wire", "start_http_status",
+                        "reason", "never_started", "cleanup"))
+        if not canonical(negative["id"]) or negative["id"] in ids:
+            fail()
+        for key, value in (("name", f"dl-sg-{expected_context['run_id']}-unknown-rendered"),
+                           ("owner", expected_context["run_id"]), ("image_id", borrowed["id"]),
+                           ("wire", "literal_rendered"), ("start_http_status", 500),
+                           ("reason", "unknown_image_group"), ("never_started", True), ("cleanup", "absent")):
+            exact(negative[key], value)
         return {"contract": CONTRACT, "capability_admission": [], "catalogue_admission": False}
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, IndexError):
         fail()

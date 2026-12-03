@@ -2,6 +2,10 @@
 //! Finite source controls are test-local facts, never capability admission.
 
 use super::*;
+use crate::acquisition::{Budget, ReadRequest};
+use crate::decoder::decode_capture_with_mount_details;
+use crate::evidence::HttpStatus;
+use crate::observation::{Availability, Origin};
 use crate::target::{Mount, TmpfsOptions};
 
 const CONTRACT: &str = "tmpfs-effect-v1";
@@ -181,6 +185,37 @@ fn configured_tmpfs(run: &HealthRun, index: usize, base: &Value) -> Value {
     assert_eq!(configured[0]["TmpfsOptions"]["SizeBytes"], size);
     assert_eq!(configured[0]["TmpfsOptions"]["Mode"], mode);
     assert!(configured[0]["Source"].is_null() || configured[0]["Source"] == "");
+    // Replay the existing request-bound inspect without another Engine call.
+    let api_minor = run.api.strip_prefix("1.").unwrap().parse().unwrap();
+    let mut budget = Budget::new(Limits {
+        max_requests: 1,
+        max_selected_resources: 1,
+        max_expansions: 1,
+        max_response_bytes: 131072,
+        max_total_bytes: 131072,
+        max_elapsed: Duration::from_secs(2),
+    })
+    .expect("bounded tmpfs inspect replay");
+    budget
+        .record_request(
+            ReadRequest::InspectContainer(NativeId::new(id.to_owned()).unwrap()),
+            Some(ResourceRef::new(1)),
+            Some(ApiVersion::new(NonZeroU16::new(1).unwrap(), api_minor)),
+        )
+        .expect("closed tmpfs inspect identity");
+    let body = serde_json::to_vec(&value).expect("bounded tmpfs inspect serialization");
+    budget
+        .read_response(HttpStatus::new(status).unwrap(), body.as_slice())
+        .expect("bounded tmpfs inspect bytes");
+    let decoded = decode_capture_with_mount_details(&budget.into_capture().unwrap())
+        .expect("typed tmpfs inspect");
+    assert_eq!(decoded.containers().len(), 1);
+    let observed = decoded.containers().next().unwrap();
+    assert_eq!(observed.configured_mounts().len(), 1);
+    let typed = observed.configured_mounts().next().unwrap();
+    assert_eq!(typed.tmpfs_mode().availability, Availability::Present);
+    assert_eq!(typed.tmpfs_mode().origin, Origin::Effective);
+    assert_eq!(typed.tmpfs_mode().value(), Some(&mode));
     let active = value["Mounts"]
         .as_array()
         .unwrap_or_else(|| panic!("closed active mounts"));

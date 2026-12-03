@@ -189,6 +189,188 @@ fn source_pending_final_snapshot_reserves_one_backend_extra_with_checked_boundar
     }
 }
 
+#[test]
+fn borrowed_owner_timers_preserve_final_authentication_room() {
+    // No executable is launched. The synthetic clock drives the same builder
+    // called by the image and outer snapshot captures.
+    let mut run = default_effect::allowlist_fixture("upstream-rootful");
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    run.deadline = at(180);
+    let timer = |run: &HealthRun, at, cleanup, seconds: &str| {
+        let command = run.timer_at(at, cleanup, false, "inert-timeout");
+        assert_eq!(command.get_program(), "inert-timeout");
+        assert!(
+            command
+                .get_args()
+                .eq(["--signal=TERM", "--kill-after=1s", seconds])
+        );
+    };
+    let refused = |run: &HealthRun, at, cleanup| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run.timer_at(at, cleanup, false, "inert-timeout")
+            }))
+            .is_err()
+        );
+    };
+
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
+    timer(&run, at(110), false, "1s");
+    refused(&run, at(111), false);
+    refused(&run, at(120), false);
+    refused(&run, at(110), true);
+
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(at(110)));
+    timer(&run, at(140), true, "8s");
+    refused(&run, at(155), true); // 46-second cleanup limit, including kill grace.
+    refused(&run, at(140), false);
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(at(120)));
+    timer(&run, at(156), true, "1s");
+    refused(&run, at(157), true); // Keep the 22-second final reserve.
+    run.calls.set(82);
+    run.bytes.set(200_000);
+    // Review example: exactly 40 seconds left.
+    assert_eq!(
+        run.begin_borrowed_final(at(140), 10, 100_000),
+        (72, 100_000)
+    );
+    timer(&run, at(140), false, "8s");
+    timer(&run, at(149), false, "8s");
+    assert_eq!(run.borrowed_final_cutoff(), at(162));
+    refused(&run, at(161), false);
+    refused(&run, at(140), true);
+
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(at(110)));
+    run.begin_borrowed_final(at(133), 10, 100_000); // The former 47-to-46-second trap.
+    timer(&run, at(133), false, "8s");
+    timer(&run, at(142), false, "8s");
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Final {
+        started: at(171),
+        cleanup_calls: 72,
+        cleanup_bytes: 100_000,
+    });
+    assert_eq!(run.borrowed_final_cutoff(), at(180));
+    timer(&run, at(171), false, "8s");
+    refused(&run, at(179), false);
+}
+
+#[test]
+fn borrowed_owner_final_reads_use_separate_measured_cleanup_accounting() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    // The independently authored local and hosted counterexamples both fit
+    // the initial two-read reservation, but failed a stage-17 final guard.
+    for (backend, work_calls, work_bytes, cleanup_calls, cleanup_bytes) in [
+        (SourceOuterBackend::Podman, 88, 1_945_000, 72, 100_000),
+        (SourceOuterBackend::Docker, 112, 1_880_000, 99, 100_000),
+    ] {
+        let run = &mut default_effect::allowlist_fixture("upstream-rootful");
+        run.deadline = at(180);
+        assert!(backend.final_snapshot_room(work_calls, work_bytes, 2));
+        run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(at(110)));
+        run.calls.set(work_calls + cleanup_calls);
+        run.bytes.set(work_bytes + cleanup_bytes);
+        assert_eq!(
+            run.begin_borrowed_final(at(140), work_calls, work_bytes),
+            (cleanup_calls, cleanup_bytes)
+        );
+        let image = run.capture_with(
+            || {
+                let mut command = Command::new("/usr/bin/head");
+                command.args(["-c", "16000", "/dev/zero"]);
+                command
+            },
+            None,
+            false,
+        );
+        assert_eq!(image.len(), 16_000);
+        run.charge_outer_snapshot_with_extra(backend.snapshot_extra_calls(), false);
+        let outer = run.capture_with(
+            || {
+                let mut command = Command::new("/usr/bin/printf");
+                command.arg("inert-outer");
+                command
+            },
+            None,
+            false,
+        );
+        assert_eq!(outer, b"inert-outer");
+        assert_eq!(
+            run.calls.get() - cleanup_calls,
+            work_calls + 2 + backend.snapshot_extra_calls()
+        );
+        assert_eq!(
+            run.bytes.get() - cleanup_bytes,
+            work_bytes + 16_000 + backend.snapshot_extra_bytes() + outer.len()
+        );
+    }
+}
+
+#[test]
+fn borrowed_owner_final_budget_refuses_exhausted_or_cross_phase_counters() {
+    let mut run = default_effect::allowlist_fixture("upstream-rootful");
+    let start = Instant::now();
+    run.deadline = start + Duration::from_secs(180);
+    let cleanup = BorrowedOwnerPhase::Cleanup(start + Duration::from_secs(110));
+    let now = start + Duration::from_secs(140);
+    run.borrowed_owner_phase = Some(cleanup);
+    run.calls.set(172);
+    run.bytes.set(200_000);
+    for (calls, bytes) in [
+        (172, 100_000), // zero cleanup calls
+        (100, 200_000), // zero cleanup bytes
+        (173, 100_000), // backwards call counter
+        (100, 200_001), // backwards byte counter
+        (71, 100_000),  // excess cleanup calls
+        (171, 100_000), // excess bytes for one cleanup call
+    ] {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run.begin_borrowed_final(now, calls, bytes)
+            }))
+            .is_err()
+        );
+    }
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.begin_borrowed_final(start + Duration::from_secs(157), 100, 100_000)
+        }))
+        .is_err()
+    );
+    run.begin_borrowed_final(now, 100, 100_000);
+    let ordinary_calls = MAX_CALLS - CLEANUP_CALLS;
+    let ordinary_bytes = MAX_BYTES - CLEANUP_BYTES;
+    let at_calls = ordinary_calls - 1 + 72;
+    let at_bytes = ordinary_bytes - (65_550 + 8192) + 100_000;
+    assert!(run.command_capture_room(at_calls, at_bytes, false));
+    assert!(!run.command_capture_room(at_calls + 1, at_bytes, false));
+    assert!(!run.command_capture_room(at_calls, at_bytes + 1, false));
+    assert!(!run.command_capture_room(71, at_bytes, false));
+    assert!(!run.command_capture_room(at_calls, 99_999, false));
+    assert!(!run.command_capture_room(MAX_CALLS, at_bytes, false));
+    assert!(!run.command_capture_room(at_calls, MAX_BYTES, false));
+    assert!(!run.command_capture_room(at_calls, at_bytes, true));
+
+    run.calls.set(at_calls);
+    run.bytes.set(at_bytes);
+    // The hosted charge may not consume the remaining call/byte envelope.
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.charge_outer_snapshot_with_extra(1, false)
+        }))
+        .is_err()
+    );
+    assert_eq!((run.calls.get(), run.bytes.get()), (at_calls, at_bytes));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.capture_with(|| Command::new("/usr/bin/false"), None, true)
+        }))
+        .is_err()
+    );
+    assert_eq!((run.calls.get(), run.bytes.get()), (at_calls, at_bytes));
+}
+
 const CONTRACT: &str = "lifecycle-v1";
 const FILENAME: &str = "lifecycle-v1.json";
 const CLEANUP_OWNER: &str = "native_conformance_outer_v1";
@@ -313,16 +495,20 @@ fn outer_context_observation(run: &HealthRun, cleanup: bool) -> (Value, Value) {
         _ => panic!("closed privilege selector"),
     };
     run.charge_outer_snapshot(cleanup);
-    let mut command = run.timer(cleanup, elevated);
-    command.args(crate::native_outer_test_command::prefix());
+    let mut args = crate::native_outer_test_command::prefix();
     if cleanup {
         // PIDs final readback uses the cleanup stream envelope. The bridge
         // still authenticates the same snapshot before dropping unused fields.
-        command.args(["pids-final-snapshot", &id]);
+        args.extend(["pids-final-snapshot".into(), id.clone()]);
     } else {
-        command.args(["inspect", "--format", "{{json .}}", &id]);
+        args.extend([
+            "inspect".into(),
+            "--format".into(),
+            "{{json .}}".into(),
+            id.clone(),
+        ]);
     }
-    let value: Value = serde_json::from_slice(&run.capture(&mut command, None, cleanup))
+    let value: Value = serde_json::from_slice(&run.capture_timed(&args, None, cleanup, elevated))
         .unwrap_or_else(|_| panic!("private outer JSON"));
     let mounts = value["Mounts"]
         .as_array()

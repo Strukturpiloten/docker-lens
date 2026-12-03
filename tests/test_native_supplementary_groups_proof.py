@@ -24,12 +24,16 @@ def fixture(lane="upstream-rootful", primary_in_list=True):
     context["fixture_image"] = "docker.io/library/busybox:fixture@sha256:" + "b" * 64
     image = "sha256:" + "d" * 64
     cases = []
-    for case_index, (name, groups) in enumerate((("omitted", []), ("one", [23456]), ("pair", [23456, 34567]))):
+    for case_index, (name, authored, groups) in enumerate((
+        ("omitted", [], []), ("one", ["23456"], [23456]),
+        ("pair", ["23456", "34567"], [23456, 34567]),
+        ("named", ["daemon"], [1]), ("mixed", ["daemon", "34567"], [1, 34567]),
+    )):
         containers = []
         for role_index, role in enumerate(("oracle", "rendered")):
             number = case_index * 2 + role_index + 1
             files = []
-            for gid in (23456, 34567):
+            for gid in (1 if name in ("named", "mixed") else 23456, 34567):
                 granted = gid in groups
                 files.append({"owner_uid": 0, "group_gid": gid, "mode": 432, "write_exit": 0 if granted else 2,
                               "outcome": "worker_written" if granted else "native_permission_denied",
@@ -39,14 +43,14 @@ def fixture(lane="upstream-rootful", primary_in_list=True):
                 "owner": context["run_id"], "image_id": image, "wire": "independent_cli" if role == "oracle" else "literal_rendered",
                 "configured_availability": "present" if groups else "null",
                 "effect": {"pid": 1, "uid": 12345, "primary_gid": 3456,
-                           "kernel_groups": ([3456] if primary_in_list else []) + groups,
+                           "kernel_groups": sorted(([3456] if primary_in_list else []) + groups),
                            "primary_gid_in_groups": primary_in_list, "effective_capabilities": "0000000000000000",
                            "kernel_pre_post_root_agree": True, "writer": "nonroot_pid1", "root_exec_scope": "setup_and_readback_only", "files": files},
                 "running_after": True, "restart_count": 0, "oom_killed": False, "cleanup": "absent",
             })
-        cases.append({"case": name, "authored_groups": groups, "containers": containers})
+        cases.append({"case": name, "authored_groups": authored, "containers": containers})
     return {
-        "schema_version": 1, "contract": "supplementary-groups-v1", "scope": "numeric_nonroot_omitted_one_pair_dac_only",
+        "schema_version": 2, "contract": "supplementary-groups-v2", "scope": "numeric_named_mixed_nonroot_dac_and_unknown_start_refusal",
         "capability_admission": [], "catalogue_admission": False, "context": context,
         "borrowed_image": {"id": image, "identity": "unchanged", "removal": "not_owned"}, "cases": cases,
         "acquisition": {"selected_ids": 6, "route": "explicit_unix_socket", "api": context["acquisition_api"],
@@ -57,11 +61,16 @@ def fixture(lane="upstream-rootful", primary_in_list=True):
                                    "max_total_body_bytes": 524288, "max_elapsed_seconds": 10},
                         "separate_transport_bounds": {"response_header_bytes": 16384, "chunk_line_bytes": 64, "chunk_payload_crlf_bytes": 2,
                                                       "final_trailer_line_bytes": 16384, "actual_wire_bytes": "not_measured"}},
-        "accounting": {"ordinary_calls": 75 if lane.startswith("debian11-") else 74, "ordinary_bytes": 600000,
-                       "cleanup_calls": 54, "cleanup_bytes": 4000, "ordinary_elapsed_ns": 4_000_000_000,
+        "accounting": {"ordinary_calls": 114 if lane.startswith("debian11-") else 113, "ordinary_bytes": 600000,
+                       "cleanup_calls": 99, "cleanup_bytes": 4000, "ordinary_elapsed_ns": 4_000_000_000,
                        "cleanup_elapsed_ns": 2_000_000_000, "elapsed_ns": 7_000_000_000, "deadline_seconds": 180, "cleanup_reserve_seconds": 46,
                        "initial_context_acquisition": {"max_requests": 16, "max_body_bytes": 2097152, "max_elapsed_seconds": 15,
                                                        "accounting": "separate_existing_bound"}},
+        "borrowed_group_resolution": {"daemon_gid": 1, "unknown_name_absent": True, "read_as_nonroot": True},
+        "unknown_group_start": {"id": f"{11:064x}", "name": f"dl-sg-{context['run_id']}-unknown-rendered",
+                                "owner": context["run_id"], "image_id": image, "wire": "literal_rendered",
+                                "start_http_status": 500, "reason": "unknown_image_group",
+                                "never_started": True, "cleanup": "absent"},
         "cleanup": {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False},
     }
 
@@ -77,11 +86,30 @@ class SupplementaryGroupsProofTests(unittest.TestCase):
             for primary in (False, True):
                 value = fixture(lane, primary)
                 self.assertEqual(reader.validate_supplementary_groups_proof(value, value["context"], outer_backend="podman"),
-                                 {"contract": "supplementary-groups-v1", "capability_admission": [], "catalogue_admission": False})
+                                 {"contract": "supplementary-groups-v2", "capability_admission": [], "catalogue_admission": False})
                 for availability in ("missing", "null", "empty"):
                     for item in value["cases"][0]["containers"]:
                         item["configured_availability"] = availability
                     reader.validate_supplementary_groups_proof(value, value["context"], outer_backend="podman")
+
+    def test_named_mixed_and_unknown_outcomes_cannot_be_substituted(self):
+        for key, wrong in (("daemon_gid", 2), ("unknown_name_absent", False), ("read_as_nonroot", False)):
+            proof = fixture()
+            proof["borrowed_group_resolution"][key] = wrong
+            self.reject(proof)
+        for key, wrong in (("start_http_status", 400), ("reason", "other_failure"),
+                           ("never_started", False), ("cleanup", "retained"),
+                           ("wire", "independent_cli"), ("id", f"{1:064x}")):
+            proof = fixture()
+            proof["unknown_group_start"][key] = wrong
+            self.reject(proof)
+        for case in (3, 4):
+            proof = fixture()
+            proof["cases"][case]["containers"][1]["effect"]["kernel_groups"][0] = 2
+            self.reject(proof)
+        stale = fixture()
+        stale["schema_version"] = 1
+        self.reject(stale)
 
     def test_every_nested_field_is_required_closed_and_typed(self):
         original = fixture()
@@ -170,7 +198,7 @@ class SupplementaryGroupsProofTests(unittest.TestCase):
             elif change == 6:
                 bad["cases"][0]["authored_groups"] = [3456]
             elif change == 7:
-                bad["cases"][2]["authored_groups"] = ["23456", "34567"]
+                bad["cases"][2]["authored_groups"] = [23456, 34567]
             else:
                 bad["cases"][2]["authored_groups"] = [34567, 23456]
             self.reject(bad)
@@ -190,7 +218,7 @@ class SupplementaryGroupsProofTests(unittest.TestCase):
             ("acquisition", {"selected_ids": (5, True), "actual_requests": (7, 17, True), "actual_body_bytes": (0, 524289, True),
                              "reserved_calls": (15, 17), "reserved_body_bytes": (524287, 524289), "api": ("1.41", "1.56")}),
             ("accounting", {"ordinary_calls": (73, 75, True), "ordinary_bytes": (524288, 2097153, True),
-                            "cleanup_calls": (53, 55, True), "cleanup_bytes": (0, 552961, True),
+                            "cleanup_calls": (53, 55, True), "cleanup_bytes": (0, 1013761, True),
                             "ordinary_elapsed_ns": (0, 134000000001, True), "cleanup_elapsed_ns": (0, 46000000001, True),
                             "elapsed_ns": (0, 5999999999, 180000000001, True)})):
             for field, values in changes.items():
@@ -202,7 +230,7 @@ class SupplementaryGroupsProofTests(unittest.TestCase):
     def test_private_custody_refuses_links_nonregular_permissions_and_json_corruption(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path = root / "supplementary-groups-v1.json"
+            path = root / "supplementary-groups-v2.json"
             value = fixture()
             text = json.dumps(value)
 
@@ -216,7 +244,7 @@ class SupplementaryGroupsProofTests(unittest.TestCase):
             save()
             self.assertFalse(read()["catalogue_admission"])
             for payload in ("", "{", "[]", text + SECRET, "x" * 16385,
-                            text.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'),
+                            text.replace('"schema_version": 2', '"schema_version": 2, "schema_version": 2'),
                             text.replace('"uid": 12345', '"uid": NaN'), text.replace('"uid": 12345', '"uid": Infinity')):
                 save(payload)
                 with self.assertRaises(ValueError):
@@ -251,7 +279,7 @@ class SupplementaryGroupsProofTests(unittest.TestCase):
     def test_stable_read_and_independent_twelve_argument_cli(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path = root / "supplementary-groups-v1.json"
+            path = root / "supplementary-groups-v2.json"
             value = fixture()
             context = value["context"]
             context["outer"]["socket_source"] = str(root / "socket")

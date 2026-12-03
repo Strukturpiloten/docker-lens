@@ -1,4 +1,4 @@
-"""Mandatory nofile re-reading gates emission without changing public evidence."""
+"""Mandatory nofile re-reading permits only closed fixture dispositions."""
 from copy import deepcopy
 from itertools import product
 import importlib.util
@@ -17,7 +17,36 @@ from test_native_nofile_proof import refuse_case, unreference_slots
 ROOT = Path(__file__).resolve().parents[1]
 LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
 SECRET = "PRIVATE_NOFILE_EMITTER_CANARY"
-EMPTY_ADMISSION = {"contract": "nofile-v1", "capability_admission": [], "catalogue_admission": False}
+EXACT_UNLIMITED = {"soft64_hard_unlimited": "exact_hard_unlimited_finite_soft_emfile",
+                   "both_unlimited": "exact_both_unlimited_bounded_success"}
+EXACT_RESULT = {"contract": "nofile-v1", "capability_admission": [], "catalogue_admission": False,
+                "schema_version": 2, "unlimited_outcomes": EXACT_UNLIMITED}
+EXPECTED_RESOURCE_SOURCE = {
+    "contract": "resource-logging-native-source-v2",
+    "source_admission": "raw_source_only",
+    "catalogue_admission": "unadmitted",
+    "memory": {
+        "contract": "memory-limits-v1", "omitted": "no_leaf_cap_and_write_completed",
+        "finite_64mib": "leaf_oom_child_and_engine_oom_verified", "explicit_zero": "no_leaf_cap_and_write_completed",
+    },
+    "pids": {
+        "contract": "pids-v2", "finite_16": "leaf_limit_attributed_eagain_and_reuse",
+        "finite_64": "higher_capacity_and_reuse", "explicit_unlimited_create": "observed_null_higher_capacity_and_reuse",
+    },
+    "nofile": {
+        "contract": "nofile-v1", "private_schema_version": 2, "soft64_hard128": "exact_finite_emfile",
+        "soft128_hard128": "exact_finite_emfile", **EXACT_UNLIMITED,
+    },
+    "logging": {
+        "json_file_omitted": "default_configured_and_canary_read",
+        "json_file_empty": "configured_and_canary_read",
+        "json_file_max_size_64k": "configured_and_canary_read",
+        "json_file_max_size_1g": "configured_and_canary_read",
+        "contract": "logging-v2", "json_file_max_size_1m": "configured_and_canary_read",
+        "local": "configured_and_canary_read", "none": "configured_and_read_refused",
+    },
+}
+DISPOSITIONS = {"normalized": "finite_kernel_normalization", "refused": "specific_nofile_start_refusal"}
 
 
 def emitter_module():
@@ -40,7 +69,16 @@ class NofileEvidenceTests(unittest.TestCase):
         return subprocess.run(result.args, env={**os.environ, **self.environment(path.stem, backend)},
                               capture_output=True, text=True, timeout=10, check=False)
 
-    def test_four_lanes_and_both_backends_require_nofile_without_adding_public_projection(self):
+    def assert_nofile_emission(self, result, path, original, dispositions):
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        expected = json.loads(original)
+        unlimited = {case: EXACT_UNLIMITED[case] if disposition == "exact" else DISPOSITIONS[disposition]
+                     for case, disposition in zip(EXACT_UNLIMITED, dispositions, strict=True)}
+        expected["resource_logging_source"]["nofile"].update(unlimited)
+        self.assertEqual(path.read_bytes(), (json.dumps(expected, sort_keys=True, indent=2) + "\n").encode())
+        self.assertNotIn(SECRET, path.read_text())
+
+    def test_four_lanes_and_both_backends_require_closed_resource_dispositions(self):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):
@@ -50,7 +88,9 @@ class NofileEvidenceTests(unittest.TestCase):
                     record = json.loads(path.read_text())
                     legacy.assert_canonical_raw_maps(self, record)
                     self.assertEqual(record["pids_contract"], "pids-v2")
-                    for withheld in ("Ulimits", "UlimitNofile", "PidsLimit"):
+                    self.assertEqual(record["resource_logging_source"], EXPECTED_RESOURCE_SOURCE)
+                    for withheld in ("Ulimits", "UlimitNofile", "PidsLimit", "MemoryLimit",
+                                     "DeviceMappings", "LogConfig", "LogOptionMaxSize"):
                         self.assertNotIn(withheld, record["capability_outcome"])
                         self.assertNotIn(withheld, record["admitted_shapes"])
                     self.assertNotIn("nofile_contract", record)
@@ -65,7 +105,7 @@ class NofileEvidenceTests(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
                     self.assertEqual(result.stderr, "native evidence rejected\n")
 
-    def test_truthful_unlimited_dispositions_leave_entire_public_emission_byte_identical(self):
+    def test_truthful_unlimited_dispositions_change_only_the_two_case_labels(self):
         for backend in ("podman", "docker"):
             result, path = self.emit(outer_backend=backend)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -85,13 +125,16 @@ class NofileEvidenceTests(unittest.TestCase):
             refused = deepcopy(exact)
             refuse_case(refused, 2)
             refuse_case(refused, 3)
-            for disposition, value in (("exact", exact), ("normalized", normalized), ("specific-start-refusal", refused)):
+            for case in refused["cases"][2:]:
+                for item in case["containers"]:
+                    effect = item["effect"]
+                    effect["diagnostic"] = SECRET + ": " + effect["diagnostic"]
+            for disposition, value in (("exact", exact), ("normalized", normalized), ("refused", refused)):
                 with self.subTest(backend=backend, disposition=disposition):
                     path.unlink()
                     source.write_text(json.dumps(value))
                     rerun = self.rerun(result, path, backend)
-                    self.assertEqual(rerun.returncode, 0, rerun.stderr)
-                    self.assertEqual(path.read_bytes(), original)
+                    self.assert_nofile_emission(rerun, path, original, (disposition, disposition))
 
     def test_context_effect_accounting_and_partial_or_private_packets_refuse_all_output(self):
         changes = {
@@ -108,6 +151,10 @@ class NofileEvidenceTests(unittest.TestCase):
             "candidate": lambda value: value["context"].update(candidate_sha="f" * 40),
             "run": lambda value: value["context"].update(run_id="Wrong145"),
             "lane": lambda value: value["context"].update(lane="debian11-rootful"),
+            "engine-release": lambda value: value["context"].update(engine_release="29.8.2"),
+            "rendering-api": lambda value: value["context"].update(rendering_api="1.55"),
+            "acquisition-api": lambda value: value["context"].update(acquisition_api="1.48"),
+            "mode": lambda value: value["context"].update(mode="rootless"),
             "uid": lambda value: value["context"].update(daemon_uid=1),
             "outer": lambda value: value["context"]["outer"].update(id="a" * 64),
             "backend-self-selection": lambda value: value["context"].update(outer_backend="docker"),
@@ -136,7 +183,7 @@ class NofileEvidenceTests(unittest.TestCase):
                 self.assertEqual(rerun.stderr, "native evidence rejected\n")
                 self.assertNotIn(SECRET, rerun.stdout + rerun.stderr)
 
-    def test_all_cross_case_dispositions_and_optional_membership_keep_public_bytes_identical(self):
+    def test_all_cross_case_dispositions_ignore_optional_membership(self):
         for backend in ("podman", "docker"):
             result, path = self.emit(outer_backend=backend)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -165,10 +212,9 @@ class NofileEvidenceTests(unittest.TestCase):
                     path.unlink()
                     source.write_text(json.dumps(proof))
                     rerun = self.rerun(result, path, backend)
-                    self.assertEqual(rerun.returncode, 0, rerun.stderr)
-                    self.assertEqual(path.read_bytes(), original)
+                    self.assert_nofile_emission(rerun, path, original, dispositions)
 
-    def test_actual_partial_network_capture_leaves_public_projection_byte_identical(self):
+    def test_actual_partial_network_capture_does_not_change_case_dispositions(self):
         for backend in ("podman", "docker"):
             result, path = self.emit(outer_backend=backend)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -182,12 +228,13 @@ class NofileEvidenceTests(unittest.TestCase):
             unreference_slots(refused_pair_missing, [4, 5])
             all_unavailable = deepcopy(complete)
             unreference_slots(all_unavailable, range(8), "missing")
-            for proof in (peer_missing, refused_pair_missing, all_unavailable):
+            for proof, dispositions in ((peer_missing, ("exact", "exact")),
+                                        (refused_pair_missing, ("refused", "exact")),
+                                        (all_unavailable, ("exact", "exact"))):
                 path.unlink()
                 source.write_text(json.dumps(proof))
                 rerun = self.rerun(result, path, backend)
-                self.assertEqual(rerun.returncode, 0, rerun.stderr)
-                self.assertEqual(path.read_bytes(), original)
+                self.assert_nofile_emission(rerun, path, original, dispositions)
 
     def test_custody_size_and_duplicate_keys_are_mandatory_at_emitter_seam(self):
         for fault in ("symlink", "hardlink", "mode", "duplicate", "oversize"):
@@ -225,10 +272,17 @@ class NofileEvidenceTests(unittest.TestCase):
             path.parent.rmdir()
             arguments = [Path(value) for value in result.args[2:15]] + result.args[15:]
             expected_context = json.loads((path.parent.parent / "nofile-v1.json").read_text())["context"]
-            invalid_results = [None, [], {}, {**EMPTY_ADMISSION, "extra": SECRET},
-                {**EMPTY_ADMISSION, "contract": "wrong"}, {**EMPTY_ADMISSION, "contract": 1},
-                {**EMPTY_ADMISSION, "capability_admission": ()}, {**EMPTY_ADMISSION, "capability_admission": ["Ulimits"]},
-                {**EMPTY_ADMISSION, "catalogue_admission": True}, {**EMPTY_ADMISSION, "catalogue_admission": 0}]
+            invalid_results = [None, [], {}, {**EXACT_RESULT, "extra": SECRET},
+                {**EXACT_RESULT, "contract": "wrong"}, {**EXACT_RESULT, "contract": 1},
+                {**EXACT_RESULT, "capability_admission": ()}, {**EXACT_RESULT, "capability_admission": ["Ulimits"]},
+                {**EXACT_RESULT, "catalogue_admission": True}, {**EXACT_RESULT, "catalogue_admission": 0},
+                {key: value for key, value in EXACT_RESULT.items() if key != "unlimited_outcomes"},
+                {**EXACT_RESULT, "schema_version": 1}, {**EXACT_RESULT, "schema_version": True},
+                {**EXACT_RESULT, "unlimited_outcomes": {**EXACT_UNLIMITED, "private": SECRET}},
+                {**EXACT_RESULT, "unlimited_outcomes": {**EXACT_UNLIMITED, "both_unlimited": SECRET}},
+                {**EXACT_RESULT, "unlimited_outcomes": {**EXACT_UNLIMITED, "both_unlimited": True}},
+                {**EXACT_RESULT, "unlimited_outcomes": dict(zip(EXACT_UNLIMITED, reversed(EXACT_UNLIMITED.values())))},
+            ]
             for invalid in invalid_results:
                 with (self.subTest(backend=backend, result=invalid),
                       patch.dict(os.environ, self.environment(path.stem, backend), clear=True),
@@ -237,13 +291,13 @@ class NofileEvidenceTests(unittest.TestCase):
                     module.emit(*arguments)
                 self.assertFalse(path.parent.exists())
                 reader.assert_called_once_with(path.parent.parent / "nofile-v1.json", path.parent.parent,
-                                               expected_context, outer_backend=backend)
+                                               expected_context, outer_backend=backend, include_unlimited_outcomes=True)
             with (patch.dict(os.environ, self.environment(path.stem, backend), clear=True),
                   patch.object(module, "read_nofile_proof", wraps=module.read_nofile_proof) as reader):
                 module.emit(*arguments)
             self.assertTrue(path.exists())
             reader.assert_called_once_with(path.parent.parent / "nofile-v1.json", path.parent.parent,
-                                           expected_context, outer_backend=backend)
+                                           expected_context, outer_backend=backend, include_unlimited_outcomes=True)
 
 
 if __name__ == "__main__":

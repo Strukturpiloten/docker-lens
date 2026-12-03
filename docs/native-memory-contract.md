@@ -228,8 +228,9 @@ Rebinding a hash cannot legitimize false semantic evidence.
 
 The exact wrapper and immediate twelve-argument reader are mandatory even when
 public emission is off. The unchanged nineteen-argument emitter revalidates and
-requires the exact typed three-key non-admitting result. No memory public field,
-shape, capability or catalogue record is added. Unknown IDs or process/outcome
+requires the exact typed three-key non-admitting result.
+[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md) adds only
+closed fixture dispositions to the later raw manifest. Unknown IDs or process/outcome
 state require the existing verified outer teardown path; known terminal objects
 are removed with ownership checks and two ID/name absence rounds. The borrowed
 image never becomes owned or removed and both final snapshots must agree.
