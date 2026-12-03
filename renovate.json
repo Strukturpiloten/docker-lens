@@ -49,7 +49,7 @@
   "packageRules": [
     {
       "description": [
-        "Keep the exact already-qualified native fixture tuples fixed during shared automation adoption. Docker #127 owns independently reviewed replacement qualification; nearby development/runtime images remain automatic."
+        "Keep the exact native fixture tuples fixed during shared automation adoption. Docker #127 owns independently reviewed replacement qualification; nearby development/runtime images remain automatic."
       ],
       "matchFileNames": ["scripts/native-conformance.sh"],
       "groupName": "DockerLens native conformance images",
@@ -58,9 +58,9 @@
       "matchDatasources": ["docker"],
       "matchPackageNames": [
         "ghcr.io/strukturpiloten/docker-29-rootful",
-        "ghcr.io/strukturpiloten/docker-29-rootless",
+        "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless",
         "ghcr.io/strukturpiloten/docker-debian-11-rootful",
-        "ghcr.io/strukturpiloten/docker-debian-11-rootless",
+        "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless",
         "docker.io/library/busybox"
       ],
       "enabled": false

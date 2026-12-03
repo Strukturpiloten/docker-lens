@@ -825,15 +825,26 @@ except (OSError, ValueError):
     if (( run_status == 0 )); then run_status=1; fi
   fi
 fi
+# A missing necessary literal rules out a match on the same bounded string.
+# Presence admits nothing: retain the original extraction, locale and last-match
+# behavior. Always clear the destination, including inherited environment data.
+native_last_marker() {
+  local _native_marker_name=$1 _native_marker_literal=$2 _native_marker_pattern=$3
+  printf -v "$_native_marker_name" '%s' ''
+  if [[ $result == *"$_native_marker_literal"* ]]; then
+    printf -v "$_native_marker_name" '%s' "$(grep -Eo "$_native_marker_pattern" <<<"$result" | tail -n 1 || true)"
+  fi
+}
+
 # Only libtest's numeric summary is safe to print. Test and compiler output can
 # contain protected native values, socket payloads, or authored secrets.
-summary=$(grep -Eo '^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored; [0-9]+ measured; [0-9]+ filtered out;' <<<"$result" | tail -n 1 || true)
+native_last_marker summary 'test result: ' '^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored; [0-9]+ measured; [0-9]+ filtered out;'
 # Only constant markers authored by the native tests may pass this boundary.
 # Never print arbitrary assertion, compiler, daemon, or captured API output.
-marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: (capture_(input|decode|daemon|counts|image|ports|mounts|environment|command|privacy)|acquire_(input|oracle|socket|route|network|decode|mode|settings|replay)|target_(daemon_uid|mode|ports|mounts|settings|traffic(_probe)?|health_(create|start|wait)|shape_(network_attach|bind_rw|volume_ro(_created|_inspected|_started|_accessible|_write_(zero|one|other))?|restart)|uid_(probe_failed|shape|count)|rootless_uid_zero|rootful_uid_nonzero|start_(uidmap|userns|cgroup|network|mount|storage|runtime|permission|unclassified|timeout|exec))|read_only_(acquire|route|status|decode|daemon|mode|api))$' <<<"$result" | tail -n 1 || true)
-source_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: (source_(fixture_oracles|discovery|narrow_selectors|all_and_resource_roots|multiple_bindings|typed_oracle|network_membership)|membership_cleanup_unverified)$' <<<"$result" | tail -n 1 || true)
+native_last_marker marker 'DOCKERLENS_NATIVE_CHECK: ' '^DOCKERLENS_NATIVE_CHECK: (capture_(input|decode|daemon|counts|image|ports|mounts|environment|command|privacy)|acquire_(input|oracle|socket|route|network|decode|mode|settings|replay)|target_(daemon_uid|mode|ports|mounts|settings|traffic(_probe)?|health_(create|start|wait)|shape_(network_attach|bind_rw|volume_ro(_created|_inspected|_started|_accessible|_write_(zero|one|other))?|restart)|uid_(probe_failed|shape|count)|rootless_uid_zero|rootful_uid_nonzero|start_(uidmap|userns|cgroup|network|mount|storage|runtime|permission|unclassified|timeout|exec))|read_only_(acquire|route|status|decode|daemon|mode|api))$'
+native_last_marker source_marker 'DOCKERLENS_NATIVE_CHECK: ' '^DOCKERLENS_NATIVE_CHECK: (source_(fixture_oracles|discovery|narrow_selectors|all_and_resource_roots|multiple_bindings|typed_oracle|network_membership)|membership_cleanup_unverified)$'
 if [[ -n $source_marker ]]; then marker=$source_marker; fi
-network_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: network_(identity|oracle(_((primary|alternate)_(create|inspect|assert)|external_(create|inspect)))?|render|apply|inspect|aliases|traffic|isolation(_(edge_fixture(_exited)?|edge_alias_missing|backend_alias_missing|edge_dns(_(output_limit|cli_(timeout|resolver|lookup|docker|exec|answer_present|unclassified)|answer_(missing|wrong_ip|malformed|inconsistent)|alias_missing|fixture_exited|readiness_exhausted))?|edge_http|local_dns|local_http|collision_dns|collision_http|foreign_route|cleanup_unverified))?|internal_(oracle|render|sidecar|peers|cli_control|control|blocked|cleanup|topology)|external|negative|evidence)$' <<<"$result" | tail -n 1 || true)
+native_last_marker network_marker 'DOCKERLENS_NATIVE_CHECK: network_' '^DOCKERLENS_NATIVE_CHECK: network_(identity|oracle(_((primary|alternate)_(create|inspect|assert)|external_(create|inspect)))?|render|apply|inspect|aliases|traffic|isolation(_(edge_fixture(_exited)?|edge_alias_missing|backend_alias_missing|edge_dns(_(output_limit|cli_(timeout|resolver|lookup|docker|exec|answer_present|unclassified)|answer_(missing|wrong_ip|malformed|inconsistent)|alias_missing|fixture_exited|readiness_exhausted))?|edge_http|local_dns|local_http|collision_dns|collision_http|foreign_route|cleanup_unverified))?|internal_(oracle|render|sidecar|peers|cli_control|control|blocked|cleanup|topology)|external|negative|evidence)$'
 if [[ -n $network_marker ]]; then marker=$network_marker; fi
 inner_topology_diag=
 if [[ $target == native_network && $test_name == live_internal_network_blocks_external_egress &&
@@ -843,17 +854,17 @@ if [[ $target == native_network && $test_name == live_internal_network_blocks_ex
     # evidence; never concatenate them or project arbitrary native text.
     if [[ $inner_topology_diag == *$'\n'* ]]; then inner_topology_diag=; fi
 fi
-volume_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: volume_(missing_precheck|seed|read_only|read_write|persistence|identity|cleanup_unverified)$' <<<"$result" | tail -n 1 || true)
+native_last_marker volume_marker 'DOCKERLENS_NATIVE_CHECK: volume_' '^DOCKERLENS_NATIVE_CHECK: volume_(missing_precheck|seed|read_only|read_write|persistence|identity|cleanup_unverified)$'
 if [[ -n $volume_marker ]]; then marker=$volume_marker; fi
-dns_diag=$(grep -Eo '^DOCKERLENS_NATIVE_DNS_DIAG: peer=(ready|invalid|unavailable) resolver=(unrun|unavailable|embedded_(search|plain)|other_(search|plain)) default_a=(pass|fail|unrun) explicit_a=(pass|fail|unrun) dotted_a=(pass|fail|unrun) name_http=(pass|fail|unrun) ip_http=(pass|fail|unrun) edge_app=(pass|fail|unrun) cleanup=(pass|fail)$' <<<"$result" | tail -n 1 || true)
-collision_dns_diag=$(grep -Eo '^DOCKERLENS_NATIVE_COLLISION_DNS_DIAG: peer=(backend|edge) category=(output_limit|cli_(timeout|resolver|lookup|docker|exec|answer_present|unclassified)|answer_(missing|wrong_ip|malformed|inconsistent)|alias_missing) exit=(success|lookup|timeout|other) response=(nxdomain|servfail|refused|no_error_no_a|has_expected_a|other)$' <<<"$result" | tail -n 1 || true)
-volume_label_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: volume_labels_(create|persistence|ownership|cleanup_unverified)$' <<<"$result" | tail -n 1 || true)
+native_last_marker dns_diag 'DOCKERLENS_NATIVE_DNS_DIAG:' '^DOCKERLENS_NATIVE_DNS_DIAG: peer=(ready|invalid|unavailable) resolver=(unrun|unavailable|embedded_(search|plain)|other_(search|plain)) default_a=(pass|fail|unrun) explicit_a=(pass|fail|unrun) dotted_a=(pass|fail|unrun) name_http=(pass|fail|unrun) ip_http=(pass|fail|unrun) edge_app=(pass|fail|unrun) cleanup=(pass|fail)$'
+native_last_marker collision_dns_diag 'DOCKERLENS_NATIVE_COLLISION_DNS_DIAG:' '^DOCKERLENS_NATIVE_COLLISION_DNS_DIAG: peer=(backend|edge) category=(output_limit|cli_(timeout|resolver|lookup|docker|exec|answer_present|unclassified)|answer_(missing|wrong_ip|malformed|inconsistent)|alias_missing) exit=(success|lookup|timeout|other) response=(nxdomain|servfail|refused|no_error_no_a|has_expected_a|other)$'
+native_last_marker volume_label_marker 'DOCKERLENS_NATIVE_CHECK: volume_labels_' '^DOCKERLENS_NATIVE_CHECK: volume_labels_(create|persistence|ownership|cleanup_unverified)$'
 if [[ -n $volume_label_marker ]]; then marker=$volume_label_marker; fi
-pids_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: pids_(context|cleanup|evidence)$' <<<"$result" | tail -n 1 || true)
+native_last_marker pids_marker 'DOCKERLENS_NATIVE_CHECK: pids_' '^DOCKERLENS_NATIVE_CHECK: pids_(context|cleanup|evidence)$'
 if [[ -n $pids_marker ]]; then marker=$pids_marker; fi
-identity_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: identity_(context|oracle|render|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
+native_last_marker identity_marker 'DOCKERLENS_NATIVE_CHECK: identity_' '^DOCKERLENS_NATIVE_CHECK: identity_(context|oracle|render|cleanup|cleanup_unverified|evidence)$'
 if [[ -n $identity_marker ]]; then marker=$identity_marker; fi
-health_metadata_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: health_metadata_(context|derive|grace_positive|period_zero|inherited_failure|disabled|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
+native_last_marker health_metadata_marker 'DOCKERLENS_NATIVE_CHECK: health_metadata_' '^DOCKERLENS_NATIVE_CHECK: health_metadata_(context|derive|grace_positive|period_zero|inherited_failure|disabled|cleanup|cleanup_unverified|evidence)$'
 if [[ -n $health_metadata_marker ]]; then marker=$health_metadata_marker; fi
 stop_signal_causal_marker=
 lifecycle_causal_marker=
@@ -918,7 +929,7 @@ if [[ $target == native_stop_signal ]]; then
     END { if (complete && cleanup) print last }
   ' <<<"$result")
 fi
-network_attachment_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: network_attachment_(context|oracle|rendered|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
+native_last_marker network_attachment_marker 'DOCKERLENS_NATIVE_CHECK: network_attachment_' '^DOCKERLENS_NATIVE_CHECK: network_attachment_(context|oracle|rendered|cleanup|cleanup_unverified|evidence)$'
 if [[ -n $network_attachment_marker ]]; then marker=$network_attachment_marker; fi
 network_attachment_causal_marker=
 network_attachment_diagnostics=
@@ -961,13 +972,13 @@ if [[ $target == native_network_attachment && $test_name == live_network_attachm
     }
   ' <<<"$result")
 fi
-bind_relabel_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: bind_relabel_(context|oracle|rendered|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
+native_last_marker bind_relabel_marker 'DOCKERLENS_NATIVE_CHECK: bind_relabel_' '^DOCKERLENS_NATIVE_CHECK: bind_relabel_(context|oracle|rendered|cleanup|cleanup_unverified|evidence)$'
 if [[ -n $bind_relabel_marker ]]; then marker=$bind_relabel_marker; fi
 bind_relabel_causal_marker=
 if [[ $target == native_bind_relabel ]]; then
   bind_relabel_causal_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: bind_relabel_(context|oracle|rendered|cleanup|cleanup_unverified|evidence)$' <<<"$result" | awk '/^DOCKERLENS_NATIVE_CHECK: bind_relabel_cleanup(_unverified)?$/ { exit } { last=$0 } END { if (last != "") print last }' || true)
 fi
-external_network_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: external_network_(context|oracle|assessment|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
+native_last_marker external_network_marker 'DOCKERLENS_NATIVE_CHECK: external_network_' '^DOCKERLENS_NATIVE_CHECK: external_network_(context|oracle|assessment|cleanup|cleanup_unverified|evidence)$'
 if [[ -n $external_network_marker ]]; then marker=$external_network_marker; fi
 external_network_causal_marker=
 if [[ $target == native_external_network ]]; then
@@ -977,7 +988,7 @@ health_metadata_causal_marker=
 if [[ $target == native_health_metadata ]]; then
   health_metadata_causal_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: health_metadata_(context|derive|grace_positive|period_zero|inherited_failure|disabled|cleanup|cleanup_unverified|evidence)$' <<<"$result" | awk '/^DOCKERLENS_NATIVE_CHECK: health_metadata_cleanup(_unverified)?$/ { exit } { last=$0 } END { if (last != "") print last }' || true)
 fi
-port_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: (port_(context|cleanup|cleanup_unverified|evidence|ipv4|ipv6|outer_identity|host_curl_preflight|host_bash_preflight)|(port_(fixed_ipv4_oracle|fixed_ipv4_rendered|fixed_ipv6_oracle|fixed_ipv6_rendered|dynamic_ipv6_oracle|dynamic_ipv6_rendered|repeated_dynamic_ipv4_oracle|repeated_dynamic_ipv4_rendered)_(cli_create|cli_inspect|oracle_bindings|oracle_cleanup|oracle_start|cli_http|cli_http_secondary|local_service|http_assert|http_assert_secondary|render|render_body|api_create|api_inspect|rendered_bindings|api_start|dynamic_binding|dynamic_binding_secondary|isolated_http|isolated_assert|udp_assignment|udp_send|udp_receive|udp_assert|tcp6_boundary|negative_recheck|runtime_absence)))$' <<<"$result" | tail -n 1 || true)
+native_last_marker port_marker 'DOCKERLENS_NATIVE_CHECK: port_' '^DOCKERLENS_NATIVE_CHECK: (port_(context|cleanup|cleanup_unverified|evidence|ipv4|ipv6|outer_identity|host_curl_preflight|host_bash_preflight)|(port_(fixed_ipv4_oracle|fixed_ipv4_rendered|fixed_ipv6_oracle|fixed_ipv6_rendered|dynamic_ipv6_oracle|dynamic_ipv6_rendered|repeated_dynamic_ipv4_oracle|repeated_dynamic_ipv4_rendered)_(cli_create|cli_inspect|oracle_bindings|oracle_cleanup|oracle_start|cli_http|cli_http_secondary|local_service|http_assert|http_assert_secondary|render|render_body|api_create|api_inspect|rendered_bindings|api_start|dynamic_binding|dynamic_binding_secondary|isolated_http|isolated_assert|udp_assignment|udp_send|udp_receive|udp_assert|tcp6_boundary|negative_recheck|runtime_absence)))$'
 if [[ -n $port_marker ]]; then marker=$port_marker; fi
 # Port cleanup runs after a caught assertion and can mask its last causal stage.
 # Select only the existing closed marker grammar, stopping at the first cleanup.
@@ -1015,16 +1026,16 @@ if [[ $target == native_port ]]; then
     if [[ -n $port_diagnostic ]]; then port_diagnostics+="$port_diagnostic"$'\n'; fi
   done
 fi
-reason_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: target_start_reason_(operation_not_permitted|permission_denied|invalid_argument|read_only_filesystem|not_found|timeout|unclassified)$' <<<"$result" | tail -n 1 || true)
-error_category=$(grep -Eo '^DOCKERLENS_NATIVE_ERROR: (endpoint|cancelled|deadline|io|protocol|status|version|shape|budget)$' <<<"$result" | tail -n 1 || true)
-selection_error=$(grep -Eo '^DOCKERLENS_NATIVE_ERROR: selection$' <<<"$result" | tail -n 1 || true)
+native_last_marker reason_marker 'DOCKERLENS_NATIVE_CHECK: target_start_reason_' '^DOCKERLENS_NATIVE_CHECK: target_start_reason_(operation_not_permitted|permission_denied|invalid_argument|read_only_filesystem|not_found|timeout|unclassified)$'
+native_last_marker error_category 'DOCKERLENS_NATIVE_ERROR: ' '^DOCKERLENS_NATIVE_ERROR: (endpoint|cancelled|deadline|io|protocol|status|version|shape|budget)$'
+native_last_marker selection_error 'DOCKERLENS_NATIVE_ERROR: selection' '^DOCKERLENS_NATIVE_ERROR: selection$'
 if [[ -n $selection_error ]]; then error_category=$selection_error; fi
-network_cli_diag=$(grep -Eo '^DOCKERLENS_NATIVE_NETWORK_CLI_DIAG: exit=(timeout|other) category=(bridge_filter|icc_configuration|firewall_disabled|firewall|permission|address_pool|invalid_label|invalid_option|unknown)$' <<<"$result" | tail -n 1 || true)
-wget_diag=$(grep -Eo '^DOCKERLENS_NATIVE_WGET_DIAG: category=(connection_refused|no_route|timeout|http_error|unknown)$' <<<"$result" | tail -n 1 || true)
-control_subnet_diag=$(grep -Eo '^DOCKERLENS_NATIVE_CONTROL_SUBNET_DIAG: sidecar_on_control_subnet=(true|false|unknown)$' <<<"$result" | tail -n 1 || true)
-internal_subnet_diag=$(grep -Eo '^(DOCKERLENS_NATIVE_INTERNAL_SUBNET_DIAG: sidecar_on_internal_subnet=(true|false|unknown)|DOCKERLENS_NATIVE_FIXTURE_SUBNET_DIAG: sidecar_on_fixture_subnet=((true|false)|unknown reason=unavailable))$' <<<"$result" | tail -n 1 || true)
-default_bridge_subnet_diag=$(grep -Eo '^DOCKERLENS_NATIVE_DEFAULT_BRIDGE_SUBNET_DIAG: sidecar_on_default_bridge_subnet=((true|false)|unknown reason=(unavailable|budget_exhausted))$' <<<"$result" | tail -n 1 || true)
-internal_cleanup=$(grep -Eo '^DOCKERLENS_NATIVE_CLEANUP: internal_proof=(pass|fail)$' <<<"$result" | tail -n 1 || true)
+native_last_marker network_cli_diag 'DOCKERLENS_NATIVE_NETWORK_CLI_DIAG:' '^DOCKERLENS_NATIVE_NETWORK_CLI_DIAG: exit=(timeout|other) category=(bridge_filter|icc_configuration|firewall_disabled|firewall|permission|address_pool|invalid_label|invalid_option|unknown)$'
+native_last_marker wget_diag 'DOCKERLENS_NATIVE_WGET_DIAG:' '^DOCKERLENS_NATIVE_WGET_DIAG: category=(connection_refused|no_route|timeout|http_error|unknown)$'
+native_last_marker control_subnet_diag 'DOCKERLENS_NATIVE_CONTROL_SUBNET_DIAG:' '^DOCKERLENS_NATIVE_CONTROL_SUBNET_DIAG: sidecar_on_control_subnet=(true|false|unknown)$'
+native_last_marker internal_subnet_diag '_SUBNET_DIAG:' '^(DOCKERLENS_NATIVE_INTERNAL_SUBNET_DIAG: sidecar_on_internal_subnet=(true|false|unknown)|DOCKERLENS_NATIVE_FIXTURE_SUBNET_DIAG: sidecar_on_fixture_subnet=((true|false)|unknown reason=unavailable))$'
+native_last_marker default_bridge_subnet_diag 'DOCKERLENS_NATIVE_DEFAULT_BRIDGE_SUBNET_DIAG:' '^DOCKERLENS_NATIVE_DEFAULT_BRIDGE_SUBNET_DIAG: sidecar_on_default_bridge_subnet=((true|false)|unknown reason=(unavailable|budget_exhausted))$'
+native_last_marker internal_cleanup 'DOCKERLENS_NATIVE_CLEANUP: internal_proof=' '^DOCKERLENS_NATIVE_CLEANUP: internal_proof=(pass|fail)$'
 # A panic's selected test source and numeric location identify an assertion
 # without disclosing its message, compared values, or an absolute build path.
 panic_site=

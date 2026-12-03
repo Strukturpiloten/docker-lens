@@ -36,11 +36,13 @@ provenance in [outer runtime](../native-outer-runtime.md#maintained-github-runne
 Both use owned inner container/data-volume/socket identities in the existing
 shared host store; the host Docker daemon/socket is never the fixture itself.
 
-The four independent native lanes use the published, version-tagged and
-digest-pinned containers#260 GHCR images: Debian 11 packaged Engine in
+The original four independent native lanes used the published, version-tagged
+and digest-pinned containers#260 GHCR images: Debian 11 packaged Engine in
 rootful and rootless mode, and upstream Engine 29 in rootful and rootless
-mode. The harness invokes each image's native launcher, mounts one exact
-task-owned data-root volume, and binds a private Unix socket for capture.
+mode. The [systemd layout](../native-outer-runtime.md#isolation-and-rootful-identity)
+selects two replacement rootless families and requires fresh qualification.
+The harness mounts one exact task-owned data-root volume and binds a private
+Unix socket for capture.
 Image-declared volumes are disabled and the actual mount is checked. The
 Debian 11 rootless lane sets outer Podman's OOM score to zero to support its
 historical Engine 20.10 nested workload. That already-privileged outer

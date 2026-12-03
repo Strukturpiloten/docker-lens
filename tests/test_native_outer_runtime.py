@@ -29,7 +29,7 @@ PRESENCE_SPEC.loader.exec_module(PRESENCE)
 HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
           "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens",
           "GITHUB_WORKFLOW_REF": "Strukturpiloten/docker-lens/.github/workflows/check.yml@refs/heads/main",
-          "ImageOS": "ubuntu24", "ImageVersion": "20261001.1.0"}
+          "ImageOS": "ubuntu26", "ImageVersion": "20261001.1.0"}
 
 
 def shell(body, *, environment=None, args=()):
@@ -94,6 +94,89 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "sourced", ""))
             self.assertFalse((directory / "called").exists())
 
+    def test_normal_entrypoint_produces_podman_utc_without_changing_privilege_argv(self):
+        # Inert producer: a fixed instant formatted in its actual process TZ.
+        # No Engine, real sudo, receipt rewriting or permissive time parser.
+        fixed_stamp = "2026-11-26T11:42:02.982460568Z"
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            calls = directory / "calls.jsonl"
+            preface = f"""#!{sys.executable} -I
+import datetime
+import json
+import os
+from pathlib import Path
+import sys
+import time
+calls = Path({str(calls)!r})
+def record(kind, **extra):
+    with calls.open("a") as output:
+        output.write(json.dumps(dict(kind=kind, argv=sys.argv[1:], tz=os.environ.get("TZ"), **extra)) + "\\n")
+"""
+            tools = {
+                "sudo": """record("sudo")
+assert sys.argv[1:] == ["-n", "podman", "info", "--format", "{{.Host.Security.Rootless}}"]
+os.execvp("podman", sys.argv[2:])
+""",
+                "podman": """assert sys.argv[1:] == ["info", "--format", "{{.Host.Security.Rootless}}"]
+time.tzset()
+local = datetime.datetime.fromtimestamp(1795693322, datetime.timezone.utc).astimezone()
+offset = local.strftime("%z")
+suffix = "Z" if offset == "+0000" else offset[:3] + ":" + offset[3:]
+stamp = local.strftime("%Y-%m-%dT%H:%M:%S") + ".982460568" + suffix
+record("podman", started_at=stamp)
+print("false")
+""",
+                "python3": """assert len(sys.argv) == 2 and sys.argv[1].endswith("/native-bridge-prerequisite.py")
+record("bridge")
+sys.exit(73)
+""",
+                "docker": """raise AssertionError("the stop precedes any Engine operation")
+""",
+            }
+            for name, body in tools.items():
+                tool = directory / name
+                tool.write_text(preface + body)
+                tool.chmod(0o700)
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.startswith(("DOCKER_", "DOCKERLENS_", "CONTAINER_", "GITHUB_",
+                                                  "RUNNER_", "Image"))
+                           and key not in {"PODMAN_CONNECTIONS_CONF", "TZ"}}
+            for engine in ("podman", "docker"):
+                for timezone in ("CET-1", "EST5", "UTC"):
+                    with self.subTest(engine=engine, timezone=timezone):
+                        calls.unlink(missing_ok=True)
+                        env = {**environment, **(HOSTED if engine == "docker" else {}),
+                               "DOCKERLENS_OUTER_ENGINE": engine, "TZ": timezone,
+                               "PATH": str(directory) + ":" + os.environ["PATH"]}
+                        result = subprocess.run(
+                            ["bash", str(ROOT / "scripts/native-conformance.sh"), "debian11-rootful"],
+                            env=env, text=True, capture_output=True, timeout=8, check=False,
+                        )
+                        self.assertEqual((result.returncode, result.stderr), (73, ""))
+                        observed = [json.loads(row) for row in calls.read_text().splitlines()]
+                        expected_timezone = "UTC" if engine == "podman" else timezone
+                        self.assertEqual(observed[-1], {
+                            "kind": "bridge", "argv": [str(ROOT / "scripts/native-bridge-prerequisite.py")],
+                            "tz": expected_timezone,
+                        }, observed)
+                        if engine == "podman":
+                            sudo = int(os.geteuid() != 0)
+                            self.assertEqual(len(observed), 2 + sudo)
+                            if sudo:
+                                self.assertEqual(observed[0], {
+                                    "kind": "sudo",
+                                    "argv": ["-n", "podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+                                    "tz": "UTC",
+                                })
+                            self.assertEqual(observed[sudo], {
+                                "kind": "podman",
+                                "argv": ["info", "--format", "{{.Host.Security.Rootless}}"],
+                                "tz": "UTC", "started_at": fixed_stamp,
+                            })
+                        else:
+                            self.assertEqual(len(observed), 1)
+
     def test_default_is_podman_and_unknown_or_empty_never_falls_back(self):
         result = shell('native_outer_policy; printf "%s" "$native_outer_engine"')
         self.assertEqual((result.returncode, result.stdout), (0, "podman"))
@@ -113,7 +196,7 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(shell("native_outer_policy docker", environment={**HOSTED, key: "unexpected"}).returncode, 2, key)
 
     def test_box_consumer_has_exact_separate_trusted_workflow(self):
-        values = {**HOSTED, "GITHUB_REPOSITORY": "Strukturpiloten/boxferry", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        values = {**HOSTED, "GITHUB_REPOSITORY": "Strukturpiloten/boxferry", "ImageOS": "ubuntu24", "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_WORKFLOW_REF": "Strukturpiloten/boxferry/.github/workflows/reviewed-docker-consumer-validation.yml@refs/heads/main"}
         self.assertEqual(shell("native_outer_policy docker", environment=values).returncode, 0)
         self.assertEqual(shell("native_outer_policy docker", environment={**values,
@@ -388,7 +471,7 @@ class ObservationTests(unittest.TestCase):
 class BoxProfileBridgeControls(unittest.TestCase):
     """Finite shell argv controls only; no daemon, parser or policy contact."""
     environment = HOSTED | {
-        "GITHUB_REPOSITORY": "Strukturpiloten/boxferry", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REPOSITORY": "Strukturpiloten/boxferry", "ImageOS": "ubuntu24", "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_WORKFLOW_REF": "Strukturpiloten/boxferry/.github/workflows/reviewed-docker-consumer-validation.yml@refs/heads/main",
         "GITHUB_JOB": "lanes", "GITHUB_RUN_ID": "127", "GITHUB_RUN_ATTEMPT": "1",
         "DOCKERLENS_NATIVE_CANDIDATE_SHA": "d" * 40,
@@ -552,12 +635,15 @@ native_outer_create_daemon held
                     self.assertEqual("--memory-swap=4g" in arguments,
                                      owned_memory and engine == "docker")
 
-    def test_only_dockerlens_debian_rootful_bootstraps_the_owned_memory_domain(self):
+    def test_only_dockerlens_rootful_bootstraps_the_owned_memory_domain(self):
         cases = (
             ("debian11-rootful", "io.dockerlens.native-run", "/dockerlens-native", True),
             ("debian11-rootless", "io.dockerlens.native-run", "/dockerlens-native", False),
-            ("upstream-rootful", "io.dockerlens.native-run", "/dockerlens-native", False),
+            ("upstream-rootful", "io.dockerlens.native-run", "/dockerlens-native", True),
             ("upstream-rootless", "io.dockerlens.native-run", "/dockerlens-native", False),
+            ("upstream-rootful", "io.boxferry.docker-core-run", "/boxferry-core", False),
+            ("upstream-rootful", "io.boxferry.docker-core-run", "/dockerlens-native", False),
+            ("upstream-rootful", "io.dockerlens.native-run", "/boxferry-core", False),
             ("debian11-rootful", "io.boxferry.docker-core-run", "/boxferry-core", False),
             ("debian11-rootful", "io.boxferry.docker-core-run", "/dockerlens-native", False),
             ("debian11-rootful", "io.dockerlens.native-run", "/boxferry-core", False),
@@ -575,9 +661,11 @@ native_outer_create_daemon held
                         shell_start = arguments.index("/bin/sh")
                         launcher = arguments.index("dl-native-domain")
                         self.assertEqual(arguments[shell_start + 1], "-c")
-                        self.assertEqual(arguments[launcher + 1:-1],
-                                         ["/usr/local/bin/start-dockerd",
-                                          "--host=unix:///dockerlens-native/docker.sock"])
+                        expected = ["/usr/local/bin/start-dockerd",
+                                    "--host=unix:///dockerlens-native/docker.sock"]
+                        if lane == "upstream-rootful":
+                            expected += ["--feature", "time-namespaces=false"]
+                        self.assertEqual(arguments[launcher + 1:-1], expected)
                         program = "\n".join(arguments[shell_start + 2:launcher])
                         result = subprocess.run(
                             ["/bin/sh", "-c", program, *arguments[launcher:-1]],

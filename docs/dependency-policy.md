@@ -288,10 +288,11 @@ ownership. Native image changes remain subject to the separately owned exact-can
 qualification policy and fresh native evidence; shared automatic dependency
 mechanics do not grant compatibility admission.
 
-The four Engine images were published by containers#260 at commit
+The original four Engine images were published by containers#260 at commit
 0b136a13a8bb612d91960ae5d07e72f449c89ec1. Their AMD64 and ARM64
-manifests were verified on 2026-09-28. Debian 11 rootful and rootless are
-tagged v1.0.0; upstream Engine 29 rootful and rootless are tagged v29.8.1.
+manifests were verified on 2026-09-28. The Debian 11 rootful and rootless
+images were tagged v1.0.0. Upstream Engine 29 rootful and rootless
+were tagged v29.8.1.
 The readable tags and immutable manifest digests are both required. Their
 native entrypoints, package lists, and runtime provenance are owned by the
 published images. The four-lane native harness does no runtime APT installation.
@@ -315,20 +316,38 @@ actual Engine identity through the sealed reviewed catalogue, which admits only
 29.8.1 upstream. Its exact guards, historical proofs, guest diagnostic-message
 provenance and capabilities remain unchanged. Qualifying a new upstream release
 requires a separate reviewed source/admission plan, not a widened guard or
-relabelled historical evidence. The original two upstream pins and BusyBox pin
-therefore remain unchanged.
+relabelled historical evidence. Both upstream pins and the BusyBox pin were
+retained for that maintenance update.
+
+The DockerLens 0.2.0 transition covers two isolated systemd rootless
+families `ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless` and
+`ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless`. Their lanes
+still require the exact Engine and Debian package identities. The existing
+native-image regex owns both assignments, and the same five-name Renovate
+exclusion covers the replacement families. The reviewed pin selection requires finalized
+producer release results and immutable index and platform readback for each tuple.
+The [Debian conformance publication receipt](evidence/maintenance/2026-12-03-debian-11-rootless-conformance.json)
+binds its index, native manifests, configs and packaged daemon settings to
+immutable producer maintenance evidence. The
+[upstream conformance publication receipt](evidence/maintenance/2026-12-03-upstream-rootless-conformance.json)
+binds the attempt 2 publication, AMD64 capture from attempt 2, ARM64 capture
+from attempt 1, and the packaged systemd service. Paired adoption still requires
+fresh complete and four-lane native checks.
 
 All three native workflows consume the same canonical harness. The existing
 single native-image regex still extracts exactly five version/digest pairs and
-keeps image updates grouped with manual review; its paths and approval settings
-need no change. The focused maintenance regression binds the Debian operational
-pins to the new record. That dated record is immutable maintenance evidence, not
-a second operational pin source or native catalogue entry, and remains outside
-automatic update streams. BoxFerry's reviewed helper closure does not consume
-these image assignments; the other Lens products and website do not consume this
-harness, so their operational pins and Renovate configuration need no change.
+keeps the fixed fixtures in the existing disabled Renovate group. The October
+maintenance regression preserves the exact historical receipt and binds the
+retained Debian rootful pin to it. The receipt remains outside automatic
+updates. BoxFerry's application launcher and independent receipt reader derive
+their image tuples from this harness. The SDK covers the
+[two new families' Box startup and readiness](native-outer-runtime.md#isolation-and-rootful-identity).
+Paired qualification requires the Box caller and its trusted reader to review
+the exact helper closure and verify the corresponding lanes after publication.
+The other Lens products and website have no operational pin changes for this
+adoption.
 
-Both Debian images contain native docker.io
+The Debian lanes require native docker.io
 20.10.5+dfsg1-1+deb11u2. The harness checks that exact installed revision
 and reports the Engine release separately. It is a historical Debian 11
 compatibility baseline, not a security support claim. The retired snapshot
@@ -343,7 +362,7 @@ validates/overrides the sole declared volume and checks the complete actual moun
 roster. Debian 11 rootless retains --oom-score-adj=0 in both privileged outer
 backends. These are validation-only prerequisites, not product capabilities.
 
-The [canonical outer runtime](native-outer-runtime.md) verifies the preinstalled
+The original [canonical outer runtime](native-outer-runtime.md) verified the preinstalled
 GitHub ubuntu-24.04 Docker CLI/daemon without package installation, restart or
 global configuration changes. Actual client/server and ImageVersion values plus
 the local root dockerd executable identity are observed in private unqualified
@@ -413,11 +432,11 @@ exact-main dispatch. All three inherit the same prerequisite without a
 workflow edit. The other five workspace repositories do not invoke this
 DockerLens native harness, so no cross-repository consumer changes are needed.
 
-The [fixed-fixture inventory](shared-automation.md#fixed-qualified-native-fixtures)
+The [fixed-fixture inventory](shared-automation.md#fixed-native-fixture-pins)
 records the exact five disabled native-image/path tuples; other dependency
 updates inherit the shared automatic policy.
 
-The maintained GitHub-runner AppArmor prerequisite adds no package, download, image,
+The original GitHub-runner AppArmor prerequisite added no package, download, image,
 Action or workflow reference. Its **preinstalled parser 4.0.1 compatibility
 bound** is a reviewed command-semantics limit, not an operational install pin or
 support claim for other 4.0.x releases. The installed parser and ABI 4.0 hashes
@@ -517,3 +536,37 @@ evidence, not an automated update stream. Lens product code and packaged Cargo
 libraries gain no system-tool or BoxFerry dependency. Shared-source consumers
 must include the selector with the existing native helpers when adopting this
 new exact source; independently published libraries remain separate.
+
+## Native runner identity alignment after #188
+
+The current DockerLens native setup and its read-only helpers now bind the same
+Ubuntu 26.04 / ImageOS ubuntu26 selected by Check/main, reviewed native and Release
+dry-run callers, following protected #188/#277/#278. Runner labels remain under
+the existing Renovate GitHub runner manager; no workflow label, Action SHA,
+download, software pin, package, or extraction location changes in this correction.
+ImageOS and the receipt runner label are exact identity metadata, not updateable
+tool pins. The five native-image extractions and shared automation pin are unchanged.
+
+The separately pinned BoxFerry helper closures still describe its Ubuntu 24
+consumer; their versions/hashes and historical evidence remain untouched.
+Adopting a new closure must include the runtime and observation helper together,
+including the explicit receipt-runner argument. No consumer update is implied.
+
+The original Ubuntu 24 preflight and AppArmor observations above retain their
+measured platform. The basic runner identity alignment alone did not admit a
+new AppArmor parser. The subsequent #127 source compatibility update binds
+DockerLens Ubuntu 26 to exact preinstalled parser 5.0.2 while preserving the
+BoxFerry Ubuntu 24/parser 4.0.1 contract. These remain command-semantics bounds,
+not install/download pins. No package is installed or updated by the helper.
+Protected read-only feature/version observations and standalone packaged-frontend
+controls inform review; the packaged and hosted parser bytes differ, so those
+controls do not qualify the hosted build. The existing installed-tool manual
+review boundary remains; archive-byte equality is not a new release requirement.
+Fresh actual compile, lifecycle and exact-source native proofs are still due.
+
+No Renovate extraction or manager changes: there is no new software pin or
+location, workflow label, action ref, image, package dependency or shared preset.
+The five native-image extractions retain their owner, as do the existing runner
+labels. BoxFerry's pinned helper closures remain unchanged; later adoption needs
+its independent exact-source/hash review and consumer validation. Historical
+parser-4.0.1 receipts are preserved as data, not current DockerLens-5.0.2 proof.

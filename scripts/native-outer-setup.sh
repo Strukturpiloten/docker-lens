@@ -4,13 +4,13 @@ script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$script_dir/native-outer-runtime.sh"
 "$script_dir/native_gnu_timeout.py" --identify
 
-# Verification only: the GitHub ubuntu-24.04 image supplies Docker. There is no
+# Verification only: the GitHub ubuntu-26.04 image supplies Docker. There is no
 # package installation, daemon restart, context selection or host policy change.
 [[ ${DOCKERLENS_OUTER_ENGINE:-} == docker ]] && native_outer_policy docker || {
   echo 'hosted outer Docker setup refused' >&2
   exit 1
 }
-[[ ${ImageOS:-} == ubuntu24 && ${ImageVersion:-} =~ ^[0-9]{8}\.[0-9]+\.[0-9]+$ ]] || {
+[[ ${ImageOS:-} == ubuntu26 && ${ImageVersion:-} =~ ^[0-9]{8}\.[0-9]+\.[0-9]+$ ]] || {
   echo 'hosted outer Docker runner identity unavailable' >&2
   exit 1
 }
@@ -39,4 +39,4 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 native_outer_select docker "$directory"
 native_outer_preflight
-printf 'DOCKERLENS_NATIVE_OUTER: runner=ubuntu-24.04 image=%s verification=complete\n' "$ImageVersion"
+printf 'DOCKERLENS_NATIVE_OUTER: runner=ubuntu-26.04 image=%s verification=complete\n' "$ImageVersion"

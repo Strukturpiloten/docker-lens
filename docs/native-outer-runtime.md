@@ -14,6 +14,37 @@ requires exact owned-task label and per-job profile-removal evidence for hosted
 outer-Docker upstream-rootless only. Earlier experimental campaign references
 below retain their historical non-acceptance status.
 
+## Current hosted runner identity
+
+The protected runner update (#188), hosted-trial alignment (#277) and read-only
+Check diagnostic (#278) select Ubuntu 26.04 for current DockerLens callers.
+Check/main, reviewed native dispatch and Release dry-run use ubuntu-26.04 and
+must present ImageOS ubuntu26 plus the unchanged exact ImageVersion grammar.
+The canonical setup, backend policy, read-only topology/kernel diagnostics and
+fresh unqualified outer-runtime receipt agree on that identity. No arbitrary
+runner range, local Docker backend or metadata substitution is admitted.
+
+The shared helper's separately reviewed BoxFerry consumer remains scoped to its
+Ubuntu 24 workflow and ubuntu24 identity. Its pinned source closures and historical
+records are not migrated by a DockerLens runner change. Both repository/platform
+pairs remain exact; cross-pairs refuse. A helper-closure update needs its own
+review and complete hash inventory.
+
+Runner metadata is not permission to alter host policy. The existing AppArmor
+userns prerequisite retains its Ubuntu 24/parser 4.0.1 boundary and refuses
+Ubuntu 26 before policy I/O. Fresh platform/parser/ABI/kernel-profile lifecycle
+evidence and a separate reviewed authorization are needed before that mutation
+can be enabled on Ubuntu 26. Consequently upstream-rootless and any aggregate
+requiring it may remain blocked after ordinary setup is aligned. Other missing
+Docker/service/executable/resource prerequisites still refuse normally.
+
+The internal runtime-receipt CLI now takes the selected exact runner label as
+its sixth argument after storage_root. The canonical preflight derives it from
+the reviewed repository/ImageOS pair; the writer accepts only the two explicit
+labels and preserves native_qualified=false, original schema and exclusive 0600
+publication. This audit data never replaces a live prerequisite or qualifies a
+native lane. Historical Ubuntu 24 receipts and guest image identities stay intact.
+
 ## Host GNU timeout prerequisite
 
 Host timers enter scripts/native_gnu_timeout.py, including Python command
@@ -40,6 +71,25 @@ selected path and GNU version. This is installed-tool identity, not publisher
 integrity or compatibility evidence. Both native guest implementations and all
 original timers, cleanup assertions and the 900-second documentation task limit
 remain unchanged. DockerLens #295 owns this host prerequisite correction.
+
+## Local socket access and Podman timestamps
+
+The local harness runs rootful Podman through its existing noninteractive
+privilege boundary. Host-side curl uses the invoking user's credentials. That
+user needs permission to traverse the socket directory and connect to the
+inner Engine socket. An OS access refusal stops the local run even when
+dockerd is listening and the guest Docker CLI can reach it.
+
+The proof reader requires UTC timestamps ending in `Z`. Before allocating a
+local Podman fixture, the launcher exports `TZ=UTC` for its own process and
+children so a new Podman inspection supplies `StartedAt` in that format.
+The host's sudo policy must preserve this setting when launching Podman.
+[Podman inspect state](https://github.com/podman-container-tools/podman/blob/v6.2.0/libpod/define/container_inspect.go) · [Go process timezone](https://pkg.go.dev/time#Local)
+
+The reviewed native workflow runs the complete offline checks and then four
+isolated Engine lanes for the admitted PR commit. Qualification requires fresh
+results from those lanes, including their prerequisite and cleanup checks.
+[Native workflow](../.github/workflows/native-validation.yml) · [Runner tracking](https://github.com/Strukturpiloten/docker-lens/issues/127)
 
 ## Maintained fixture allocation and mandatory topology guard
 
@@ -223,7 +273,7 @@ its consumer qualification. This does not claim a cross-repository rollout.
 
 The maintained source selector `github_runner_userns_v1` applies only to the
 owned `upstream-rootless` fixture with explicitly selected outer Docker in
-DockerLens's exact GitHub-hosted Ubuntu 24/Linux native job. The closed contexts
+DockerLens's exact GitHub-hosted Ubuntu 26/Linux native job. The closed contexts
 are `check.yml` main `push`, `native-validation.yml` trusted-main
 `workflow_dispatch`, and `release-validation.yml` exact-main
 `workflow_dispatch`, all with job ID `native-conformance`. The release workflow
@@ -245,12 +295,35 @@ native compatibility, cgroup/PIDs authority or product capability admission.
 
 The helper reads AppArmor enablement, restricted unprivileged user namespaces,
 the kernel's `namespaces/mask` `userns_create` feature and policy v9 support. It
-requires the safely owned preinstalled parser's reviewed **4.0.1 compatibility
-bound** and ABI 4.0, recording actual executable/ABI/profile hashes. These are
+requires the safely owned preinstalled parser's exact **5.0.2 compatibility
+bound** for DockerLens Ubuntu 26, and retains **4.0.1** for the separate BoxFerry
+Ubuntu 24 consumer. Both use ABI 4.0, recording actual executable/ABI/profile hashes. These are
 installed-byte observations, not publisher checksums or new installation pins.
 Missing, changed or unsupported prerequisites refuse; there is no package
 installation, sysctl write, service change, host-wide policy relaxation, canary,
 baseline retry or attribution milestone.
+
+Protected main run `45846494352` on image `20261122.9.1` observed all four
+feature prerequisites, the held parser reporting 5.0.2, and ABI 4.0. The installed
+parser's local package ownership/checksum records agree, but its SHA256
+`955e4cd5…` differs from the authenticated Ubuntu package parser `11e95955…`.
+That provenance difference remains explicit. Standalone compile-only controls
+on the latter packaged 5.0.2 build accepted this exact policy and unchanged
+frontend options with modeled features. Independent benign controls produced
+matching fatal ABI, unenforced-rule and downgrade warnings; these are frontend
+observations for that build, not a live-kernel or hosted-build proof. The 4.0.1
+test oracle remains confined to the legacy BoxFerry cases; no 5.0.2 default
+warning mask is inferred from it.
+
+This source compatibility selection adds no host-policy operation or permission.
+Integration, independent review and complete final-source checks precede any
+authorized ordinary native run. The existing prepare stage must still compile
+the exact held policy on the actual runner, and its owned add, effective-label,
+absence and removal checks remain mandatory. No new inventory or release gate
+is introduced. Historical native schema-1 parser-4.0.1 receipts remain unchanged
+and can be interpreted through explicit pure `validate_receipt(...,
+historical=True)`; current native cleanup acceptance requires 5.0.2. BoxFerry's
+schema, current-attempt validation and parser-4.0.1 acceptance remain intact.
 
 One exclusive root-owned 0700 `/run` directory, root-owned 0600 finite files and
 a nonblocking lock hold the original private run directory's device/inode/owner,
@@ -343,7 +416,7 @@ left upstream-rootless unadmitted; it is not fresh ordinary acceptance of this
 maintained successor. Earlier references to experimental non-acceptance in this
 document describe those checkpoints, not the current maintained policy.
 
-The command contract was inspected, not executed or copied, in official
+The original 4.0.1 command contract was inspected, not executed or copied, in official
 [AppArmor v4.0.1 parser documentation](https://gitlab.com/apparmor/apparmor/-/raw/v4.0.1/parser/apparmor_parser.pod)
 and `parser_main.c` (GPL-2.0), the version's ABI 4.0 file, and the official
 [restricted-userns documentation](https://gitlab.com/apparmor/apparmor/-/wikis/unprivileged_userns_restriction).
@@ -353,6 +426,11 @@ explicit AppArmor option precedes the privileged default, not that a live task
 received it. This is the observed outer Engine version, not the pinned guest's
 29.8.1. Inspection used versioned raw-source/document reads only; no upstream
 source, binary or policy is vendored or redistributed.
+
+The 5.0.2 frontend controls also follow the vendor's versioned
+[5.0 parser manual](https://apparmor.net/man/5.0/apparmor_parser/) and
+[policy grammar](https://apparmor.net/man/5.0/apparmor.d/). No upstream binary,
+package or compiled profile is added to the repository.
 
 ### Separate fixed BoxFerry reviewed-consumer mode
 
@@ -441,6 +519,51 @@ Later startup-diagnosis callers without held State retain their two existing
 queries, now both under that canonical ten-second owner: at most 24 seconds
 including both kill fallbacks, not the early path's 12 seconds. No query or
 retry is added. Logs are not persisted or printed.
+
+The baked rootless systemd fixture keeps the user `docker.service` journal
+separate from the outer container log stream. Journal messages that never
+reach outer stdout or stderr are unavailable to the bounded startup log
+classifier.
+
+The selected systemd rootless families are
+`ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless` and
+`ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless`. The DockerLens
+launcher boots each image's default command and checks the guest system manager
+and UID 1000 Docker service. For Debian 11, the existing checks require
+`docker.io=20.10.5+dfsg1-1+deb11u2`, API 1.41, VFS readback and effective
+`suid,dev` on the task-owned data mount. Its outer OOM score adjustment stays
+zero. Podman mounts the prepared Debian volume with `nocopy,suid,dev`.
+For upstream, exact image and owner readback also binds the held AppArmor task.
+BoxFerry's launcher and independent evidence reader derive these image tuples
+from the exact reviewed DockerLens source. The SDK can boot each fixture with
+the existing Box owner label, storage volume and socket bind in
+`/tmp/boxferry-docker-core.<run>`.
+The eight-character directory suffix binds the container and volume names.
+The five-argument `prepare-data` operation independently binds the labelled
+volume and its store path before preparing the empty directory for UID/GID 1000.
+
+The Box launcher authenticates the exact image and uses a fixed PID 1 bootstrap
+inside the guest. The bootstrap checks the packaged mode 0644 and file bytes,
+then atomically changes the exported endpoint to
+`unix:///boxferry-core/docker.sock` in Debian's
+daemon JSON or upstream's `docker.service` unit. It executes the baked systemd
+launcher and leaves the separate user-runtime socket in place. The existing
+Box mount and effective Debian `suid,dev` checks still apply.
+
+For these two fixture families, the Box caller runs `box-systemd-ready` after
+its host-side readiness poll and within the original deadline. The check binds
+the recorded CID, exact image, owner, private cgroup namespace and both mounts.
+It verifies the system and user managers, memory and PIDs controllers, one
+dockerd at effective UID 1000, two distinct UID 1000 sockets and a guest CLI
+connection to the exported endpoint as UID 1000. For Debian 11, this guest
+CLI call also requires the actual Engine storage driver from `docker info` to
+be `vfs`. Protected `volume-fixtures` uses host-side metadata and bounded Unix
+HTTP, guest proc and package reads, and this UID-1000 guest CLI check for the
+systemd families. Core journey and replay exercise the workload CLI as guest
+root. The Engine/API, data-root and teardown checks remain required.
+The protected Box evidence reader independently verifies identities and helper
+hashes. The reviewed launcher enforces the guest UID, systemd and Debian
+storage driver assertions within its readiness check.
 
 The same log query merges Docker CLI stdout and stderr into the existing 64 KiB
 tail before classification. Only anchored default shell xtrace (`+ `, `++ `,
@@ -719,7 +842,7 @@ never the test subject and its socket is never mounted into a guest. The contain
 product's stronger private outer store/12 GiB contract needs its own Python lifecycle
 adapter; this seam does not replace it.
 
-Docker requires explicitly admitted GitHub-hosted Linux Ubuntu 24.04 on trusted
+DockerLens's Docker backend requires explicitly admitted GitHub-hosted Linux Ubuntu 26.04 on trusted
 `main`. This guard prevents accidents, not actor impersonation: the coordinator
 still owns exact head, actor, workflow and clean-checkout admission. The client
 uses a new private empty configuration directory, scrubbed context/TLS/API
@@ -817,8 +940,11 @@ locate a failure but do not repair or prove cleanup.
 
 Source `scripts/native-outer-runtime.sh` only from the exact reviewed checkout
 after verifying its complete helper closure. Sourcing performs no probes or
-side effects. Transitive helpers are `native-outer-observation.py` and existing
-`native-presence.py`; CI's verification entry is `native-outer-setup.sh`.
+side effects. The runtime and bridge also use `native-outer-observation.py`,
+`native-presence.py` and `native_gnu_timeout.py`. The bridge accepts a reviewed
+mode-0600 timer-helper snapshot. The runtime invokes the timer selector through
+`/usr/bin/python3 -I`, and isolated presence loads that same helper from source.
+CI's verification entry is `native-outer-setup.sh`.
 External timeout owners and all thirteen Rust native command consumers use the
 fixed `native-outer-command.sh` bridge. Rust's literal argv builder is cfg(test)
 only (`src/native_outer_test_command.rs`), including the selection integration
@@ -832,6 +958,10 @@ outer snapshot. Podman reports `HostConfig.CgroupMode` and Docker reports
 `HostConfig.CgroupnsMode`. Only the exact string
 `private` qualifies, and a snapshot containing both fields is rejected.
 These metadata checks accompany the existing kernel identity and mount checks.
+For DockerLens-owned Debian 11 and upstream rootful runs, the launcher creates a
+private cgroup namespace and starts the daemon in `init.scope`. This leaves the
+root free of direct processes so it can delegate memory to the workload cgroups.
+The [memory contract](native-memory-contract.md) describes the startup checks.
 
 The independent dockerd UID helper receives the selected engine and private run
 directory explicitly and uses the same attach-only `exec` boundary. Its native
@@ -930,7 +1060,9 @@ ambient remote selectors; Docker still has its fixed endpoint/private config.
 | `daemon-binding` | ID, name, owner key, run, exact image pin; actual image evidence |
 | `remove` | held container ID, name, owner key, run |
 | `create-daemon` | name, run, owner, network, volume, socket, guest, lane, image, log |
+| `create-paperless-daemon` | exact accepted upstream rootless systemd image pin |
 | `prepare-data` | image, mode, volume, data path, store root |
+| `box-systemd-ready` | held CID, lane, exact image pin, original store root |
 | `check-mounts` | ID, volume, mode, socket, guest, store root |
 | `pull` / `image-info` | exact tagged digest pin; info returns Id/Os/Architecture |
 | `image-save` | exact pin, RUN/busybox.tar |
@@ -949,6 +1081,35 @@ extra command and 64 KiB image-observation reserve to the existing Rust owner;
 original command/byte/deadline/cleanup limits are unchanged. Raw guest exec and
 inner Engine oracle results are never normalized. Existing name-based sidecar
 topology reads and their independent ownership assertions remain unchanged.
+
+### Ordinary local Paperless launch
+
+The ordinary Paperless owner can invoke `create-paperless-daemon IMAGE` with
+local rootful Podman and the exact upstream rootless systemd pin selected by
+the canonical native catalogue. The bridge checks the fixed pin, refuses
+hosted context and remote selectors, and confirms the local client is rootful.
+The existing Box run directory supplies the run label, daemon name, data volume,
+socket directory and log path. The launch uses the existing Box systemd bootstrap
+and the same two mounts with checks for prepared UID/GID 1000 data and image config.
+The mounted socket is `RUN/socket` at `/boxferry-core`. The named data volume
+mounts at `/home/docker/.local/share/docker` with Podman's existing `:nocopy` option.
+
+The approved limit is exactly 8,589,934,592 bytes, with two CPUs, 512 PIDs and
+the existing Box swap behavior. The original 120-second caller-owned launch
+includes the rootful check, creation and CID handling. Readiness, observation,
+and exact cleanup use their existing commands and deadlines. The reviewing Box
+caller binds the peer and measures the effective guest and ancestor headroom
+before creating application resources. The launch limit alone establishes
+configured capacity. Fresh exact-pair execution establishes actual availability.
+All `create-daemon` callers retain their 4 GiB launch configuration, including
+the hosted AppArmor consumer described in
+[ADR 0038](decisions/0038-maintained-profile-for-box-consumer.md).
+
+The fixed Paperless image literal is a second admission check on the canonical
+assignment. The bridge regression test checks their exact equality at ordinary
+launch. Renovate continues to own the assignment in `scripts/native-conformance.sh`.
+Changing the reviewed image requires updating the Paperless equality check and
+resealing the exact SDK sources with the Box caller.
 
 ## Transitional reviewed dispatcher policy
 

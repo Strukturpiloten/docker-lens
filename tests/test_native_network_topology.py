@@ -27,7 +27,7 @@ NETWORK = "a" * 64
 CANARY = "private-canary /private/socket 10.253.253.7"
 DIAGNOSTIC = "DOCKERLENS_NATIVE_HOST_NETWORK_PREFLIGHT: phase="
 HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
-          "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch", "ImageOS": "ubuntu24",
+          "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch", "ImageOS": "ubuntu26",
           "ImageVersion": "20261023.1.0", "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens",
           "GITHUB_WORKFLOW_REF": "Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main"}
 

@@ -31,17 +31,21 @@ select_outer_engine || {
   exit 1
 }
 
-# Upstream containers#260 digests retain the reviewed 2026-09-28 baseline.
+# Podman's host-side timestamps follow its producing process timezone. Start
+# every owned allocation in UTC so the unchanged proof grammar receives Z.
+if [[ $native_outer_engine == podman ]]; then export TZ=UTC; fi
+
+# Upstream rootful retains the reviewed containers#260 baseline (2026-09-28).
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-29-rootful
 UPSTREAM_ROOTFUL_IMAGE='ghcr.io/strukturpiloten/docker-29-rootful:v29.8.1@sha256:bc71d19fbcd6d84d1452f61e6c3cbac77b6acaba214d7eb830b79124d1a4d563'
-# renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-29-rootless
-UPSTREAM_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-29-rootless:v29.8.1@sha256:075f6b6e6f15960ebf3bca6496331ee6b0e32d96b7824cbac382ae5b296f0d7c'
-# Debian rebuilds: containers#456, publication 39919296714 (2026-10-23).
+# renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless
+UPSTREAM_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:v29.8.1@sha256:5292668bc837399ce86cdb0fe1cca440dd43f5476a4c9f06b21dc0c06a5c9916'
+# Debian rootful retains the containers#456 rebuild (publication 39919296714).
 # Registry/maintenance binding is not native qualification; see dependency-policy.md.
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-rootful
 DEBIAN_ROOTFUL_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-rootful:v1.0.0@sha256:47faf9e0f13269b9fdbe6e1b167b62a3c02130b6f8d34d785c6234b2c4d02ed3'
-# renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-rootless
-DEBIAN_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-rootless:v1.0.0@sha256:36a16241b6058d163d1ed90549a8ea0aff9e242be62d414e4e75d81629513e77'
+# renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless
+DEBIAN_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4'
 # renovate: datasource=docker depName=docker.io/library/busybox
 FIXTURE_IMAGE='docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e'
 # The image's native Debian package revision is distinct from its Engine release.
@@ -61,6 +65,7 @@ case "$lane" in
   upstream-rootless) image=$UPSTREAM_ROOTLESS_IMAGE; expected_mode=rootless; expected_release='29.8.1' ;;
   *) usage ;;
 esac
+fixture_image_mode=$(native_outer_fixture_image_mode "$lane" "$image" io.dockerlens.native-run /dockerlens-native) || exit 2
 
 select_apparmor_profile() {
   # Fixed reviewed source selector, not an environment-provided policy/path.
@@ -992,12 +997,12 @@ python3 "$script_dir/native-port-start-diagnostic.py" prepare "$run_dir" "$run_i
 # Hold the original caller-owned file; registration checks this descriptor
 # against the exclusive no-follow creation before reading any native bytes.
 exec {port_start_log_fd}< "$run_dir/diagnostics/daemon.log"
-# Docker has no :U or image-volume suppression. Prepare only the exact empty
-# creation-bound named volume and verify the pinned image's complete VOLUME set.
-if [[ $native_outer_engine == docker ]]; then
+# Docker lacks :U. In the systemd images PID 1 is root and the data owner is
+# UID 1000, so prepare that exact empty volume before either backend boots it.
+if [[ $native_outer_engine == docker || $fixture_image_mode == rootless-systemd ]]; then
   [[ $(cleanup_podman volume inspect --format '{{.Name}}|{{.Driver}}|{{.Mountpoint}}|{{.CreatedAt}}|{{index .Labels "io.dockerlens.native-run"}}' "$volume") == "$volume_identity" ]] ||
     sidecar_setup_failed volume_identity
-  native_outer_prepare_data "$image" "$expected_mode" "$volume" "$volume_path" "$graph_root" ||
+  native_outer_prepare_data "$image" "$expected_mode" "$volume" "$volume_path" "$graph_root" "$fixture_image_mode" ||
     sidecar_setup_failed volume_ownership
 fi
 apparmor_create_args=()
@@ -1096,8 +1101,8 @@ expected_mount="$volume:$(if [[ $expected_mode == rootless ]]; then printf /home
   echo 'outer container has unexpected image or data-root volumes' >&2
   exit 1
 }
-if [[ $native_outer_engine == docker ]]; then
-  native_outer_check_mounts "$outer_container_id" "$volume" "$expected_mode" "$socket_dir" /dockerlens-native || {
+if [[ $native_outer_engine == docker || $fixture_image_mode == rootless-systemd ]]; then
+  native_outer_check_mounts "$outer_container_id" "$volume" "$expected_mode" "$socket_dir" /dockerlens-native "$graph_root" || {
     echo 'outer container has unexpected image or data-root volumes' >&2
     exit 1
   }
@@ -1159,6 +1164,12 @@ server_version=$(json_key "$run_dir/version.json" Version)
 [[ $api_version =~ ^[0-9]+\.[0-9]+$ ]] && native_engine_release_matches "$lane" "$expected_release" "$server_version" || {
   echo "unexpected Engine release or API in $lane" >&2; exit 1;
 }
+if [[ $fixture_image_mode == rootless-systemd ]]; then
+  case "$lane:$api_version" in
+    debian11-rootless:1.41 | upstream-rootless:1.56) ;;
+    *) echo "unexpected systemd fixture API in $lane" >&2; exit 1 ;;
+  esac
+fi
 api_get "/v$api_version/info" "$run_dir/info.json"
 if [[ $lane == debian11-* ]]; then
   installed_docker_package=$("${podman_cmd[@]}" exec "$container" dpkg-query -W -f='${Version}' docker.io)
@@ -1180,10 +1191,23 @@ if sys.argv[3] == 'debian11-rootless' and info.get('Driver') != 'vfs':
     raise SystemExit('Debian rootless daemon storage driver differs from native lane')
 PY
 
-inner_docker=("${podman_cmd[@]}" exec "$container" docker -H unix:///dockerlens-native/docker.sock)
+inner_docker=("${podman_cmd[@]}" exec)
+if [[ $fixture_image_mode == rootless-systemd ]]; then
+  native_outer_rootless_systemd_check "$outer_container_id" "$container" "$run_id" >/dev/null 2>&1 || {
+    echo 'inner rootless systemd service or delegated controllers unavailable' >&2
+    diagnose_native_startup
+    exit 1
+  }
+  inner_docker+=(--user=1000:1000)
+fi
+inner_docker+=("$container" docker -H unix:///dockerlens-native/docker.sock)
 export NATIVE_BIND_RELABEL_DAEMON_UID
 NATIVE_BIND_RELABEL_DAEMON_UID=$(python3 "$script_dir/native-daemon-uid.py" "$outer_container_id" "$expected_mode" \
   "$native_outer_engine" "$run_dir")
+if [[ $fixture_image_mode == rootless-systemd && $NATIVE_BIND_RELABEL_DAEMON_UID != 1000 ]]; then
+  echo 'inner rootless systemd fixture daemon UID differs from 1000' >&2
+  exit 1
+fi
 docker_root=$("$script_dir/native_gnu_timeout.py" 15 "${inner_docker[@]}" info --format '{{.DockerRootDir}}')
 inner_cgroup_status=0
 inner_cgroup=$("$script_dir/native_gnu_timeout.py" 15 "${inner_docker[@]}" info --format '{{.CgroupVersion}}' 2>/dev/null) || inner_cgroup_status=$?

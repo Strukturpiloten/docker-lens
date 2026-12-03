@@ -93,15 +93,18 @@ refuses before collection. Each held visible node must report the complete
 workload leaf, and each visible ancestor. A threaded domain or a threaded or
 invalid node cannot establish this memory-domain chain. [Kernel cgroup v2 core interface](https://docs.kernel.org/admin-guide/cgroup-v2.html#core-interface-files) · [Kernel cgroup namespace views](https://docs.kernel.org/admin-guide/cgroup-v2.html#the-root-and-views)
 
-The DockerLens Debian 11 rootful fixture starts its pinned daemon in the
-owned outer's `init.scope` child. The outer runtime creates the private cgroup
-namespace at the original 4 GiB and 512-PID outer. A fixed PID1 bootstrap verifies
-that mount, limits, domain type and sole direct membership, then moves only
-itself into the child before enabling memory delegation at the now-empty root.
-The original daemon launcher and argv run from that child. This lets the nested
-cgroupfs runtime create independent ordinary memory domains under the same held
-outer root. The collector still checks every visible node and the reader still
-requires the actual limits, local counters, headroom and zero swap at the bound outer.
+The DockerLens Debian 11 and upstream rootful fixtures start their pinned daemons
+in the `init.scope` child of the outer container's private cgroup. This startup
+sequence requires the owner key `io.dockerlens.native-run` and the guest
+directory `/dockerlens-native`. PID 1 verifies the cgroup2 filesystem magic
+(`0x63677270`), the mountinfo entry rooted at `/`, the domain type, the 4 GiB
+and 512-PID limits, and its own sole membership. It moves itself into
+`init.scope`, verifies the root is empty, and enables the memory controller
+there. The nested runtime can then create a separate memory domain for each
+workload. PID 1 executes the original daemon launcher with its socket argument.
+The upstream launcher also receives `--feature time-namespaces=false`.
+The collector checks every visible node and the reader requires the actual
+limits, local counters, headroom and zero swap at the bound outer root.
 A fresh native run must verify both runtime placement and workload effects.
 
 Finite leaves require actual memory.max = 67108864. Omitted/zero leaves require

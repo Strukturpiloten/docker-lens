@@ -1,14 +1,12 @@
 """Hermetic profile controls: no parser, runtime, /run, or policy operations."""
 
 
-from native_timeout_support import TIMER
 import contextlib
 import ctypes
 import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import signal
@@ -17,8 +15,10 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
+from native_timeout_support import TIMER
 from test_native_hostname_wiring import assert_current_cohort
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,13 +31,18 @@ RUNTIME = (ROOT / "scripts/native-outer-runtime.sh").read_text()
 NONCE = "a" * 32
 CID = "b" * 64
 PIN = "example.invalid/engine:29@sha256:" + "c" * 64
+LEGACY_PIN = ("ghcr.io/strukturpiloten/docker-29-rootless:v29.8.1@sha256:"
+              "075f6b6e6f15960ebf3bca6496331ee6b0e32d96b7824cbac382ae5b296f0d7c")
 HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
           "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
           "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens", "GITHUB_JOB": "native-conformance",
           "GITHUB_WORKFLOW_REF": "Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main",
-          "GITHUB_RUN_ID": "127", "GITHUB_RUN_ATTEMPT": "1", "ImageOS": "ubuntu24",
+          "GITHUB_RUN_ID": "127", "GITHUB_RUN_ATTEMPT": "1", "ImageOS": "ubuntu26",
           "ImageVersion": "20261020.1.0", "DOCKERLENS_NATIVE_CANDIDATE_SHA": "d" * 40}
+# The ordinary bridge and native profile now share the reviewed Ubuntu 26 pair.
+OUTER_HOSTED = HOSTED
 BOX_HOSTED = HOSTED | {
+    "ImageOS": "ubuntu24",
     "GITHUB_REPOSITORY": "Strukturpiloten/boxferry", "GITHUB_JOB": "lanes",
     "GITHUB_WORKFLOW_REF": "Strukturpiloten/boxferry/.github/workflows/reviewed-docker-consumer-validation.yml@refs/heads/main",
 }
@@ -73,6 +78,25 @@ def warning_effect_401(arguments, category):
     reported = bool(reporting & selected)
     fatal = bool(severity & selected) and (reported or category == "rule-not-enforced")
     return reported, fatal
+
+
+# Finite observations of the authenticated packaged 5.0.2 frontend, measured
+# with private modeled features and no load. This is not a default-mask oracle
+# and does not claim that the byte-different hosted build has been compiled.
+OBSERVED_502_COMMON = ("--config-file=/dev/null", "--skip-cache", "--jobs=0",
+                       "--warn=rule-not-enforced", "--Werror=rule-not-enforced",
+                       "--warn=rule-downgraded", "--Werror=rule-downgraded",
+                       "--warn=abi", "--Werror=abi")
+
+
+def warning_effect_502(arguments, category):
+    categories = ("abi", "rule-not-enforced", "rule-downgraded")
+    if category not in categories or not all("--warn=" + item in arguments for item in categories):
+        raise AssertionError("unmeasured 5.0.2 warning/default combination")
+    if tuple(item for item in arguments if not item.startswith("--Werror=")) != tuple(
+            item for item in OBSERVED_502_COMMON if not item.startswith("--Werror=")):
+        raise AssertionError("unmeasured 5.0.2 frontend options")
+    return True, "--Werror=" + category in arguments
 
 
 class MediatedProfileContractTests(unittest.TestCase):
@@ -202,6 +226,60 @@ class WarningContract401Tests(unittest.TestCase):
         self.assertEqual(warning_effect_401(("--warn=rule-not-enforced",), "rule-not-enforced"), (True, False))
 
 
+class CompatibilitySelectionTests(unittest.TestCase):
+    def test_repository_platform_pairs_are_exact_and_consumer_specific(self):
+        for context, image, expected in (
+                (HOSTED, "ubuntu26", APP.NATIVE_CONSUMER), (HOSTED, "ubuntu24", None),
+                (BOX_HOSTED, "ubuntu24", APP.BOX_CONSUMER), (BOX_HOSTED, "ubuntu26", None),
+                (HOSTED, "ubuntu-latest", None), (BOX_HOSTED, "ubuntu26-arm", None)):
+            with self.subTest(repository=context["GITHUB_REPOSITORY"], image=image):
+                self.assertEqual(APP.consumer_mode(context | {"ImageOS": image}), expected)
+        self.assertEqual(APP.PARSER_VERSIONS,
+                         {APP.NATIVE_CONSUMER: "5.0.2", APP.BOX_CONSUMER: "4.0.1"})
+
+    def test_historical_native_receipts_are_data_not_current_acceptance(self):
+        legacy = {"schema": 1, "prerequisite": "github_runner_userns_v1", "outcome": "verified",
+                  "candidate": "d" * 40, "label": "verified", "profile_sha256": "a" * 64,
+                  "parser_sha256": "b" * 64, "abi_sha256": "c" * 64,
+                  "parser_version": "4.0.1", "cleanup": "removed"}
+        APP.validate_receipt(legacy, "d" * 40, require_verified=True, historical=True)
+        record = "DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(legacy)
+        with self.assertRaises(APP.Refused):
+            APP.validate_cleanup_record(record, "d" * 40)
+        current = legacy | {"parser_version": "5.0.2"}
+        APP.validate_cleanup_record("DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(current), "d" * 40)
+        for value, expected in ((legacy, 2), (current, 0)):
+            record = "DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(value)
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(APP, "RunnerProfile", side_effect=AssertionError("no lifecycle")), \
+                    mock.patch.object(APP.sys, "stdin", io.StringIO(record)), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(APP.main(["validate-receipt", "d" * 40]), expected)
+        for version in ("4.0.1", "5.0.1", "5.0.3", "5.0.2-extra", "5.0.2\n", "unverified"):
+            with self.subTest(version=version), self.assertRaises(APP.Refused):
+                APP.validate_receipt(current | {"parser_version": version}, "d" * 40, require_verified=True)
+        box = legacy | {"consumer": APP.BOX_CONSUMER, "workflow_run": "127", "attempt": "1"}
+        APP.validate_receipt(box, "d" * 40, require_verified=True, consumer=APP.BOX_CONSUMER,
+                             workflow_run="127", attempt="1")
+        for version in ("5.0.2", "4.0.2", "unverified"):
+            with self.subTest(box_version=version), self.assertRaises(APP.Refused):
+                APP.validate_receipt(box | {"parser_version": version}, "d" * 40, require_verified=True,
+                                     consumer=APP.BOX_CONSUMER, workflow_run="127", attempt="1")
+        with self.assertRaises(APP.Refused):
+            APP.validate_receipt(box, "d" * 40, consumer=APP.BOX_CONSUMER,
+                                 workflow_run="127", attempt="1", historical=True)
+
+    def test_502_warning_observations_do_not_inherit_the_401_default_oracle(self):
+        report = tuple(arg for arg in OBSERVED_502_COMMON if not arg.startswith("--Werror="))
+        for category in ("abi", "rule-not-enforced", "rule-downgraded"):
+            for fatal in ("abi", "rule-not-enforced", "rule-downgraded"):
+                with self.subTest(category=category, fatal=fatal):
+                    self.assertEqual(warning_effect_502((*report, "--Werror=" + fatal), category),
+                                     (True, category == fatal))
+        with self.assertRaises(AssertionError):
+            warning_effect_502(("--Werror=abi",), "abi")
+
+
 def definition(name, source=SOURCE):
     start = source.index("\n" + name + "() {") + 1
     return source[start:source.index("\n}\n", start) + 3]
@@ -290,7 +368,7 @@ class AdmissionTests(unittest.TestCase):
         receipt = {"schema": 1, "prerequisite": "github_runner_userns_v1", "outcome": "incomplete",
                    "candidate": "d" * 40, "label": "unverified", "profile_sha256": "a" * 64,
                    "parser_sha256": "b" * 64, "abi_sha256": "c" * 64,
-                   "parser_version": "4.0.1", "cleanup": "removed"}
+                   "parser_version": "5.0.2", "cleanup": "removed"}
         APP.validate_receipt(receipt, "d" * 40)
         with self.assertRaises(APP.Refused):
             APP.validate_receipt(receipt, "d" * 40, require_verified=True)
@@ -320,7 +398,7 @@ class AdmissionTests(unittest.TestCase):
         accepted = {"schema": 1, "prerequisite": "github_runner_userns_v1", "outcome": "verified",
                     "candidate": "d" * 40, "label": "verified", "profile_sha256": "a" * 64,
                     "parser_sha256": "b" * 64, "abi_sha256": "c" * 64,
-                    "parser_version": "4.0.1", "cleanup": "removed"}
+                    "parser_version": "5.0.2", "cleanup": "removed"}
         record = "DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(accepted)
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(APP, "RunnerProfile") as profile, \
                 mock.patch.object(APP.sys, "stdin", io.StringIO(record)):
@@ -348,6 +426,7 @@ class AdmissionTests(unittest.TestCase):
 
     def test_exact_context_and_every_forbidden_selection_refuse_before_io(self):
         self.assertTrue(APP.admitted(HOSTED))
+        self.assertFalse(APP.admitted(HOSTED | {"ImageOS": "ubuntu24"}))
         for workflow, event in (("check", "push"), ("native-validation", "workflow_dispatch"),
                                 ("release-validation", "workflow_dispatch")):
             context = HOSTED | {"GITHUB_WORKFLOW_REF": f"Strukturpiloten/docker-lens/.github/workflows/{workflow}.yml@refs/heads/main",
@@ -399,8 +478,9 @@ class AdmissionTests(unittest.TestCase):
             git.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$MOCK_TRACE\"\ncase \" $* \" in *' rev-parse '*) printf '%s\\n' \"$MOCK_HEAD\";; *' status '*) printf '%s' \"$MOCK_DIRTY\";; *) exit 9;; esac\n")
             git.chmod(0o700)
             trace = tools / "git-trace"
-            env = HOSTED | {"PATH": temporary, "MOCK_HEAD": "d" * 40, "MOCK_DIRTY": "", "MOCK_TRACE": str(trace)}
-            body = ("set -euo pipefail\n" + definition("native_outer_policy", RUNTIME)
+            env = HOSTED | {"ImageOS": "ubuntu26", "PATH": temporary, "MOCK_HEAD": "d" * 40, "MOCK_DIRTY": "", "MOCK_TRACE": str(trace)}
+            body = ("set -euo pipefail\n" + definition("native_outer_runner_identity", RUNTIME)
+                    + definition("native_outer_policy", RUNTIME)
                     + definition("select_apparmor_profile")
                     + "\nlane=$1; native_outer_engine=$2; script_dir=" + shlex.quote(str(ROOT / "scripts")) + "\n"
                     + "select_apparmor_profile; printf '%s' \"$apparmor_profile\"\n")
@@ -477,6 +557,10 @@ class BoxAdmissionTests(unittest.TestCase):
         record = "DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(receipt)
         APP.validate_box_cleanup_record(record, "d" * 40, "127", "1")
         native = {key: value for key, value in receipt.items() if key in APP.RECEIPT_KEYS}
+        APP.validate_receipt(native, "d" * 40, require_verified=True, historical=True)
+        with self.assertRaises(APP.Refused):
+            APP.validate_cleanup_record("DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(native), "d" * 40)
+        native["parser_version"] = "5.0.2"
         APP.validate_cleanup_record("DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(native), "d" * 40)
         with self.assertRaises(APP.Refused):
             APP.validate_cleanup_record(record, "d" * 40)
@@ -506,6 +590,7 @@ class BoxAdmissionTests(unittest.TestCase):
 class LifecycleTests(unittest.TestCase):
     environment = HOSTED
     box = False
+    parser_version = "5.0.2"
 
     def setUp(self):
         self.run = private_run(box=self.box)
@@ -523,11 +608,12 @@ class LifecycleTests(unittest.TestCase):
         self.profile_loaded = False
         self.parser_failure = None
         self.compiler_warning = None
-        self.version = b"AppArmor parser version 4.0.1\nCopyright test\n"
+        self.version = ("AppArmor parser version " + self.parser_version + "\nCopyright test\n").encode()
         self.missing_feature = None
         self.absence = True
         self.commands = []
         self.snapshot_override = None
+        self.image = PIN
         self.profile = APP.RunnerProfile(self.run.name, "upstream-rootless", NONCE, self.environment, APP.Cancellation())
         self.run_id = Path(self.run.name).name.rsplit(".", 1)[1]
         self.name = self.profile.name_prefix + self.run_id
@@ -559,7 +645,8 @@ class LifecycleTests(unittest.TestCase):
                 return self.version
             self.assertEqual(Path(argv[-1]).read_bytes(), APP.profile_bytes(self.profile.state["profile"]))
             if self.compiler_warning is not None and operation in ("--skip-kernel-load", "--add"):
-                reported, fatal = warning_effect_401(argv[1:1 + len(APP.COMMON)], self.compiler_warning)
+                reported, fatal = (warning_effect_401 if self.box else warning_effect_502)(
+                    argv[1:1 + len(APP.COMMON)], self.compiler_warning)
                 # The real query refuses both nonzero parser status and any
                 # stderr; an unreported masked warning supplies neither.
                 if reported or fatal:
@@ -581,8 +668,8 @@ class LifecycleTests(unittest.TestCase):
                 raise APP.Refused("unknown")
             return b""
         if "snapshot" in argv:
-            value = {"Id": CID, "Name": self.name, "ImageDigest": PIN.rsplit("@", 1)[1],
-                     "Config": {"Image": PIN, "Labels": {self.profile.owner_key: self.run_id}},
+            value = {"Id": CID, "Name": self.name, "ImageDigest": self.image.rsplit("@", 1)[1],
+                     "Config": {"Image": self.image, "Labels": {self.profile.owner_key: self.run_id}},
                      "State": {"Running": True, "Pid": 1234, "StartedAt": "started"},
                      "HostConfig": {"Privileged": True}}
             value.update(self.snapshot_override or {})
@@ -593,12 +680,12 @@ class LifecycleTests(unittest.TestCase):
         return json.loads((self.profile.path / "state.json").read_text())
 
     def prepare(self):
-        self.profile.prepare(self.name, self.run_id, PIN)
+        self.profile.prepare(self.name, self.run_id, self.image)
 
     def start(self):
         self.prepare()
         self.profile.load()
-        name = self.profile.begin(self.name, self.run_id, PIN)
+        name = self.profile.begin(self.name, self.run_id, self.image)
         self.assertEqual(name, self.state()["profile"])
         self.profile.created(CID)
 
@@ -619,7 +706,8 @@ class LifecycleTests(unittest.TestCase):
         for failure in ("feature", "version", "collision"):
             with self.subTest(failure=failure):
                 self.missing_feature = Path("/sys/kernel/security/apparmor/features/namespaces/mask") if failure == "feature" else None
-                self.version = b"AppArmor parser version 4.0.2\n" if failure == "version" else b"AppArmor parser version 4.0.1\n"
+                self.version = (b"AppArmor parser version 4.0.2\n" if failure == "version" else
+                                ("AppArmor parser version " + self.parser_version + "\n").encode())
                 self.profile_loaded = failure == "collision"
                 with self.assertRaises((APP.Refused, OSError)):
                     self.prepare()
@@ -627,6 +715,27 @@ class LifecycleTests(unittest.TestCase):
                 self.profile.cleanup()
                 self.profile.path.rmdir()
         self.assertFalse(any("--add" in argv or "--remove" in argv for argv in self.commands))
+
+    def test_other_consumer_parser_and_nearby_versions_refuse_before_compile(self):
+        for version in (("5.0.2", "4.0.2") if self.box else ("4.0.1", "5.0.1", "5.0.3")):
+            with self.subTest(version=version):
+                self.version = ("AppArmor parser version " + version + "\nCopyright test\n").encode()
+                with self.assertRaises(APP.Refused):
+                    self.prepare()
+                self.assertEqual(self.profile.stage, "parser_version")
+                self.assertEqual(self.state()["load"], "never")
+                self.assertEqual(self.profile.cleanup()["cleanup"], "not_loaded")
+                self.profile.path.rmdir()
+        self.assertFalse(any("--skip-kernel-load" in argv or "--add" in argv for argv in self.commands))
+
+    def test_state_cannot_substitute_another_consumer_parser_version(self):
+        self.prepare()
+        original = self.profile.state.copy()
+        self.profile.state["parser_version"] = "5.0.2" if self.box else "4.0.1"
+        with self.assertRaises(APP.Refused):
+            self.profile.validate_state()
+        self.profile.state = original
+        self.assertEqual(self.profile.cleanup()["cleanup"], "not_loaded")
 
     def test_compile_failure_never_loads_and_can_discard_only_unmutated_state(self):
         self.parser_failure = "--skip-kernel-load"
@@ -642,10 +751,14 @@ class LifecycleTests(unittest.TestCase):
                     and argv[1 + len(APP.COMMON)] in ("--skip-kernel-load", "--add")]
         self.assertEqual(len(selected), 2)
         for argv in selected:
-            reporting, severity = warning_masks_401(argv[1:1 + len(APP.COMMON)])
-            self.assertEqual((reporting, severity), (4791, 7))
+            if self.box:
+                reporting, severity = warning_masks_401(argv[1:1 + len(APP.COMMON)])
+                self.assertEqual((reporting, severity), (4791, 7))
+            else:
+                self.assertEqual(tuple(argv[1:1 + len(APP.COMMON)]), OBSERVED_502_COMMON)
             for category in ("abi", "rule-downgraded", "rule-not-enforced"):
-                self.assertEqual(warning_effect_401(argv[1:1 + len(APP.COMMON)], category), (True, True))
+                effect = warning_effect_401 if self.box else warning_effect_502
+                self.assertEqual(effect(argv[1:1 + len(APP.COMMON)], category), (True, True))
         self.assertEqual(self.profile.cleanup()["cleanup"], "removed")
 
     def test_abi_and_downgrade_diagnostics_refuse_during_compile_before_load(self):
@@ -665,6 +778,12 @@ class LifecycleTests(unittest.TestCase):
         old = ("--config-file=/dev/null", "--skip-cache", "--jobs=0", "--Werror=rule-not-enforced",
                "--Werror=rule-downgraded", "--Werror=abi")
         for category in ("abi", "rule-downgraded"):
+            if not self.box:
+                # Retain this original counterexample in the Box 4.0.1 suite;
+                # the 5.0.2 measurements did not establish default-only masks.
+                with self.subTest(category=category), self.assertRaises(AssertionError):
+                    warning_effect_502(old, category)
+                continue
             with self.subTest(category=category), mock.patch.object(APP, "COMMON", old):
                 self.compiler_warning = category
                 self.prepare()
@@ -677,6 +796,11 @@ class LifecycleTests(unittest.TestCase):
     def test_rule_not_enforced_remains_fatal_even_without_report_enablement(self):
         old = ("--config-file=/dev/null", "--skip-cache", "--jobs=0", "--Werror=rule-not-enforced",
                "--Werror=rule-downgraded", "--Werror=abi")
+        if not self.box:
+            with self.assertRaises(AssertionError):
+                warning_effect_502(old, "rule-not-enforced")
+            self.assertEqual(warning_effect_502(OBSERVED_502_COMMON, "rule-not-enforced"), (True, True))
+            return
         self.compiler_warning = "rule-not-enforced"
         with mock.patch.object(APP, "COMMON", old), self.assertRaises(APP.Refused):
             self.prepare()
@@ -885,6 +1009,7 @@ class LifecycleTests(unittest.TestCase):
             self.profile.cleanup()
 
     def test_effective_label_is_exact_and_creation_bound_with_pid_start_brackets(self):
+        self.image = LEGACY_PIN
         self.start()
         expected = (self.state()["profile"] + " (unconfined)\n").encode()
         # /proc is replaced by a held temporary directory; no real process read.
@@ -915,6 +1040,7 @@ class LifecycleTests(unittest.TestCase):
                     self.profile.verify()
                 snapshot.side_effect = None
                 for wrong in (b"0::/system.slice/other.scope\n", f"0::/docker/{CID}\n".encode(),
+                              f"0::/system.slice/docker-{CID}.scope/init.scope\n".encode(),
                               f"0::/system.slice/docker-{CID}.scope/child\n".encode()):
                     cgroup.return_value = wrong
                     with self.assertRaises(APP.Refused):
@@ -935,11 +1061,54 @@ class LifecycleTests(unittest.TestCase):
         finally:
             os.close(process)
 
+    def test_baked_systemd_scope_is_bound_to_the_exact_creation_and_owner(self):
+        self.image = "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:test@sha256:" + "c" * 64
+        self.start()
+        profile = (self.state()["profile"] + " (unconfined)\n").encode()
+        scope = f"0::/system.slice/docker-{CID}.scope"
+        manager = f"{scope}/init.scope\n".encode()
+        real_open = os.open
+
+        def fake_open(path, flags, *args, **kwargs):
+            return real_open(self.run.name if path == "/proc/1234" else path, flags, *args, **kwargs)
+
+        with mock.patch.object(APP.os, "open", side_effect=fake_open), \
+                mock.patch.object(APP, "process_ticks", return_value=99) as ticks, \
+                mock.patch.object(APP, "process_read", return_value=manager) as cgroup, \
+                mock.patch.object(APP, "process_label", return_value=profile) as label:
+            wrong_cgroups = (
+                f"{scope}\n".encode(), f"{scope}/user.slice\n".encode(),
+                f"{scope}/init.scope/child\n".encode(), manager.replace(CID.encode(), b"a" * 64),
+                manager + b"1:name=systemd:/other\n",
+            )
+            for wrong in wrong_cgroups:
+                cgroup.return_value = wrong
+                with self.assertRaises(APP.Refused):
+                    self.profile.verify()
+                self.assertEqual(self.state()["label"], "unverified")
+            cgroup.return_value = manager
+            for wrong in ({"Id": "a" * 64}, {"Name": "foreign"}, {"ImageDigest": "sha256:" + "a" * 64},
+                          {"Config": {"Image": LEGACY_PIN, "Labels": {self.profile.owner_key: self.run_id}}},
+                          {"Config": {"Image": self.image, "Labels": {self.profile.owner_key: "foreign"}}}):
+                self.snapshot_override = wrong
+                with self.assertRaises(ValueError):
+                    self.profile.verify()
+                self.assertEqual(self.state()["label"], "unverified")
+            self.snapshot_override = None
+            ticks.reset_mock()
+            label.reset_mock()
+            before = len(self.commands)
+            self.profile.verify()
+            self.assertEqual(self.state()["label"], "verified")
+            self.assertEqual((ticks.call_count, label.call_count), (2, 2))
+            self.assertEqual([command[-2:] for command in self.commands[before:]], [("snapshot", CID)] * 2)
+
 
 class BoxLifecycleTests(LifecycleTests):
     """Run the same custody, parser, cancellation, label/cgroup and cleanup refusals in Box mode."""
     environment = BOX_HOSTED
     box = True
+    parser_version = "4.0.1"
 
     def test_distinct_state_and_profile_cannot_be_rebound_to_native_or_another_attempt(self):
         self.prepare()
@@ -1066,7 +1235,7 @@ class ShellCreationTests(unittest.TestCase):
                                 "--format", f'{{{{if eq .{field} "{value}"}}}}present{{{{else}}}}other{{{{end}}}}']
                     raw = subprocess.run(["/bin/bash", str(ROOT / "scripts/native-outer-command.sh"),
                                           "--engine", "docker", "--directory", run, "apparmor-presence", kind, value],
-                                         env=HOSTED | {"PATH": str(tools)}, capture_output=True, timeout=3)
+                                         env=OUTER_HOSTED | {"PATH": str(tools)}, capture_output=True, timeout=3)
                     self.assertEqual((raw.returncode, raw.stderr), (0, b""))
                     self.assertEqual(json.loads(raw.stdout), ["--config", str(private / "docker-client"),
                                                               "--host", "unix:///var/run/docker.sock", *expected])
@@ -1083,7 +1252,7 @@ class ShellCreationTests(unittest.TestCase):
             for kind, value in (("id", "partial"), ("name", "bad/name"), ("volume", "owned")):
                 bad = subprocess.run(["/bin/bash", str(ROOT / "scripts/native-outer-command.sh"),
                                       "--engine", "docker", "--directory", run, "apparmor-presence", kind, value],
-                                     env=HOSTED | {"PATH": str(tools)}, capture_output=True, timeout=3)
+                                     env=OUTER_HOSTED | {"PATH": str(tools)}, capture_output=True, timeout=3)
                 self.assertEqual((bad.returncode, bad.stdout), (2, b""))
 
     def test_owned_optional_nonce_keeps_original_launch_and_failure_status(self):
@@ -1092,7 +1261,8 @@ class ShellCreationTests(unittest.TestCase):
                 private = Path(temporary)
                 (private / "python3").symlink_to(sys.executable)
                 profile = "dockerlens-127-upstream-rootless-127-1-" + NONCE
-                body = ("set -euo pipefail\n" + definition("native_outer_create_daemon", RUNTIME) + "\n"
+                body = ("set -euo pipefail\n" + definition("native_outer_fixture_image_mode", RUNTIME)
+                        + definition("native_outer_create_daemon", RUNTIME)
                         + "native_outer_engine=docker; native_outer_directory=$1; native_outer_script_dir=$2\n"
                         + "declare -A held=([name]=owned [run]=run [owner_key]=io.dockerlens.native-run "
                         + "[network]=network [volume]=volume [socket_dir]=/private/socket [guest_dir]=/dockerlens-native "
@@ -1128,7 +1298,7 @@ class ShellCreationTests(unittest.TestCase):
             for extra in (["docker-default"], ["/run/profile"], [NONCE + "/x"], [NONCE, "extra"]):
                 result = subprocess.run(["/bin/bash", str(ROOT / "scripts/native-outer-command.sh"),
                                          "--engine", "docker", "--directory", temporary, "create-daemon", *args, *extra],
-                                        env=HOSTED | {"PATH": str(tools)}, capture_output=True, timeout=3)
+                                        env=OUTER_HOSTED | {"PATH": str(tools)}, capture_output=True, timeout=3)
                 self.assertEqual((result.returncode, result.stdout), (2, b""))
 
 
@@ -1142,7 +1312,9 @@ class ProcessLifetimeTests(unittest.TestCase):
         try:
             for mode, create in (("direct", False), ("descendant", False),
                                  ("soft-deadline", False), ("descendant", True), ("late-begin", True)):
-                with self.subTest(mode=mode, create=create), private_run() as temporary:
+                # BoxFerry's reviewed Ubuntu 24 route admits both the real
+                # bridge and the independently bounded AppArmor helper.
+                with self.subTest(mode=mode, create=create), private_run(box=True) as temporary:
                     self.owner_case(Path(temporary), mode, create)
         finally:
             self.assertEqual(libc.prctl(36, previous.value, 0, 0, 0), 0)
@@ -1179,7 +1351,7 @@ if mode == "late-begin":
     signal.signal(signal.SIGTERM, lambda *_: None)
     (run/"frontend-ready").write_text(str(os.getpid()))
     while not (run/"release").exists(): time.sleep(.01)
-    print("dockerlens-127-upstream-rootless-127-1-"+nonce, flush=True)
+    print("boxferry-343-upstream-rootless-127-1-"+nonce, flush=True)
     raise SystemExit(0)
 if mode == "soft-deadline": profile.deadline=time.monotonic()+.15
 profile.bridge("apparmor-presence", "id", {CID!r})
@@ -1210,12 +1382,13 @@ while True: time.sleep(1)
 '''
         (tools / "docker").write_text(client)
         (tools / "docker").chmod(0o700)
-        args = ["create-daemon", "owned", "run", "io.dockerlens.native-run", "network", "volume",
-                str(run / "socket"), "/dockerlens-native", "upstream-rootless", PIN, str(run / "log"), NONCE] if create else [
+        run_id = run.name.rsplit(".", 1)[1]
+        args = ["create-daemon", "bf-docker-core-" + run_id, run_id, "io.boxferry.docker-core-run", "network", "volume",
+                str(run / "socket"), "/boxferry-core", "upstream-rootless", PIN, str(run / "log"), NONCE] if create else [
                 "apparmor", "load", "upstream-rootless", NONCE]
         command = [TIMER, "--signal=TERM", "--kill-after=0.3s", "2s", "/bin/bash",
                    str(scripts / "native-outer-command.sh"), "--engine", "docker", "--directory", str(run), *args]
-        owner = subprocess.Popen(command, env=HOSTED | {"PATH": str(tools)}, stdin=subprocess.DEVNULL,
+        owner = subprocess.Popen(command, env=BOX_HOSTED | {"PATH": str(tools)}, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         pids = []
         try:
@@ -1374,7 +1547,7 @@ class ShellFinalizationTests(unittest.TestCase):
             receipt = {"schema": 1, "prerequisite": "github_runner_userns_v1", "outcome": "verified",
                        "candidate": HOSTED["DOCKERLENS_NATIVE_CANDIDATE_SHA"], "label": "verified",
                        "profile_sha256": "a" * 64, "parser_sha256": "b" * 64,
-                       "abi_sha256": "c" * 64, "parser_version": "4.0.1", "cleanup": "removed"}
+                       "abi_sha256": "c" * 64, "parser_version": "5.0.2", "cleanup": "removed"}
         record = receipt if isinstance(receipt, str) else (
             "DOCKERLENS_NATIVE_APPARMOR_PROFILE: " + json.dumps(receipt))
         with tempfile.TemporaryDirectory(prefix="dl-fake-cleanup-") as temporary:
@@ -1435,7 +1608,7 @@ class ShellFinalizationTests(unittest.TestCase):
         base = {"schema": 1, "prerequisite": "github_runner_userns_v1", "outcome": "verified",
                 "candidate": HOSTED["DOCKERLENS_NATIVE_CANDIDATE_SHA"], "label": "verified",
                 "profile_sha256": "a" * 64, "parser_sha256": "b" * 64,
-                "abi_sha256": "c" * 64, "parser_version": "4.0.1", "cleanup": "removed"}
+                "abi_sha256": "c" * 64, "parser_version": "5.0.2", "cleanup": "removed"}
         for receipt in ("", "profile-cleanup-called", "DOCKERLENS_NATIVE_APPARMOR_PROFILE: {}",
                         'DOCKERLENS_NATIVE_APPARMOR_PROFILE: {"schema":1,"schema":1}',
                         base | {"label": "unverified", "outcome": "incomplete"},

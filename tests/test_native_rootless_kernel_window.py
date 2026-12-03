@@ -31,7 +31,7 @@ CANARY = "private-canary /secret/profile pid=98765"
 EVENT = 'audit: type=1400 audit(10.005:12): apparmor="DENIED" operation="userns_create" comm="rootlesskit"'
 HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
           "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
-          "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens", "ImageOS": "ubuntu24",
+          "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens", "ImageOS": "ubuntu26",
           "ImageVersion": "20261020.1.0", "GITHUB_WORKFLOW_REF":
           "Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main"}
 
@@ -358,7 +358,7 @@ class ShellTests(unittest.TestCase):
         self.environment = {"PATH": str(self.directory), "TRACE": str(self.trace),
                             "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
                             "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
-                            "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens", "ImageOS": "ubuntu24",
+                            "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens", "ImageOS": "ubuntu26",
                             "ImageVersion": "20261020.1.0", "GITHUB_WORKFLOW_REF":
                             "Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main"}
         # Deliberately no journalctl, runtime, env or Python executable in PATH.
@@ -372,7 +372,8 @@ class ShellTests(unittest.TestCase):
             executable.chmod(0o700)
 
     def shell(self, setup="", invocation="permission_denied", changes=None):
-        body = ("set -euo pipefail\n" + definition("native_outer_policy", RUNTIME)
+        body = ("set -euo pipefail\n" + definition("native_outer_runner_identity", RUNTIME)
+                + definition("native_outer_policy", RUNTIME)
                 + definition("rootless_kernel_window_diagnostic")
                 + "native_outer_engine=docker; expected_mode=rootless; rootless_startup_us=10000000;rootless_startup_boot_ns=495000000000\n"
                 + f"script_dir={str(ROOT / 'scripts')!r};run_dir={str(self.directory)!r}\n"

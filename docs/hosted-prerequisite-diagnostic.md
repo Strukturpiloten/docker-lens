@@ -38,11 +38,12 @@ extra token permission is changed. A diagnostic is not a PR validation substitut
 
 ## Finite read-only collection
 
-The four fixed command vectors are bounded `git rev-parse HEAD`, `dpkg-query
+The fixed command families are bounded `git rev-parse HEAD`, `dpkg-query
 --show`, `dpkg-query --search`, and `systemctl --no-pager --no-ask-password show`.
-Only ten explicit package names, seven startup/query helpers, and
+Only ten explicit package names (with an independent AppArmor-only query), seven startup/query helpers, and
 `docker.service`, `docker.socket`, `containerd.service` are queried. There is no
-Docker/Podman command or socket query, sudo, journal, helper/script execution,
+Docker/Podman command or socket query, sudo, journal, helper/script execution beyond
+schema 5's fixed parser version query,
 start/stop/restart/reload, package installation or arbitrary caller path. Child
 commands inherit only a fixed PATH and C locale, never credentials or daemon
 selectors. `systemctl show` reads systemd metadata, not Docker daemon state.
@@ -117,7 +118,7 @@ main diagnostic is still needed to learn the actual missing prerequisite facts.
 
 ## Schema 3: validated dpkg status context
 
-The emitted manifest version is now 3, including cancellation/unavailable
+Schema 3 emitted manifest version 3, including cancellation/unavailable
 envelopes. Package `failure_detail` may additionally contain
 `validated_dpkg_state`, and only for a later `version` or `architecture` failure
 on a positive row ordinal. The parser derives this value from the third token
@@ -184,3 +185,140 @@ Installed Python/core utilities, dpkg and systemd follow the existing mutable
 Ubuntu 26.04 runner unavailable-integrity/manual-review boundary.
 Historical native evidence stays immutable. Focused fake controls establish only
 source behavior; independent review and final complete gates remain required.
+
+## Schema 4: independent AppArmor prerequisite observations
+
+Issue #306 adds `observations.apparmor`; emitted manifests, including unavailable
+and cancellation envelopes, now use schema 4. Existing observation fields,
+whole-inventory refusal and validated failure context retain their behavior.
+Historical schemas and artifacts remain unchanged. No workflow caller, gate,
+permission, dependency, operational pin or Renovate ownership changes.
+
+The independent group reads exactly these fixed paths as data:
+
+| Field | Path | Published values |
+| --- | --- | --- |
+| `enabled` | `/sys/module/apparmor/parameters/enabled` | `Y`, `N` |
+| `restrict_unprivileged_userns` | `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` | `1`, `0` |
+| `namespace_mask` | `/sys/kernel/security/apparmor/features/namespaces/mask` | `present`, `absent` (exact `userns_create` token) |
+| `policy_v9` | `/sys/kernel/security/apparmor/features/policy/versions/v9` | `yes`, `no` |
+| `parser` | `/usr/sbin/apparmor_parser` | regular-file metadata and SHA-256 |
+| `abi_4_0` | `/etc/apparmor.d/abi/4.0` | regular-file metadata and SHA-256 |
+
+Feature reads allow one trailing newline, with a 128-byte cap. The scalar
+`enabled`, `restrict_unprivileged_userns` and `policy_v9` fields retain their
+closed exact values. `namespace_mask` instead tests whitespace-token membership,
+as the submitted helper does: a bounded single-line ASCII list consists of
+lowercase identifier tokens (`[a-z][a-z0-9_]*`) separated by spaces or tabs,
+with optional leading/trailing spaces/tabs and one optional final newline.
+An exact `userns_create` token in any position reports `observed / present`;
+a well-formed list without it reports `observed / absent`, including near misses
+such as `userns_create_extra`. Unknown tokens never leave the collector, either
+as text or a digest. Empty lists, embedded/repeated newlines, CR/other controls,
+non-ASCII bytes and invalid token syntax remain unavailable; this framing is
+deliberately stricter than the helper's general byte whitespace splitter.
+Unknown scalar, empty, binary or otherwise malformed values report
+`unavailable / invalid_metadata` without raw data or its digest. Oversized fields
+report `unavailable / output_overflow`. Negative closed values are observations,
+not compatibility decisions. Feature pseudo-files may advertise zero or page-sized
+lengths: content is bounded independently of their advertised size. The parser
+and ABI retain the existing 2 MiB per-file limit and length equality check.
+All reads share the existing 8 MiB cumulative budget and 45-second deadline.
+If a field exceeds its own cap, later fields can still be observed within the
+shared allowance. At exactly 8 MiB the collector may check for end of input.
+A single additional byte triggers `output_overflow` for the entire collection
+and prevents further source reads or child queries.
+The same held no-follow descriptor walk, root ownership, mode, regular-file,
+single-link and post-read stability checks apply. New leaf symlinks are refused,
+never followed or described; deeper custody components extend through
+`ancestor_7`. Missing files report `unavailable / source_missing`; unreadable
+files retain closed custody guard/category detail, including permission denial.
+Each missing or refused fact is independent and makes the receipt partial.
+
+`parser_package_version` uses a separate fixed `dpkg-query --show apparmor`
+with the existing format, command limits and strict metadata parser. Only
+AppArmor rows are accepted; an installed, non-reinstreq install/hold state is
+required. It reports the full package version and architecture with provenance
+`installed_apparmor_package_metadata`. Missing/noninstalled rows, malformed
+metadata, missing tools and timeouts remain explicit unavailable outcomes.
+It never salvages rows from the original inventory. Thus an empty version on an
+unrelated not-installed row still refuses that entire inventory while these
+new facts remain available.
+
+In schema 4, the package database could not prove the parser executable's own
+version or its ownership/content relationship to a package: `executable_version`
+was `not_established`. The parser was hashed as data without execution.
+No policy compilation, loading, installation or host mutation
+occurs. No kernel release, effective profile, daemon identity or native effect
+is inferred. Global cancellation, budget exhaustion or unsafe command completion
+still fail closed under the existing envelope rules. A fresh protected-main
+artifact and independent review are needed to establish actual hosted facts;
+ordinary fake regressions establish only collector behavior. Admission remains
+`unadmitted`.
+
+## Schema 5: held executable version and local package records
+
+Issue #308 adds independent `parser_version`, `parser_package_owner`,
+`parser_package_checksum` and `parser_diversion` records in `observations.apparmor`.
+All envelopes use schema 5. The package version record drops schema 4's
+`executable_version: not_established`; executable observations have their own
+record and never inherit a package version. Historical artifacts remain unchanged.
+
+After hashing the fixed `/usr/sbin/apparmor_parser`, the collector retains its
+original no-follow regular-file descriptor and the entire directory chain while
+running only `--version` through that descriptor (`/proc/self/fd/N`). The original
+file and named path must still match their metadata after execution. File change
+refuses both the hash and version; the collector never executes a replacement.
+The command receives the existing fixed PATH/C locale environment, empty stdin,
+the existing timeout wrapper and capture limits. The child receives Linux
+`no_new_privs` before exec, including the timeout wrapper. Root, mismatched real/
+effective/saved identities, any effective/permitted/inheritable capability,
+set-ID executable, file capability or inaccessible capability metadata refuses
+the version query. No escalation, policy compilation/loading, service operation,
+package installation or new workflow authority is introduced.
+
+Only an ASCII `AppArmor parser version` line with two to four bounded numeric
+components is published, with provenance
+`unverified_installed_executable_observation`. Optional bounded printable trailing
+lines are validated then discarded. Malformed output, timeout, unsafe context
+or missing executable reports unavailability. This self-report can be admissible
+even when archive provenance is unresolved or a local checksum differs. It does
+not establish publisher identity, warning semantics, ABI compatibility or native
+qualification. The trusted installed system file remains an unverified observation.
+
+Local provenance reads only `/var/lib/dpkg/info/apparmor.list` and
+`apparmor.md5sums`, their separately fixed `:amd64` alternatives, and
+`/var/lib/dpkg/diversions`, through the same guarded reader. No path from these
+records is opened or executed. Exactly one plain or architecture-qualified
+record is required per fact; ambiguous records refuse. Ownership reports only
+whether this AppArmor package list records the exact parser path; `not_recorded`
+does not prove another package owns it or that it is unowned. The legitimate
+package path alias `/sbin/apparmor_parser` is accepted as an exact declaration,
+without traversing `/sbin`. No substring, basename or arbitrary normalization
+is accepted. This finite observation does not scan every installed package.
+
+All three database formats validate every literal LF-delimited row before
+publishing a fact; CR, NUL, DEL, other controls and malformed unrelated rows
+make that fact unavailable. Package-list and diversion paths must be absolute;
+checksum paths must be relative. `/.` and names containing spaces are preserved
+as recorded, without normalization. A diversion package is a syntactically valid
+lowercase Debian package name (optionally architecture-qualified), or the literal
+local marker `:`. Rejected records never suppress independent facts.
+
+Checksum comparison uses the exact path's single recorded MD5 against the bytes
+of the same stable parser whose SHA-256 is published. Only `match` or `mismatch`
+and the algorithm escape, never the database digest or raw records. MD5 here is
+an installed-record comparison, not an integrity/authenticity claim. Diversions
+are parsed as complete three-line records and publish only `none`, `local` or
+`package` for registrations involving the exact path or fixed alias; destination
+and package text never escape. Missing, malformed or unsafe database files leave
+that fact unavailable without hiding a separately admissible version or hash.
+Conversely, unavailable version output does not erase local provenance.
+
+Every read and both captured command streams share the original 8 MiB allowance;
+new database reads retain the 2 MiB file cap. Exactly reaching a byte cap still
+allows EOF; the first additional byte refuses. The original 45-second deadline,
+per-child timeout/kill fallback, private raw files, cancellation and cleanup
+rules remain. Unsafe child completion and cumulative exhaustion retain global
+refusal. Ordinary inert fixture tests establish collector behavior only; fresh
+protected-main collection and independent artifact review remain pending.

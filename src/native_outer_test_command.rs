@@ -228,7 +228,7 @@ fn real_builder_crosses_scrubbed_privilege_timer_and_fixed_bridge_without_a_runt
                     "GITHUB_WORKFLOW_REF" => {
                         "Strukturpiloten/docker-lens/.github/workflows/check.yml@refs/heads/main"
                     }
-                    "ImageOS" => "ubuntu24",
+                    "ImageOS" => "ubuntu26",
                     "ImageVersion" => "20261020.1.0",
                     _ => "",
                 }

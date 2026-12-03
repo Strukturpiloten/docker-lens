@@ -5,20 +5,20 @@ root-owned transient state, and no recovery from uncertain policy mutations.
 The original caller's root timeout/process group owns every child invocation.
 """
 
-from contextlib import contextmanager
 import fcntl
 import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import signal
 import stat
 import sys
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
-from native_outer_diagnostic_capture import Cancelled, Cancellation, CaptureContext
+from native_outer_diagnostic_capture import Cancellation, Cancelled, CaptureContext
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = Path("/run")
@@ -43,6 +43,7 @@ ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"}
 NONCE = re.compile(r"[0-9a-f]{32}")
 CID = re.compile(r"[0-9a-f]{64}")
 PIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:-]+@sha256:[0-9a-f]{64}")
+UPSTREAM_SYSTEMD_FIXTURE = "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless"
 STAGES = frozenset({"admission", "custody", "kernel_enabled", "userns_restriction",
                     "kernel_features", "parser_version", "compile", "load",
                     "daemon_binding", "effective_label", "absence", "unload"})
@@ -53,6 +54,7 @@ RECEIPT_KEYS = frozenset({"schema", "prerequisite", "outcome", "candidate", "lab
                           "parser_sha256", "abi_sha256", "parser_version", "cleanup"})
 NATIVE_CONSUMER = "dockerlens-native"
 BOX_CONSUMER = "boxferry-reviewed-docker-consumer"
+PARSER_VERSIONS = {NATIVE_CONSUMER: "5.0.2", BOX_CONSUMER: "4.0.1"}
 BOX_RECEIPT_KEYS = RECEIPT_KEYS | {"consumer", "workflow_run", "attempt"}
 
 
@@ -73,8 +75,7 @@ def need(condition):
 
 def consumer_mode(environment):
     expected = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-                "RUNNER_OS": "Linux", "GITHUB_REF": "refs/heads/main",
-                "ImageOS": "ubuntu24"}
+                "RUNNER_OS": "Linux", "GITHUB_REF": "refs/heads/main"}
     workflows = {
         "Strukturpiloten/docker-lens/.github/workflows/check.yml@refs/heads/main": "push",
         "Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main": "workflow_dispatch",
@@ -89,11 +90,13 @@ def consumer_mode(environment):
     if not common:
         return None
     if (environment.get("GITHUB_REPOSITORY") == "Strukturpiloten/docker-lens"
+            and environment.get("ImageOS") == "ubuntu26"
             and environment.get("GITHUB_JOB") == "native-conformance"
             and environment.get("GITHUB_WORKFLOW_REF") in workflows
             and environment.get("GITHUB_EVENT_NAME") == workflows[environment["GITHUB_WORKFLOW_REF"]]):
         return NATIVE_CONSUMER
     if (environment.get("GITHUB_REPOSITORY") == "Strukturpiloten/boxferry"
+            and environment.get("ImageOS") == "ubuntu24"
             and environment.get("GITHUB_JOB") == "lanes"
             and environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and environment.get("GITHUB_WORKFLOW_REF") ==
@@ -132,8 +135,12 @@ def file_record(value):
 
 
 def validate_receipt(value, candidate, *, require_verified=False, consumer=NATIVE_CONSUMER,
-                     workflow_run=None, attempt=None):
+                     workflow_run=None, attempt=None, historical=False):
     need(consumer in (NATIVE_CONSUMER, BOX_CONSUMER))
+    # Historical native schema-1 records remain interpretable as data only.
+    # Ordinary CLI acceptance never selects this legacy interpretation.
+    need(type(historical) is bool and (not historical or consumer == NATIVE_CONSUMER))
+    parser_version = "4.0.1" if historical else PARSER_VERSIONS[consumer]
     keys = BOX_RECEIPT_KEYS if consumer == BOX_CONSUMER else RECEIPT_KEYS
     need(type(value) is dict and set(value) == keys
          and type(value["schema"]) is int and value["schema"] == 1
@@ -142,7 +149,7 @@ def validate_receipt(value, candidate, *, require_verified=False, consumer=NATIV
          and value["outcome"] in ("verified", "incomplete")
          and value["candidate"] == candidate and re.fullmatch(r"[0-9a-f]{40}", candidate) is not None
          and value["label"] in ("verified", "unverified")
-         and value["parser_version"] in ("4.0.1", "unverified")
+         and value["parser_version"] in (parser_version, "unverified")
          and value["cleanup"] in ("removed", "not_loaded")
          and all(digest(value[key]) for key in ("profile_sha256", "parser_sha256", "abi_sha256")))
     if consumer == BOX_CONSUMER:
@@ -151,7 +158,7 @@ def validate_receipt(value, candidate, *, require_verified=False, consumer=NATIV
                      for item in (workflow_run, attempt))
              and value["workflow_run"] == workflow_run and value["attempt"] == attempt)
     need((value["cleanup"] != "not_loaded" or value["label"] == "unverified")
-         and (value["cleanup"] != "removed" or value["parser_version"] == "4.0.1"))
+         and (value["cleanup"] != "removed" or value["parser_version"] == parser_version))
     verified = value["label"] == "verified" and value["cleanup"] == "removed"
     need((value["outcome"] == "verified") == verified)
     need(not require_verified or verified)
@@ -364,7 +371,7 @@ class RunnerProfile:
         need(value["load"] in ("never", "prepared", "intent", "loaded", "unload_intent", "removed")
              and value["create"] in ("never", "intent", "recorded")
              and value["label"] in ("unverified", "verified")
-             and (value["load"] == "never" or value["parser_version"] == "4.0.1"))
+             and (value["load"] == "never" or value["parser_version"] == PARSER_VERSIONS[self.consumer]))
         if value["create"] == "never":
             need(value["cid"] == "" and value["label"] == "unverified")
         elif value["create"] == "intent":
@@ -441,8 +448,10 @@ class RunnerProfile:
             need(read_path(Path("/sys/kernel/security/apparmor/features/policy/versions/v9"), 16) == b"yes\n")
             self.stage = "parser_version"
             version = self.parser("--version").decode("ascii")
-            need(re.fullmatch(r"AppArmor parser version 4\.0\.1\n[^\x00]{0,4096}", version) is not None)
-            self.state["parser_version"] = "4.0.1"
+            parser_version = PARSER_VERSIONS[self.consumer]
+            need(re.fullmatch("AppArmor parser version " + re.escape(parser_version)
+                              + r"\n[^\x00]{0,4096}", version) is not None)
+            self.state["parser_version"] = parser_version
             need(not loaded(profile))
             self.stage = "compile"
             self.parser("--skip-kernel-load")
@@ -512,6 +521,13 @@ class RunnerProfile:
             need(self.state["load"] == "loaded" and self.state["create"] == "recorded")
             before = self.snapshot()
             self.stage = "effective_label"
+            # The launch seam selects the baked systemd default for this
+            # fixture family in each held owner layout. Both snapshots bind
+            # the full pinned image and owner to the recorded creation CID.
+            scope = f"/system.slice/docker-{self.state['cid']}.scope"
+            if self.state["image"].partition(":")[0] == UPSTREAM_SYSTEMD_FIXTURE:
+                scope += "/init.scope"
+            expected_cgroup = f"0::{scope}\n".encode("ascii")
             process = os.open(f"/proc/{before[0]}", os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
                 ticks = process_ticks(process, before[0])
@@ -519,7 +535,7 @@ class RunnerProfile:
                 label = process_label(process)
                 need(self.snapshot() == before and process_ticks(process, before[0]) == ticks
                      and process_read(process, "cgroup") == cgroup
-                     and cgroup == f"0::/system.slice/docker-{self.state['cid']}.scope\n".encode("ascii")
+                     and cgroup == expected_cgroup
                      and process_label(process) == label
                      and label == (self.state["profile"] + " (unconfined)\n").encode("ascii"))
             finally:

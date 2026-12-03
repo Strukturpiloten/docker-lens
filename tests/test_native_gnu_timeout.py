@@ -133,7 +133,8 @@ class GNUTimeoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="timer-invalid-selection-") as tmp:
             fixture = Path(tmp)
             selector = fixture / "native_gnu_timeout.py"
-            selector.write_text('#!/bin/sh\nprintf "%s" "$SELECTED"\nexit "$SELECTION_STATUS"\n')
+            selector.write_text('#!/usr/bin/python3 -I\nimport os\nprint(os.environ["SELECTED"], end="")\n'
+                                'raise SystemExit(int(os.environ["SELECTION_STATUS"]))\n')
             selector.chmod(0o700)
             sudo = fixture / "sudo"
             sudo.write_text('#!/bin/sh\nprintf "<%s>\\n" "$@" >> "$RECORD"\nexit 1\n')
@@ -163,7 +164,7 @@ class GNUTimeoutTests(unittest.TestCase):
                             RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Linux", GITHUB_REF="refs/heads/main",
                             GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY="Strukturpiloten/docker-lens",
                             GITHUB_WORKFLOW_REF="Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main",
-                            ImageOS="ubuntu24", ImageVersion="20261020.1.0")
+                            ImageOS="ubuntu26", ImageVersion="20261020.1.0")
                         result = subprocess.run(["/bin/bash", "-c", body, "timer-test", str(root), tmp],
                             env=environment, capture_output=True, text=True, timeout=5, check=False)
                         accepted = status == 0 and selected in ("/usr/bin/timeout", "/usr/bin/gnutimeout")

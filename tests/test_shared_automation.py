@@ -739,7 +739,7 @@ class SharedAutomationTests(unittest.TestCase):
         for task, engine in (("setup-tools", "podman"), ("setup-tools-hosted", "docker")):
             self.assertIn(engine, self.policy.tasks[task].commands[0])
 
-    def test_only_the_five_qualified_native_fixture_tuples_are_excluded(self) -> None:
+    def test_only_the_five_native_fixture_tuples_are_excluded(self) -> None:
         rules = json.loads((ROOT / "renovate.json").read_text())["packageRules"]
         native_rules = [
             rule
@@ -756,9 +756,9 @@ class SharedAutomationTests(unittest.TestCase):
             set(fixed["matchPackageNames"]),
             {
                 "ghcr.io/strukturpiloten/docker-29-rootful",
-                "ghcr.io/strukturpiloten/docker-29-rootless",
+                "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless",
                 "ghcr.io/strukturpiloten/docker-debian-11-rootful",
-                "ghcr.io/strukturpiloten/docker-debian-11-rootless",
+                "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless",
                 "docker.io/library/busybox",
             },
         )
@@ -1098,7 +1098,17 @@ for(const file of files){
  const dependencies=effective.customManagers.flatMap(manager=>
  manager.managerFilePatterns.some(p=>new RegExp(p.slice(1,-1)).test(file))?
  (extract(content,file,manager)||{deps:[]}).deps:[]);
- if(file==='scripts/native-conformance.sh')assert.equal(dependencies.length,5);
+ if(file==='scripts/native-conformance.sh'){
+  assert.equal(dependencies.length,5);
+  assert.equal(new Set(dependencies.map(dep=>dep.depName)).size,5);
+  for(const dep of dependencies){
+   assert(content.includes("='"+dep.depName+':'+dep.currentValue+'@'+dep.currentDigest+"'"));
+   const policy=await applyPackageRules({...effective,...dep,manager:'regex',
+    packageName:dep.depName,packageFile:file,updateType:'digest'});
+   assert.equal(policy.enabled,false);
+   assert.equal(policy.groupName,'DockerLens native conformance images');
+  }
+ }
  if(file==='.github/automation.json')assert.equal(dependencies.length,1);
  pins+=dependencies.length;
 }
@@ -1197,13 +1207,15 @@ for(const [dep,age] of [[{manager:'cargo',datasource:'crate',packageName:'serde_
  assert.equal(policy.automerge,true);assert.equal(policy.dependencyDashboardApproval,false);
  assert.equal(policy.minimumReleaseAge,age);
 }
-const native=await applyPackageRules({...effective,manager:'regex',datasource:'docker',
- depName:'ghcr.io/strukturpiloten/docker-29-rootful',packageName:'ghcr.io/strukturpiloten/docker-29-rootful',
- packageFile:'scripts/native-conformance.sh',updateType:'digest'});
-assert.equal(native.enabled,false);
 for (const [name,file] of [
  ['ghcr.io/strukturpiloten/docker-29-rootful-extra','scripts/native-conformance.sh'],
  ['ghcr.io/strukturpiloten/docker-29-rootful','scripts/other-tool.sh'],
+ ['ghcr.io/strukturpiloten/docker-debian-11-rootless','scripts/native-conformance.sh'],
+ ['ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless-extra','scripts/native-conformance.sh'],
+ ['ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless','scripts/other-tool.sh'],
+ ['ghcr.io/strukturpiloten/docker-29-rootless','scripts/native-conformance.sh'],
+ ['ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless-extra','scripts/native-conformance.sh'],
+ ['ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless','scripts/other-tool.sh'],
  ['ghcr.io/renovatebot/renovate','automation/renovate-runtime.json'],
  ['docker.io/library/alpine','scripts/native-conformance.sh']]) {
  const policy=await applyPackageRules({...effective,manager:'regex',datasource:'docker',

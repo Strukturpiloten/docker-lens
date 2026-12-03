@@ -62,7 +62,7 @@ class ObservationDiagnosticsTests(unittest.TestCase):
         peer.update(schema_version=1, kind="local-root-dockerd-observation", socket=CANARY, executable=CANARY)
         raw = json.dumps(peer).encode()
         with tempfile.TemporaryDirectory() as directory:
-            args = ["runtime-receipt", str(Path(directory) / "outer-runtime.json"), "29.8.1", "29.8.1", "20261020.1.0", "/var/lib/docker"]
+            args = ["runtime-receipt", str(Path(directory) / "outer-runtime.json"), "29.8.1", "29.8.1", "20261020.1.0", "/var/lib/docker", "ubuntu-26.04"]
             self.failure(self.invoke(args, b"{}"), "receipt", "receipt-input")
             changed = list(args)
             changed[2] = CANARY
@@ -99,7 +99,8 @@ class ShellPreflightDiagnosticsTests(unittest.TestCase):
     BODY = '''native_outer_engine=docker
 native_outer_privilege=()
 native_outer_directory=/private/held-run
-ImageOS=ubuntu24
+GITHUB_REPOSITORY=Strukturpiloten/docker-lens
+ImageOS=ubuntu26
 ImageVersion=20261020.1.0
 [[ $MOCK_STAGE != runner-image ]] || ImageVersion=protected-canary
 native_outer_command() {

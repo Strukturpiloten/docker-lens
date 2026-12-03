@@ -15,12 +15,13 @@
   external network and volume prerequisites as inert data. Review the
   [complete artifact](docs/complete-artifact.md) to retain its prerequisite and
   operation ordering. Request-only bytes omit the prerequisites.
-- Finite rootless PIDs settings can produce a typed unresolved destination
-  prerequisite. Use `RenderedArtifact::destination_pids_prerequisites()` and
-  assess against a caller-selected destination capture. Compatible reported
-  metadata leaves delegation and enforcement unverified. Use
-  `ResourceSupportObservation::missing(observation_id)` when no support was
-  observed. See the [destination contract](docs/destination-pids-prerequisite.md).
+- Finite rootless PIDs settings require `Capability::PidsLimit`, which all
+  four reviewed profiles withhold. Where the capability is admitted, rendering
+  a finite limit adds a typed unresolved destination prerequisite. Use
+  `RenderedArtifact::destination_pids_prerequisites()` and assess against a
+  caller-selected destination capture. Compatible reported metadata leaves
+  delegation and enforcement unverified. See the
+  [destination contract](docs/destination-pids-prerequisite.md).
 - Rust 1.98.1 is the minimum, up from 1.85.0. The exact `serde_json`
   requirement changes from `=1.0.149` to `=1.0.154`. If your manifest excludes
   1.0.154, update its constraint and regenerate the lockfile.
@@ -29,13 +30,50 @@
 
 | Changed contract | Migration |
 | --- | --- |
-| Additional fields on public structs | Supply `Operation.action` with `Create` or `RequireExisting` as appropriate. Give `ContainerIntent` explicit `settings` and `networks`. Update hand-built `DecodedInventory`, `DecodedVersion`, `ContainerObservation`, `NetworkAttachment`, `NetworkObservation`, `VolumeObservation` and `MountObservation` literals for the new fields. Prefer decoded observations and retain missing facts when constructing test inputs. |
-| Enum numeric casts | Ordinals changed on `Capability`, `FieldPath`, `IntentError`, `PlanningError` and `TargetField`. Map named variants explicitly when assigning application values. Decode stored old ordinals using the 0.1.0 mapping before migrating data. |
+| Additional fields on public structs | Supply `Operation.action` with `Create` or `RequireExisting` as appropriate. Give `ContainerIntent` explicit `settings` and `networks`. Update hand-built `DecodedInventory`, `ContainerObservation`, `NetworkAttachment`, `NetworkObservation`, `VolumeObservation` and `MountObservation` literals for the new fields. Prefer decoded observations and retain missing facts when constructing test inputs. |
+| Resource support on decoded versions | Use the decoder for captured reports. When constructing `DecodedVersion` by hand, set the new `resource_support` field using the same observation ID as the inventory and daemon facts. |
+| Enum numeric casts | Numeric cast values changed on the fieldless enums `Capability`, `IntentError` and `TargetField`. Map named variants explicitly when assigning application values. Decode stored old ordinals using the 0.1.0 mapping before migrating data. |
 | Network resource shape | Construct and match `TargetResource::Network(NetworkIntent)`. Provide its role and `NetworkSource::Create` or `NetworkSource::External`. Review an external network as a destination prerequisite. |
 | Volume resource labels | Supply `labels` when constructing `TargetResource::Volume`, using an empty vector when none are authored. Match the field when you need it or use `..`. |
 | New variants on exhaustive enums | Update matches on `Selector`, `MountSource`, `Capability`, `TargetField`, `FieldPath`, `TargetResource`, `AcquisitionError`, `IntentError` and `PlanningError`. In particular, handle `ExternalVolume` as an existing-resource requirement and `Tmpfs` as a separate mount source. |
-| Healthcheck accessor | Replace `Healthcheck::command()` with `Healthcheck::test()`. Match `HealthTest::Exec`, `Shell` and `Disabled`; only the exec form is an argument vector. |
+| Healthcheck accessor | Replace `target::Healthcheck::command()` with `target::Healthcheck::test()`. Match `HealthTest::Exec`, `Shell` and `Disabled`; only the exec form is an argument vector. |
 | Container network field | Replace `ContainerIntent.network` with `networks`, a collection of `NetworkAttachmentIntent` values. Preserve each attachment's identity, aliases and requested addresses. |
+| Container ports | Convert each fixed `PortBinding` with `PortPublication::from` to preserve its port numbers and protocol with an unspecified host IP. |
+| Container entrypoint and command | Use `ImageCommand::Inherit` for the previous `None` and `ImageCommand::Exec` for the previous argument vector. |
+
+The published 0.1.0 API had no resource-support types. If your application
+already retains memory and swap reports, carry their values, availability, and
+origin into the new field. Start with
+`ResourceSupportObservation::missing(observation_id)` if you have no reports.
+When you have only memory and swap reports, the PIDs limit and cgroup fields
+can stay missing.
+
+```rust
+use docker_lens::{
+    observation::Observed,
+    resource_support::ResourceSupportObservation,
+    version::ObservationId,
+};
+
+fn resource_support(
+    observation_id: ObservationId,
+    memory_limit: Observed<bool>,
+    swap_limit: Observed<bool>,
+) -> ResourceSupportObservation {
+    ResourceSupportObservation {
+        memory_limit,
+        swap_limit,
+        ..ResourceSupportObservation::missing(observation_id)
+    }
+}
+```
+
+Use `assess(observation_id)` to interpret these reports within their scope.
+Callers upgrading from an unreleased development revision that constructed
+either resource-support struct must account for the new `pids_limit`,
+`cgroup_driver` and `cgroup_version` fields. Prefer `assess` over constructing
+`ResourceSupportAssessment` by hand. For synthetic assessments, use each
+field's typed `Unknown` variant when its report is unavailable.
 
 Native proof and failure-context sources cover configured lifecycle, identity,
 network, PIDs, nofile, device, memory, capability and logging cases. Source

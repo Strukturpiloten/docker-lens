@@ -393,9 +393,12 @@ def publish(directory, value, run, candidate, backend, host=False):
 
 
 def admitted(environment):
+    image_os = {"Strukturpiloten/docker-lens": "ubuntu26",
+                "Strukturpiloten/boxferry": "ubuntu24"}.get(environment.get("GITHUB_REPOSITORY"))
+    need(image_os is not None)
     need(all(environment.get(key) == value for key, value in {
         "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
-        "GITHUB_REF": "refs/heads/main", "ImageOS": "ubuntu24"}.items())
+        "GITHUB_REF": "refs/heads/main", "ImageOS": image_os}.items())
          and environment.get("GITHUB_EVENT_NAME") in {"push", "workflow_dispatch"}
          and re.fullmatch(r"[0-9]{8}\.[0-9]+\.[0-9]+", environment.get("ImageVersion", "")) is not None)
     repository, workflow = environment.get("GITHUB_REPOSITORY"), environment.get("GITHUB_WORKFLOW_REF", "")

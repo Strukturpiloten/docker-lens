@@ -627,6 +627,7 @@ class NativeEvidenceTests(unittest.TestCase):
         version = {"Version": "29.8.1", "ApiVersion": "1.56", "MinAPIVersion": "1.44"}
         cases = (
             {"image": IMAGE.replace("docker-29-rootful", "docker-29-rootless")},
+            {"image": IMAGE.replace("docker-29-rootful", "docker-29-8-1-conformance-rootless")},
             {"sha": "invalid"},
             {"mode": "rootless"},
             {"package": "unexpected"},
@@ -641,7 +642,7 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertFalse(path.exists())
 
     def test_debian_package_is_exact_and_private_fields_stay_private(self) -> None:
-        image = ("ghcr.io/strukturpiloten/docker-debian-11-rootless:v1.0.0@sha256:"
+        image = ("ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:"
                  + "c" * 64)
         version = {"Version": "20.10.5+dfsg1", "ApiVersion": "1.41",
                    "MinAPIVersion": "1.12", "Private": "protected-secret"}
@@ -654,6 +655,12 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(evidence["debian_docker_package"], "20.10.5+dfsg1-1+deb11u2")
         self.assertEqual(evidence["acquisition_api"], "1.41")
         self.assertNotIn("protected-secret", path.read_text(encoding="utf-8"))
+        rejected, absent = self.run_emit(
+            version, image=image, lane="debian11-rootful", mode="rootful",
+            package="20.10.5+dfsg1-1+deb11u2",
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(absent.exists())
         result, path = self.run_emit(
             version, image=image, lane="debian11-rootless", mode="rootless",
             package="20.10.5+dfsg1-1+deb11u4",
@@ -717,31 +724,38 @@ class NativeEvidenceTests(unittest.TestCase):
     def test_prerequisite_raw_groups_are_exact_on_all_four_lane_identities(self) -> None:
         self.assertEqual(len(EXPECTED_RAW_SHAPES), 25)
         self.assertEqual(sum(map(len, EXPECTED_RAW_SHAPES.values())), 40)
-        for family, release, api, minimum, package in (
-            ("upstream", "29.8.1", "1.56", "1.44", ""),
-            ("debian11", "20.10.5+dfsg1", "1.41", "1.12", "20.10.5+dfsg1-1+deb11u2"),
+        for lane, image_tag in (
+            ("upstream-rootful", "docker-29-rootful:v29.8.1"),
+            ("upstream-rootless", "docker-29-8-1-conformance-rootless:v29.8.1"),
+            ("upstream-rootless", "docker-29-rootless:v29.8.1"),
+            ("debian11-rootful", "docker-debian-11-rootful:v1.0.0"),
+            ("debian11-rootless", "docker-debian-11-conformance-rootless:v1.0.0"),
+            ("debian11-rootless", "docker-debian-11-rootless:v1.0.0"),
         ):
-            for mode in ("rootful", "rootless"):
-                image_family, tag = ("29", "v29.8.1") if family == "upstream" else ("debian-11", "v1.0.0")
-                image = f"ghcr.io/strukturpiloten/docker-{image_family}-{mode}:{tag}@sha256:" + "b" * 64
-                lane = f"{family}-{mode}"
-                with self.subTest(lane=lane):
-                    result, path = self.run_emit({
-                        "Version": release, "ApiVersion": api, "MinAPIVersion": minimum,
-                    }, lane=lane, mode=mode, image=image, package=package)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    record = json.loads(path.read_text(encoding="utf-8"))
-                    self.assertEqual(record["candidate_sha"], SHA)
-                    self.assertEqual(record["lane"], lane)
-                    self.assertEqual(record["expected_mode"], mode)
-                    self.assertEqual(record["engine_version"], release)
-                    self.assertEqual(record["rendering_api"], api)
-                    self.assertEqual(record["capability_outcome"], {
-                        capability: "available" for capability in EXPECTED_FUTURE_RAW_SHAPES
-                    })
-                    self.assertEqual(record["admitted_shapes"], EXPECTED_FUTURE_RAW_SHAPES)
-                    self.assertEqual(record["source_probes"], SOURCE_PROBES)
-                    self.assertEqual(record["identity_probes"], IDENTITY_PROBES)
+            mode = lane.rsplit("-", 1)[1]
+            release, api, minimum, package = (
+                ("20.10.5+dfsg1", "1.41", "1.12", "20.10.5+dfsg1-1+deb11u2")
+                if lane.startswith("debian11-") else ("29.8.1", "1.56", "1.44", "")
+            )
+            image = f"ghcr.io/strukturpiloten/{image_tag}@sha256:" + "b" * 64
+            with self.subTest(lane=lane, image_tag=image_tag):
+                result, path = self.run_emit({
+                    "Version": release, "ApiVersion": api, "MinAPIVersion": minimum,
+                }, lane=lane, mode=mode, image=image, package=package)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                record = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(record["candidate_sha"], SHA)
+                self.assertEqual(record["lane"], lane)
+                self.assertEqual(record["outer_image"], image)
+                self.assertEqual(record["expected_mode"], mode)
+                self.assertEqual(record["engine_version"], release)
+                self.assertEqual(record["rendering_api"], api)
+                self.assertEqual(record["capability_outcome"], {
+                    capability: "available" for capability in EXPECTED_FUTURE_RAW_SHAPES
+                })
+                self.assertEqual(record["admitted_shapes"], EXPECTED_FUTURE_RAW_SHAPES)
+                self.assertEqual(record["source_probes"], SOURCE_PROBES)
+                self.assertEqual(record["identity_probes"], IDENTITY_PROBES)
 
     def test_every_prerequisite_probe_is_required_before_any_manifest(self) -> None:
         version = {"Version": "29.8.1", "ApiVersion": "1.56", "MinAPIVersion": "1.44"}

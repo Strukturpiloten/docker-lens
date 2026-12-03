@@ -84,6 +84,18 @@ case $operation in
       trap native_outer_apparmor_wait_owner HUP INT TERM
     fi
     native_outer_create_daemon held ;;
+  create-paperless-daemon)
+    [[ $# == 1 ]] || refuse
+    run=$(native_outer_box_run) || refuse
+    # The create helper receives this array by name.
+    # shellcheck disable=SC2034
+    declare -A held=([name]="bf-docker-core-$run" [run]="$run" [owner_key]=io.boxferry.docker-core-run
+      [network]=podman [volume]="bf-docker-core-data-$run" [socket_dir]="$directory/socket"
+      [guest_dir]=/boxferry-core [lane]=upstream-rootless [image]="$1" [log_path]="$directory/outer.log")
+    native_outer_create_daemon held paperless ;;
+  box-systemd-ready)
+    [[ $# == 4 && $4 == /* && $4 != / ]] && cid "$1" && pin "$3" || refuse
+    native_outer_box_systemd_ready "$@" ;;
   prepare-data) [[ $# == 5 ]] || refuse; native_outer_prepare_data "$@" ;;
   check-mounts)
     [[ $# == 6 && $6 == /* && $6 != / ]] || refuse

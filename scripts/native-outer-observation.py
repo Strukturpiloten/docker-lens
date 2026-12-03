@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 import socket
 import stat
 import struct
 import sys
+from pathlib import Path
 
 LIMIT = 65536
 ID = re.compile(r"[0-9a-f]{64}")
@@ -228,7 +228,7 @@ def docker_peer(path, service):
         raise GroupRefused(group, "io" if isinstance(error, OSError) else "refused") from None
 
 
-def runtime_receipt(peer, path, client, server, image_version, storage_root):
+def runtime_receipt(peer, path, client, server, image_version, storage_root, runner):
     group = "receipt-input"
     try:
         # A fresh private observation for auditing, NEVER accepted as runtime/capture
@@ -238,12 +238,13 @@ def runtime_receipt(peer, path, client, server, image_version, storage_root):
              and peer["kind"] == "local-root-dockerd-observation" and peer["uid"] == peer["gid"] == 0)
         group = "receipt-versions"
         need(all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9_.-]+)?", version) for version in (client, server))
-             and re.fullmatch(r"[0-9]{8}\.[0-9]+\.[0-9]+", image_version) is not None)
+             and re.fullmatch(r"[0-9]{8}\.[0-9]+\.[0-9]+", image_version) is not None
+             and runner in ("ubuntu-26.04", "ubuntu-24.04"))
         group = "receipt-destination"
         destination = Path(path)
         need(destination.name == "outer-runtime.json" and destination.parent.is_dir() and not destination.parent.is_symlink())
         record = {"schema_version": 1, "kind": "test-only-outer-docker-prerequisite", "native_qualified": False,
-                  "runner": "ubuntu-24.04", "runner_image_version": image_version, "client_version": client,
+                  "runner": runner, "runner_image_version": image_version, "client_version": client,
                   "server_version": server, "storage_root": storage_root, "peer": peer}
         raw = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
         group = "receipt-publication"
@@ -351,16 +352,22 @@ def snapshot_image(value, identity=None):
     return reference
 
 
-def snapshot(value, image):
-    reference = snapshot_image(value)
+def image_digest(value, reference):
     repository, digest = reference.rsplit("@", 1)
     # RepoDigests omits an optional tag, but never a registry port/repository.
     head, separator, tail = repository.rpartition("/")
     repository = (head + separator if separator else "") + tail.split(":", 1)[0]
     expected = repository + "@" + digest
-    need(image.get("Id") == value["Image"] and type(image.get("RepoDigests")) is list
-         and all(type(item) is str for item in image["RepoDigests"])
-         and image["RepoDigests"].count(expected) == 1)
+    digests = value.get("RepoDigests")
+    need(type(digests) is list and all(type(item) is str for item in digests)
+         and digests.count(expected) == 1)
+    return digest
+
+
+def snapshot(value, image):
+    reference = snapshot_image(value)
+    need(image.get("Id") == value["Image"])
+    digest = image_digest(image, reference)
     name = value.get("Name")
     need(type(name) is str and name.startswith("/") and NAME.fullmatch(name[1:]) is not None
          and "ImageDigest" not in value)
@@ -423,11 +430,16 @@ def daemon_binding(value, engine, identity, name, owner, run, image):
 
 
 def image_config(value, mode):
-    need(mode in {"rootful", "rootless"})
-    destination = "/home/docker/.local/share/docker" if mode == "rootless" else "/var/lib/docker"
+    need(mode in {"rootful", "rootless", "rootless-systemd"})
+    destination = "/home/docker/.local/share/docker" if mode != "rootful" else "/var/lib/docker"
     volumes = value.get("Volumes")
     need(type(volumes) is dict and set(volumes) == {destination})
     need(value.get("User", "") in ({"docker", "1000", "1000:1000"} if mode == "rootless" else {"", "0", "0:0", "root"}))
+    if mode == "rootless-systemd":
+        need(value.get("User") == "0"
+             and value.get("Entrypoint") in (None, [])
+             and value.get("Cmd") == ["/usr/local/bin/start-conformance-systemd"]
+             and value.get("StopSignal") == "SIGRTMIN+3")
     return destination
 
 
@@ -438,6 +450,31 @@ def image_info(value):
     need(type(identity) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", identity) is not None
          and value.get("Os") == "linux" and value.get("Architecture") in {"amd64", "arm64"})
     return {"Id": identity, "Os": value["Os"], "Architecture": value["Architecture"]}
+
+
+def box_systemd_image(value, reference):
+    need(re.fullmatch(r"[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}", reference) is not None)
+    image_digest(value, reference)
+    config = value.get("Config")
+    need(type(config) is dict)
+    image_config(config, "rootless-systemd")
+    return image_info(value)["Id"]
+
+
+def box_systemd_container(value, engine, identity, run, reference, image_id, source, data_path):
+    daemon_binding(value, engine, identity, f"bf-docker-core-{run}", "io.boxferry.docker-core-run", run, reference)
+    actual_image = value.get("Image")
+    if type(actual_image) is str and ID.fullmatch(actual_image) is not None:
+        actual_image = "sha256:" + actual_image
+    state = value.get("State")
+    host = value.get("HostConfig")
+    namespace = {"podman": "CgroupMode", "docker": "CgroupnsMode"}[engine]
+    need(actual_image == image_id and type(state) is dict and state.get("Running") is True
+         and type(host) is dict and host.get("Privileged") is True
+         and host.get(namespace) == "private"
+         and not {"CgroupMode", "CgroupnsMode"}.issubset(host))
+    mounts(value, f"bf-docker-core-data-{run}", "/home/docker/.local/share/docker",
+           source, "/boxferry-core", data_path)
 
 
 def volume_path(value, name, owner, run):
@@ -524,11 +561,15 @@ def main(argv):
                 print(binding(value, *args))
             elif command == "daemon-binding" and len(args) == 6:
                 print(daemon_binding(value, *args))
+            elif command == "box-systemd-image" and len(args) == 1:
+                print(box_systemd_image(value, *args))
+            elif command == "box-systemd-container" and len(args) == 7:
+                box_systemd_container(value, *args)
             elif command == "image-config" and len(args) == 1:
                 print(image_config(value, *args))
             elif command == "mounts" and len(args) == 5:
                 mounts(value, *args)
-            elif command == "runtime-receipt" and len(args) == 5:
+            elif command == "runtime-receipt" and len(args) == 6:
                 runtime_receipt(value, *args)
             elif command == "observe" and len(args) in (2, 3):
                 need(len(args) == 2 or args[:2] == ["container", "podman"])

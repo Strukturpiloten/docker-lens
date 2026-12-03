@@ -40,8 +40,13 @@ daemon binding. Native and Box state cannot substitute for each other.
 Reuse the same finite ABI-4.0 `flags=(unconfined)`/`userns,` policy and original
 prepare/load/create/verify/cleanup operations, parser/ABI byte custody,
 read-only prerequisite refusal, exclusive locks, durable mutation intent,
-creation-bound kernel-label and exact host cgroup checks. Unknown creation or
-mutation completion retains custody; authenticated exact daemon absence is
+creation-bound kernel-label and exact host cgroup checks. For the upstream
+conformance systemd family, the Box creation uses the baked systemd launcher
+and the effective label check requires
+`/system.slice/docker-<cid>.scope/init.scope`. The original direct-launch
+family requires `/system.slice/docker-<cid>.scope`. The reviewed pin and
+creation binding select exactly one scope before the host readback.
+Unknown creation or mutation completion retains custody; authenticated exact daemon absence is
 required before unloading a used profile. No new image, dependency, pin,
 installation, native invocation, resource limit, timer, host policy/sysctl/service
 change, fallback or assertion exemption is introduced.

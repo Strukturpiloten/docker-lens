@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -1518,7 +1520,7 @@ native_outer_create_daemon held'''
                         "--label", "io.dockerlens.native-run=run", "--network", "owned-net",
                         "--privileged", "--pids-limit=512", "--memory=4g",
                     ]
-                    if lane == "debian11-rootful":
+                    if lane in ("debian11-rootful", "upstream-rootful"):
                         expected.append("--cgroupns=private")
                     if lane == "debian11-rootless":
                         expected.extend(("--oom-score-adj=0", "--security-opt", "apparmor=unconfined"))
@@ -1536,7 +1538,7 @@ native_outer_create_daemon held'''
                                          "--log-driver=json-file", "--log-opt", "max-size=1m",
                                          "--log-opt", "max-file=1"))
                     expected.extend(("--volume", mount, "--volume", f"{owned}/socket:/dockerlens-native", image))
-                    if lane == "debian11-rootful":
+                    if lane in ("debian11-rootful", "upstream-rootful"):
                         expected.extend(("/bin/sh", "-c", bootstrap, "dl-native-domain"))
                     expected.extend(("/usr/local/bin/start-dockerd", "--host=unix:///dockerlens-native/docker.sock"))
                     if lane == "debian11-rootless":
@@ -1914,6 +1916,15 @@ case "$command" in
       *) exit 4 ;;
     esac ;;
   pull) [[ $FAKE_NATIVE_FAULT != pull ]] ;;
+  image)
+    [[ $# == 4 && $1 == inspect && $2 == --format && $3 == '{{json .Config}}' ]] || exit 4
+    case "$4" in
+      ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:* |\\
+      ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:*@sha256:*) ;;
+      *) exit 4 ;;
+    esac
+    printf '%s\\n' '{"User":"0","Volumes":{"/home/docker/.local/share/docker":{}},"Entrypoint":null,"Cmd":["/usr/local/bin/start-conformance-systemd"],"StopSignal":"SIGRTMIN+3"}'
+    ;;
  run)
  prior=
  for item in "$@"; do
@@ -2052,7 +2063,7 @@ logs)
   *) exit 4 ;;
 esac
 """
-        for lane, fault in cases or (
+        selected_cases = cases or (
             ("debian11-rootful", "volume"),
             ("debian11-rootful", "pull"),
             ("debian11-rootful", "network_create"),
@@ -2093,35 +2104,66 @@ esac
             ("debian11-rootless", "sidecar_inspect_hang"),
             ("upstream-rootful", "network_inspect_partial"),
             ("upstream-rootless", "volume_inspect_partial"),
-        ):
-            with self.subTest(lane=lane, fault=fault), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                state = root / "state"
-                bin_dir = root / "bin"
-                state.mkdir()
-                (state / "foreign-resource").write_text("untouched")
-                bin_dir.mkdir()
-                self._tool(bin_dir, "sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n")
-                self._tool(bin_dir, "df",
-                           "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'"
-                           "\nprintf 'fake 100000000 1 100000000 1%% /tmp\n'\n")
-                self._tool(bin_dir, "podman", fake_podman)
-                # These cleanup fixtures do not test kernel preflight. Admit
-                # that single helper in the fake PATH, leaving every other
-                # Python helper on the real interpreter.
-                self._tool(bin_dir, "python3", "#!/bin/sh\n"
-                           "case \"$1\" in */native-bridge-prerequisite.py) "
-                           "echo DOCKERLENS_NATIVE_HOST_NETWORK:bridge_filter=ready; exit 0;; esac\n"
-                           "if [ \"${FAKE_NATIVE_FAULT:-}\" = sidecar_start_classifier_failure ] "
-                           "&& [ \"$1\" = -c ]; then "
-                           "echo private-canary; exit 87; fi\n"
-                           f'exec "{sys.executable}" "$@"\n')
-                # Keep the watchdog interval in its own shell. An external
-                # sleeper would retain the captured pipes after that shell exits.
-                # The private FIFO carries no data and read holds both ends.
-                os.mkfifo(state / "watchdog-clock", 0o600)
-                watchdog_fixture = root / "watchdog-clock.sh"
-                watchdog_fixture.write_text("""sleep() {
+        )
+
+        # Lexical owners drain admitted children before removing any fixture,
+        # including when unittest propagates an interrupt without doCleanups.
+        with ExitStack() as fixtures, ExitStack() as executors:
+            children = None
+            # Failfast retains the original stop-before-next-case boundary.
+            failfast = getattr(getattr(self._outcome, "result", None), "failfast", False)
+            serial_faults = {
+                "sidecar_health_dead", "sidecar_health_race",
+                "cancel_after_sidecar", "sidecar_inspect_hang",
+            }
+
+            def cleanup_if_remaining(lease):
+                if os.path.exists(lease.name):
+                    lease.cleanup()
+
+            def prepare_case(lane, fault):
+                fixture = fixtures.enter_context(ExitStack())
+                try:
+                    lease = tempfile.TemporaryDirectory()
+                    # Retry a failed disposal without losing its original
+                    # exception at the tagged context-exit observation point.
+                    fixture.callback(cleanup_if_remaining, lease)
+                    temporary = fixture.enter_context(lease)
+                    root = Path(temporary)
+                    state = root / "state"
+                    bin_dir = root / "bin"
+                    state.mkdir()
+                    (state / "foreign-resource").write_text("untouched")
+                    bin_dir.mkdir()
+                    self._tool(bin_dir, "sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n")
+                    self._tool(bin_dir, "df",
+                               "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'"
+                               "\nprintf 'fake 100000000 1 100000000 1%% /tmp\n'\n")
+                    self._tool(bin_dir, "podman", fake_podman)
+                    # These cleanup fixtures do not test kernel preflight. Admit
+                    # that single helper in the fake PATH, leaving every other
+                    # Python helper on the real interpreter.
+                    self._tool(bin_dir, "python3", "#!/bin/sh\n"
+                               "case \"$1\" in */native-bridge-prerequisite.py) "
+                               "echo DOCKERLENS_NATIVE_HOST_NETWORK:bridge_filter=ready; exit 0;; esac\n"
+                               # Record the fake store handoff without chowning it. Image config
+                               # still passes through the real closed metadata validator.
+                               "case \"$1:$2\" in */native-outer-observation.py:prepare-data) "
+                               "[ \"$#\" = 6 ] && [ \"$3\" = \"$FAKE_NATIVE_STATE\" ] && "
+                               "[ \"$4\" = \"$FAKE_NATIVE_STATE\" ] && [ \"$6\" = rootless ] || exit 2; "
+                               "read -r volume < \"$FAKE_NATIVE_STATE/expected-volume\" && "
+                               "[ \"$5\" = \"$volume\" ] && "
+                               "touch \"$FAKE_NATIVE_STATE/data-prepared\"; exit $?;; esac\n"
+                               "if [ \"${FAKE_NATIVE_FAULT:-}\" = sidecar_start_classifier_failure ] "
+                               "&& [ \"$1\" = -c ]; then "
+                               "echo private-canary; exit 87; fi\n"
+                               f'exec "{sys.executable}" "$@"\n')
+                    # Keep the watchdog interval in its own shell. An external
+                    # sleeper would retain the captured pipes after that shell exits.
+                    # The private FIFO carries no data and read holds both ends.
+                    os.mkfifo(state / "watchdog-clock", 0o600)
+                    watchdog_fixture = root / "watchdog-clock.sh"
+                    watchdog_fixture.write_text("""sleep() {
   if [[ ${FUNCNAME[1]:-} == watchdog && $# == 1 && $1 == 5 ]]; then
     local unused status=0
     read -r -t "$1" unused <> "$FAKE_NATIVE_STATE/watchdog-clock" || status=$?
@@ -2132,183 +2174,263 @@ esac
   fi
 }
 """, encoding="utf-8")
-                # This fake Podman fixture is local, not a native dispatch job.
-                env = {
-                    "BASH_ENV": str(watchdog_fixture),
-                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
-                    "FAKE_NATIVE_STATE": str(state),
-                    "FAKE_NATIVE_FAULT": fault,
-                    "TMPDIR": str(root),
-                }
-                command = ["bash", str(ROOT / "scripts/native-conformance.sh"), lane]
-                if fault == "cancel_after_sidecar":
-                    process = subprocess.Popen(
-                        command, env=env, stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, text=True,
-                    )
-                    deadline = time.monotonic() + 5
-                    while not (state / "sidecar").exists() and time.monotonic() < deadline:
-                        time.sleep(0.02)
-                    self.assertTrue((state / "sidecar").exists())
-                    process.terminate()
-                    stdout, stderr = process.communicate(timeout=15)
-                    result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
-                else:
-                    started = time.monotonic()
-                    result = subprocess.run(
-                        command, env=env, capture_output=True, text=True,
-                        timeout=25 if fault == "sidecar_inspect_hang" else 15,
-                        check=False,
-                    )
-                    if fault == "sidecar_inspect_hang":
-                        self.assertLess(time.monotonic() - started, 18)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn("native AppArmor experiment selection refused", result.stderr)
-                if fault == "run":
-                    self.assertTrue((state / "ran").exists())
-                if fault == "volume_inspect_partial":
-                    self.assertTrue((state / "volume_inspect_partial_reached").exists())
-                if fault in ("unexpected_mount", "legacy_podman_json", "log_registration_id", "log_registration_digest", "log_registration_missing_digest", "log_registration_path"):
-                    observed = json.loads((state / "registration-observed.json").read_text())
-                    self.assertEqual(observed["status"], "registered" if fault in ("unexpected_mount", "legacy_podman_json") else "prepared")
-                    self.assertIn("outer container has unexpected image or data-root volumes", result.stderr)
-                    self.assertFalse((state / "go-field-projection-rejected").exists())
-                container_unverified = fault in (
-                    "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
-                    "sidecar_identity_bad", "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial",
-                    "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang",
-                )
-                self.assertEqual((state / "volume").exists(), container_unverified or fault in (
-                    "volume", "volume_remains", "volume_inspect_partial", "volume_query_error"))
-                self.assertEqual((state / "container").exists(), fault in (
-                    "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial"))
-                self.assertEqual((state / "sidecar").exists(), fault in (
-                    "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
-                    "sidecar_identity_bad", "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang"))
-                self.assertEqual((state / "network").exists(), container_unverified or fault in (
-                    "network_create", "network_query_error", "network_remains", "network_inspect_partial"))
-                self.assertEqual((state / "foreign-resource").read_text(), "untouched")
-                if fault == "container_remains":
-                    self.assertTrue((state / "container_removal_attempted").exists())
-                if fault == "volume_remains":
-                    self.assertTrue((state / "volume_removal_attempted").exists())
-                if fault == "sidecar_remains":
-                    self.assertTrue((state / "sidecar_removal_attempted").exists())
-                if fault == "network_remains":
-                    self.assertTrue((state / "network_removal_attempted").exists())
-                if fault == "container_query_error":
-                    self.assertIn("role=container operation=retain category=presence_unknown", result.stderr)
-                if fault == "volume_query_error":
-                    self.assertIn("role=volume operation=retain category=presence_unknown", result.stderr)
-                if fault == "container_remains":
-                    self.assertIn("role=container operation=retain category=readback_unknown", result.stderr)
-                if fault == "volume_remains":
-                    self.assertIn("role=volume operation=retain category=readback_unknown", result.stderr)
-                if fault == "sidecar_remains":
-                    self.assertIn("role=sidecar operation=retain category=readback_unknown", result.stderr)
-                if fault == "sidecar_inspect_hang":
-                    self.assertIn("role=sidecar operation=retain category=identity_unknown", result.stderr)
-                    self.assertFalse((state / "sidecar_removal_attempted").exists())
-                    self.assertFalse((state / "network_removal_attempted").exists())
-                    self.assertFalse((state / "volume_removal_attempted").exists())
-                if fault == "network_remains":
-                    self.assertIn("role=network operation=retain category=readback_unknown", result.stderr)
-                for role in ("container", "sidecar", "network", "volume"):
-                    if fault == f"{role}_inspect_partial":
-                        category = "identity_unbound" if role == "volume" else "identity_unknown"
-                        self.assertIn(f"role={role} operation=retain category={category}", result.stderr)
-                        self.assertFalse((state / f"{role}_removal_attempted").exists())
-                    if fault == f"{role}_query_error":
-                        self.assertFalse((state / f"{role}_removal_attempted").exists())
-                if fault == "sidecar_health_dead":
-                    self.assertIn("DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_health", result.stderr)
-                if fault == "sidecar_health_race":
-                    self.assertTrue((state / "health-first").exists())
-                    self.assertNotIn("phase=sidecar_health", result.stderr)
-                if fault == "sidecar_exited_empty_ip":
-                    self.assertIn(
-                        "DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_state category=exited exit=nonzero",
-                        result.stderr,
-                    )
-                    self.assertNotIn("phase=attachment", result.stderr)
-                    self.assertFalse((state / "health-attempted").exists())
-                    self.assertIn("phase=sidecar_failure category=applet_missing source=logs_query", result.stderr)
-                if fault == "sidecar_write_failed":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=write_failed",
-                        result.stderr,
-                    )
-                if fault == "sidecar_httpd_failed":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=unknown",
-                        result.stderr,
-                    )
-                if fault == "sidecar_conflicting_state_error":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=bind_error",
-                        result.stderr,
-                    )
-                    self.assertTrue((state / "state_error_inspected").exists())
-                if fault == "sidecar_logs_query_error":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=unknown",
-                        result.stderr,
-                    )
-                if fault == "sidecar_state_error_field":
-                    self.assertIn(
-                        "phase=sidecar_failure category=bind_error source=state_error write_stage=unknown httpd_stage=unknown state_error=bind_error",
-                        result.stderr,
-                    )
-                    self.assertFalse((state / "health-attempted").exists())
-                if fault == "sidecar_start":
-                    self.assertIn("phase=sidecar_failure category=shell_error", result.stderr)
-                if fault == "sidecar_start_classifier_failure":
-                    self.assertIn("phase=sidecar_failure category=unknown", result.stderr)
-                    self.assertIn("phase=sidecar_start", result.stderr)
-                    self.assertTrue((state / "sidecar").exists())
-                    self.assertFalse((state / "sidecar_removal_attempted").exists())
-                self.assertNotIn("private-canary", result.stdout + result.stderr)
-                if fault == "sidecar_running_empty_ip":
-                    self.assertTrue((state / "health-attempted").exists())
-                    self.assertIn(
-                        "phase=attachment role=sidecar category=ipv4_missing",
-                        result.stderr,
-                    )
-                if fault == "sidecar_state_unavailable":
-                    self.assertIn(
-                        "phase=sidecar_state category=inspect_failed exit=unavailable",
-                        result.stderr,
-                    )
-                    self.assertFalse((state / "health-attempted").exists())
-                if (state / "sidecar-run-args").exists():
-                    sidecar_args = (state / "sidecar-run-args").read_text()
-                    self.assertIn("--network dl-native-net-", sidecar_args)
-                    self.assertIn("--user=65534:65534", sidecar_args)
-                    self.assertIn("--cap-drop=all", sidecar_args)
-                    self.assertIn("--security-opt no-new-privileges", sidecar_args)
-                    self.assertIn("--pids-limit=64", sidecar_args)
-                    self.assertIn("--memory=128m", sidecar_args)
-                if (state / "run-args").exists():
-                    args = (state / "run-args").read_text()
-                    self.assertIn("--image-volume=ignore", args)
-                    self.assertEqual("--security-opt apparmor=unconfined" in args,
-                                     lane == "debian11-rootless")
-                    self.assertEqual("--oom-score-adj=0" in args, lane == "debian11-rootless")
-                    self.assertEqual("--storage-driver=vfs" in args,
-                                     lane == "debian11-rootless")
-                    self.assertIn("/usr/local/bin/start-dockerd", args)
-                    self.assertIn("--host=unix:///dockerlens-native/docker.sock", args)
-                    self.assertIn(":/dockerlens-native", args)
-                    expected_store = (
-                        "/home/docker/.local/share/docker:U,suid,dev"
-                        if lane == "debian11-rootless"
-                        else "/home/docker/.local/share/docker:U"
-                        if lane == "upstream-rootless"
-                        else "/var/lib/docker:U"
-                    )
-                    self.assertIn(expected_store, args)
-                    if fault == "unexpected_mount":
-                        self.assertIn("unexpected image or data-root volumes", result.stderr)
+                    # This fake Podman fixture is local, not a native dispatch job.
+                    env = {
+                        "BASH_ENV": str(watchdog_fixture),
+                        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                        "FAKE_NATIVE_STATE": str(state),
+                        "FAKE_NATIVE_FAULT": fault,
+                        "TMPDIR": str(root),
+                    }
+                    command = ["bash", str(ROOT / "scripts/native-conformance.sh"), lane]
+                    return fixture, (root, state, command, env), None
+                except Exception:
+                    return fixture, None, sys.exc_info()
+
+            def scheduled_cases():
+                nonlocal children
+                pending = []
+                for lane, fault in selected_cases:
+                    serial = failfast or cases is not None or fault in serial_faults
+                    if serial:
+                        while pending:
+                            yield pending.pop(0)
+                    fixture, prepared, error = prepare_case(lane, fault)
+                    future = None
+                    if error is None and not serial:
+                        try:
+                            if children is None:
+                                children = executors.enter_context(ThreadPoolExecutor(max_workers=2))
+                            command, env = prepared[-2:]
+                            future = children.submit(
+                                subprocess.run, command, env=env, capture_output=True,
+                                text=True, timeout=15, check=False,
+                            )
+                        except Exception:
+                            error = sys.exc_info()
+                            # submit may fail after admission. Settle even an
+                            # unreturned work item before observing/disposal.
+                            if children is not None:
+                                children.shutdown(wait=True)
+                                children = None
+                    pending.append((lane, fault, fixture, prepared, future, error))
+                    if serial or error is not None:
+                        while pending:
+                            yield pending.pop(0)
+                    elif len(pending) == 2:
+                        yield pending.pop(0)
+                while pending:
+                    yield pending.pop(0)
+
+            for lane, fault, fixture, prepared, future, error in scheduled_cases():
+                with self.subTest(lane=lane, fault=fault):
+                    if future is not None:
+                        try:
+                            result = future.result()
+                        except Exception:
+                            error = sys.exc_info()
+                            if not future.done():
+                                children.shutdown(wait=True)
+                                children = None
+                    # An interrupted future wait has not entered this context:
+                    # the outer owner keeps its directory until executor drain.
+                    with fixture:
+                        if error is not None:
+                            raise error[1].with_traceback(error[2])
+                        root, state, command, env = prepared
+                        if future is None:
+                            if fault == "cancel_after_sidecar":
+                                with subprocess.Popen(
+                                    command, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True,
+                                ) as process:
+                                    try:
+                                        deadline = time.monotonic() + 5
+                                        while not (state / "sidecar").exists() and time.monotonic() < deadline:
+                                            time.sleep(0.02)
+                                        self.assertTrue((state / "sidecar").exists())
+                                        process.terminate()
+                                        stdout, stderr = process.communicate(timeout=15)
+                                        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                                    finally:
+                                        if process.poll() is None:
+                                            process.terminate()
+                                            try:
+                                                process.communicate(timeout=15)
+                                            except subprocess.TimeoutExpired:
+                                                process.kill()
+                                                process.communicate(timeout=2)
+                            else:
+                                started = time.monotonic()
+                                result = subprocess.run(
+                                    command, env=env, capture_output=True, text=True,
+                                    timeout=25 if fault == "sidecar_inspect_hang" else 15,
+                                    check=False,
+                                )
+                                if fault == "sidecar_inspect_hang":
+                                    self.assertLess(time.monotonic() - started, 18)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertNotIn("native AppArmor experiment selection refused", result.stderr)
+                        if fault == "run":
+                            self.assertTrue((state / "ran").exists())
+                        if fault == "volume_inspect_partial":
+                            self.assertTrue((state / "volume_inspect_partial_reached").exists())
+                        if fault in ("unexpected_mount", "legacy_podman_json", "log_registration_id", "log_registration_digest", "log_registration_missing_digest", "log_registration_path"):
+                            observed = json.loads((state / "registration-observed.json").read_text())
+                            self.assertEqual(observed["status"], "registered" if fault in ("unexpected_mount", "legacy_podman_json") else "prepared")
+                            self.assertIn("outer container has unexpected image or data-root volumes", result.stderr)
+                            self.assertFalse((state / "go-field-projection-rejected").exists())
+                        container_unverified = fault in (
+                            "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
+                            "sidecar_identity_bad", "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial",
+                            "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang",
+                        )
+                        self.assertEqual((state / "volume").exists(), container_unverified or fault in (
+                            "volume", "volume_remains", "volume_inspect_partial", "volume_query_error"))
+                        self.assertEqual((state / "container").exists(), fault in (
+                            "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial"))
+                        self.assertEqual((state / "sidecar").exists(), fault in (
+                            "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
+                            "sidecar_identity_bad", "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang"))
+                        self.assertEqual((state / "network").exists(), container_unverified or fault in (
+                            "network_create", "network_query_error", "network_remains", "network_inspect_partial"))
+                        self.assertEqual((state / "foreign-resource").read_text(), "untouched")
+                        if fault == "container_remains":
+                            self.assertTrue((state / "container_removal_attempted").exists())
+                        if fault == "volume_remains":
+                            self.assertTrue((state / "volume_removal_attempted").exists())
+                        if fault == "sidecar_remains":
+                            self.assertTrue((state / "sidecar_removal_attempted").exists())
+                        if fault == "network_remains":
+                            self.assertTrue((state / "network_removal_attempted").exists())
+                        if fault == "container_query_error":
+                            self.assertIn("role=container operation=retain category=presence_unknown", result.stderr)
+                        if fault == "volume_query_error":
+                            self.assertIn("role=volume operation=retain category=presence_unknown", result.stderr)
+                        if fault == "container_remains":
+                            self.assertIn("role=container operation=retain category=readback_unknown", result.stderr)
+                        if fault == "volume_remains":
+                            self.assertIn("role=volume operation=retain category=readback_unknown", result.stderr)
+                        if fault == "sidecar_remains":
+                            self.assertIn("role=sidecar operation=retain category=readback_unknown", result.stderr)
+                        if fault == "sidecar_inspect_hang":
+                            self.assertIn("role=sidecar operation=retain category=identity_unknown", result.stderr)
+                            self.assertFalse((state / "sidecar_removal_attempted").exists())
+                            self.assertFalse((state / "network_removal_attempted").exists())
+                            self.assertFalse((state / "volume_removal_attempted").exists())
+                        if fault == "network_remains":
+                            self.assertIn("role=network operation=retain category=readback_unknown", result.stderr)
+                        for role in ("container", "sidecar", "network", "volume"):
+                            if fault == f"{role}_inspect_partial":
+                                category = "identity_unbound" if role == "volume" else "identity_unknown"
+                                self.assertIn(f"role={role} operation=retain category={category}", result.stderr)
+                                self.assertFalse((state / f"{role}_removal_attempted").exists())
+                            if fault == f"{role}_query_error":
+                                self.assertFalse((state / f"{role}_removal_attempted").exists())
+                        if fault == "sidecar_health_dead":
+                            self.assertIn("DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_health", result.stderr)
+                        if fault == "sidecar_health_race":
+                            self.assertTrue((state / "health-first").exists())
+                            self.assertNotIn("phase=sidecar_health", result.stderr)
+                        if fault == "sidecar_exited_empty_ip":
+                            self.assertIn(
+                                "DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_state category=exited exit=nonzero",
+                                result.stderr,
+                            )
+                            self.assertNotIn("phase=attachment", result.stderr)
+                            self.assertFalse((state / "health-attempted").exists())
+                            self.assertIn("phase=sidecar_failure category=applet_missing source=logs_query", result.stderr)
+                        if fault == "sidecar_write_failed":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=write_failed",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_httpd_failed":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=unknown",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_conflicting_state_error":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=bind_error",
+                                result.stderr,
+                            )
+                            self.assertTrue((state / "state_error_inspected").exists())
+                        if fault == "sidecar_logs_query_error":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=unknown",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_state_error_field":
+                            self.assertIn(
+                                "phase=sidecar_failure category=bind_error source=state_error write_stage=unknown httpd_stage=unknown state_error=bind_error",
+                                result.stderr,
+                            )
+                            self.assertFalse((state / "health-attempted").exists())
+                        if fault == "sidecar_start":
+                            self.assertIn("phase=sidecar_failure category=shell_error", result.stderr)
+                        if fault == "sidecar_start_classifier_failure":
+                            self.assertIn("phase=sidecar_failure category=unknown", result.stderr)
+                            self.assertIn("phase=sidecar_start", result.stderr)
+                            self.assertTrue((state / "sidecar").exists())
+                            self.assertFalse((state / "sidecar_removal_attempted").exists())
+                        self.assertNotIn("private-canary", result.stdout + result.stderr)
+                        if fault == "sidecar_running_empty_ip":
+                            self.assertTrue((state / "health-attempted").exists())
+                            self.assertIn(
+                                "phase=attachment role=sidecar category=ipv4_missing",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_state_unavailable":
+                            self.assertIn(
+                                "phase=sidecar_state category=inspect_failed exit=unavailable",
+                                result.stderr,
+                            )
+                            self.assertFalse((state / "health-attempted").exists())
+                        if (state / "sidecar-run-args").exists():
+                            sidecar_args = (state / "sidecar-run-args").read_text()
+                            self.assertIn("--network dl-native-net-", sidecar_args)
+                            self.assertIn("--user=65534:65534", sidecar_args)
+                            self.assertIn("--cap-drop=all", sidecar_args)
+                            self.assertIn("--security-opt no-new-privileges", sidecar_args)
+                            self.assertIn("--pids-limit=64", sidecar_args)
+                            self.assertIn("--memory=128m", sidecar_args)
+                        if (state / "run-args").exists():
+                            args = (state / "run-args").read_text()
+                            self.assertIn("--image-volume=ignore", args)
+                            self.assertEqual("--security-opt apparmor=unconfined" in args,
+                                             lane == "debian11-rootless")
+                            self.assertEqual("--oom-score-adj=0" in args, lane == "debian11-rootless")
+                            self.assertNotIn("--storage-driver=vfs", args)
+                            if lane.endswith("-rootless"):
+                                self.assertTrue((state / "data-prepared").exists())
+                                self.assertIn("--systemd=always", args)
+                                self.assertIn("--stop-signal=SIGRTMIN+3", args)
+                                self.assertIn("--user=0:0", args)
+                                family_tag = (
+                                    r"docker-debian-11-conformance-rootless:v1\.0\.0"
+                                    if lane == "debian11-rootless"
+                                    else r"docker-29-8-1-conformance-rootless:v[0-9]+\.[0-9]+\.[0-9]+"
+                                )
+                                self.assertRegex(args.split()[-1], (
+                                    rf"^ghcr\.io/strukturpiloten/{family_tag}@sha256:[0-9a-f]{{64}}$"
+                                ))
+                                self.assertNotIn("/usr/local/bin/start-dockerd", args)
+                                self.assertNotIn("--host=unix:///dockerlens-native/docker.sock", args)
+                            else:
+                                self.assertIn("/usr/local/bin/start-dockerd", args)
+                                self.assertIn("--host=unix:///dockerlens-native/docker.sock", args)
+                            self.assertIn(":/dockerlens-native", args)
+                            expected_store = (
+                                "/home/docker/.local/share/docker:nocopy,suid,dev"
+                                if lane == "debian11-rootless"
+                                else "/home/docker/.local/share/docker:nocopy"
+                                if lane == "upstream-rootless"
+                                else "/var/lib/docker:U"
+                            )
+                            self.assertIn(expected_store, args)
+                            if fault == "unexpected_mount":
+                                self.assertIn("unexpected image or data-root volumes", result.stderr)
 
     def test_native_curl_readiness_sites_keep_exact_argv_counts_and_final_fallback(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()

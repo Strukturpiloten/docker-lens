@@ -94,7 +94,12 @@ REQUIRED_SHAPES = {
     "RestartPolicy": ("RestartNo", "RestartAlways", "RestartUnlessStopped",
                       "RestartOnFailureUnlimited", "RestartOnFailureLimited"),
 }
-LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+OUTER_IMAGE_NAMES = {
+    "debian11-rootful": ("docker-debian-11-rootful",),
+    "debian11-rootless": ("docker-debian-11-conformance-rootless", "docker-debian-11-rootless"),
+    "upstream-rootful": ("docker-29-rootful",),
+    "upstream-rootless": ("docker-29-8-1-conformance-rootless", "docker-29-rootless"),
+}
 SOURCE_PROBES = (
     "DiscoveryMetadata", "ExactContainerId", "ExactContainerName",
     "LiteralNamePrefix", "ExactLabel", "ExplicitAllContainers",
@@ -427,18 +432,17 @@ def read_port_proof(path: Path, capture_dir: Path, lane: str, engine: str,
 
 def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path: Path, volume_path: Path, volume_label_path: Path, identity_path: Path, port_path: Path, health_metadata_path: Path, network_attachment_path: Path, bind_relabel_path: Path, capture_dir: Path, destination: Path, lane: str, image: str,
          mode: str, package: str, candidate_sha: str, run_id: str) -> None:
-    if lane not in LANES or mode != lane.rsplit("-", 1)[1]:
+    if lane not in OUTER_IMAGE_NAMES or mode != lane.rsplit("-", 1)[1]:
         raise ValueError("invalid native lane or mode")
     if not re.fullmatch(r"[0-9a-f]{40}", candidate_sha):
         raise ValueError("invalid candidate SHA")
     if not re.fullmatch(r"[a-zA-Z0-9]{8}", run_id):
         raise ValueError("invalid identity run token")
-    if not re.fullmatch(
-        r"ghcr\.io/strukturpiloten/docker-(?:debian-11|29)-(?:rootful|rootless):"
-        r"v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}", image,
-    ) or image.rsplit("/", 1)[1].split(":", 1)[0] != "docker-" + (
-        "debian-11" if lane.startswith("debian11-") else "29"
-    ) + "-" + mode:
+    image_match = re.fullmatch(
+        r"ghcr\.io/strukturpiloten/([a-z0-9-]+):v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}",
+        image,
+    )
+    if image_match is None or image_match[1] not in OUTER_IMAGE_NAMES[lane]:
         raise ValueError("invalid native image identity")
     if lane.startswith("debian11-"):
         if package != "20.10.5+dfsg1-1+deb11u2":

@@ -1,5 +1,6 @@
 """Bounded bootstrap and release policy invariants."""
 
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+ROOTLESS_PUBLICATIONS = {
+    "debian11-rootless": (
+        "2026-12-03-debian-11-rootless-conformance.json",
+        "938e364d9fc18ebc517723de13f6417331ad851836867fc06004abf80fb99992",
+        "DEBIAN_ROOTLESS_IMAGE",
+        "/etc/strukturpiloten/docker/daemon.json",
+    ),
+    "upstream-rootless": (
+        "2026-12-03-upstream-rootless-conformance.json",
+        "0660e3a09952613836f308442d909e31aa42a7ebbfdc568c036ca7ee065c1ac1",
+        "UPSTREAM_ROOTLESS_IMAGE",
+        "/etc/systemd/user/docker.service",
+    ),
+}
 
 
 class ScaffoldPolicyTests(unittest.TestCase):
@@ -99,6 +114,16 @@ class ScaffoldPolicyTests(unittest.TestCase):
             with patch.object(Path, "read_text", return_value="  - uses: " + action), self.assertRaises(AssertionError):
                 self.assert_action_reference("./.github/actions/setup-node")
 
+    def native_image_pins(self, renovate: dict, source: str) -> list[re.Match[str]]:
+        native_managers = [manager for manager in renovate["customManagers"]
+                           if manager["managerFilePatterns"] == [r"/^scripts\/native-conformance\.sh$/"]]
+        self.assertEqual(len(native_managers), 1)
+        native_manager = native_managers[0]
+        native_extractor = re.sub(
+            r"\(\?<(\w+)>", r"(?P<\1>", native_manager["matchStrings"][0]
+        )
+        return list(re.finditer(native_extractor, source))
+
     def test_action_pins_and_renovate_ownership(self) -> None:
         renovate = json.loads((ROOT / "renovate.json").read_text())
         self.assertEqual(renovate["enabledManagers"],
@@ -106,32 +131,22 @@ class ScaffoldPolicyTests(unittest.TestCase):
         self.assertEqual(len(renovate["extends"]), 2)
         for reference in renovate["extends"]:
             self.assertRegex(reference, r"^github>Strukturpiloten/boxferry//renovate-presets/(common|rust)#[0-9a-f]{40}$")
-        native_managers = [manager for manager in renovate["customManagers"]
-                           if manager["managerFilePatterns"] == [r"/^scripts\/native-conformance\.sh$/"]]
-        self.assertEqual(len(native_managers), 1)
-        native_manager = native_managers[0]
-        self.assertEqual(native_manager["managerFilePatterns"], ["/^scripts\\/native-conformance\\.sh$/"])
-        native_extractor = re.sub(
-            r"\(\?<(\w+)>", r"(?P<\1>", native_manager["matchStrings"][0]
-        )
         native_script = (ROOT / "scripts/native-conformance.sh").read_text()
-        pins = list(re.finditer(native_extractor, native_script))
+        pins = self.native_image_pins(renovate, native_script)
         self.assertEqual(len(pins), 5)
         self.assertEqual({pin.group("datasource") for pin in pins}, {"docker"})
-        self.assertEqual(
-            {pin.group("depName") for pin in pins},
-            {
-                "ghcr.io/strukturpiloten/docker-debian-11-rootful",
-                "ghcr.io/strukturpiloten/docker-debian-11-rootless",
-                "ghcr.io/strukturpiloten/docker-29-rootful",
-                "ghcr.io/strukturpiloten/docker-29-rootless",
-                "docker.io/library/busybox",
-            },
-        )
-        self.assertEqual(
-            {pin.group("currentValue") for pin in pins},
-            {"v1.0.0", "v29.8.1", "1.37.0"},
-        )
+        expected_tags = {
+            "ghcr.io/strukturpiloten/docker-debian-11-rootful": r"v1\.0\.0",
+            "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless": r"v1\.0\.0",
+            "ghcr.io/strukturpiloten/docker-29-rootful": r"v29\.8\.1",
+            "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless": r"v[0-9]+\.[0-9]+\.[0-9]+",
+            "docker.io/library/busybox": r"1\.37\.0",
+        }
+        self.assertEqual({pin.group("depName") for pin in pins}, set(expected_tags))
+        for pin in pins:
+            dep = pin.group("depName")
+            self.assertIn(f"='{dep}:", pin.group())
+            self.assertIsNotNone(re.fullmatch(expected_tags[dep], pin.group("currentValue")))
         self.assertTrue(all(re.fullmatch(r"sha256:[0-9a-f]{64}", pin.group("currentDigest")) for pin in pins))
         self.assertIn("DEBIAN_DOCKER_PACKAGE='20.10.5+dfsg1-1+deb11u2'", native_script)
         outer_runtime = (ROOT / "scripts/native-outer-runtime.sh").read_text()
@@ -155,7 +170,10 @@ class ScaffoldPolicyTests(unittest.TestCase):
             self.assertIn("DOCKERLENS_NATIVE_CANDIDATE_SHA:", workflow)
 
     def test_debian_image_refresh_is_bound_to_maintenance_not_native_admission(self) -> None:
-        record = json.loads((ROOT / "docs/evidence/maintenance/2026-10-23-debian-11-images.json").read_text())
+        raw_record = (ROOT / "docs/evidence/maintenance/2026-10-23-debian-11-images.json").read_bytes()
+        self.assertEqual(hashlib.sha256(raw_record).hexdigest(),
+                         "0421f0ca0df69c9ecff4d9890306fb0b55e1b17f6c0d933e81b49dc228314787")
+        record = json.loads(raw_record)
         self.assertEqual(record["purpose"], "publication-maintenance-only")
         self.assertIs(record["native_admission"], False)
         self.assertEqual(record["source_repository"], "Strukturpiloten/containers")
@@ -165,20 +183,17 @@ class ScaffoldPolicyTests(unittest.TestCase):
                          ["debian11-rootful", "debian11-rootless"])
         source = (ROOT / "scripts/native-conformance.sh").read_text()
         renovate = json.loads((ROOT / "renovate.json").read_text())
-        native_managers = [manager for manager in renovate["customManagers"]
-                           if manager["managerFilePatterns"] == [r"/^scripts\/native-conformance\.sh$/"]]
-        self.assertEqual(len(native_managers), 1)
-        manager = native_managers[0]
-        extractor = re.sub(r"\(\?<(\w+)>", r"(?P<\1>", manager["matchStrings"][0])
-        pins = list(re.finditer(extractor, source))
+        pins = self.native_image_pins(renovate, source)
         self.assertEqual(len(pins), 5)
         self.assertEqual(len({pin.group("depName") for pin in pins}), 5)
         for image in record["images"]:
             with self.subTest(lane=image["lane"]):
-                matches = [pin for pin in pins if pin.group("depName") == image["image"]]
-                self.assertEqual(len(matches), 1)
-                self.assertEqual(matches[0].group("currentValue"), image["tag"])
-                self.assertEqual(matches[0].group("currentDigest"), image["index_digest"])
+                # The rootless receipt is historical. The rootful pin still uses this release.
+                if image["lane"] == "debian11-rootful":
+                    matches = [pin for pin in pins if pin.group("depName") == image["image"]]
+                    self.assertEqual(len(matches), 1)
+                    self.assertEqual(matches[0].group("currentValue"), image["tag"])
+                    self.assertEqual(matches[0].group("currentDigest"), image["index_digest"])
                 self.assertEqual(set(image["architecture_digests"]), {"amd64", "arm64"})
                 for digest in image["architecture_digests"].values():
                     self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
@@ -186,6 +201,80 @@ class ScaffoldPolicyTests(unittest.TestCase):
                 self.assertRegex(image["release_result_artifact_id"], r"^[1-9][0-9]*$")
                 self.assertEqual(image["release_result_artifact_name"],
                                  image["image"].rsplit("/", 1)[1] + "-release-result")
+
+    def assert_rootless_publication(self, lane: str, raw_record: bytes, source: str) -> None:
+        _, receipt_digest, assignment, packaged_path = ROOTLESS_PUBLICATIONS[lane]
+        self.assertEqual(
+            hashlib.sha256(raw_record).hexdigest(), receipt_digest, "receipt checksum mismatch"
+        )
+        record = json.loads(raw_record)
+        self.assertEqual(record["schema_version"], 1)
+        self.assertEqual(record["purpose"], "publication-maintenance-only")
+        self.assertIs(record["native_admission"], False)
+        (image,) = record["images"]
+        self.assertEqual(image["lane"], lane)
+        reference = f"'{image['image']}:{image['tag']}@{image['index_digest']}'"
+        self.assertEqual(
+            re.findall(rf"(?m)^{assignment}=(.*)$", source),
+            [reference],
+            "active assignment mismatch",
+        )
+
+        renovate = json.loads((ROOT / "renovate.json").read_text())
+        pins = self.native_image_pins(renovate, source)
+        matches = [pin for pin in pins if pin.group("depName") == image["image"]]
+        self.assertEqual(len(matches), 1)
+        pin = matches[0]
+        self.assertEqual(
+            pin.group("currentValue", "currentDigest"), (image["tag"], image["index_digest"])
+        )
+        self.assertEqual(pin.group().splitlines()[-1], f"{assignment}={reference}")
+
+        packaged = image["packaged_files"][packaged_path]
+        self.assertEqual((packaged["mode"], packaged["uid"], packaged["gid"]), ("0644", 0, 0))
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
+        digest = packaged["sha256"].removeprefix("sha256:")
+        self.assertIn(f"  {lane})\n    input={packaged_path}\n    digest={digest} ;;", bootstrap)
+
+    def test_rootless_conformance_publications_bind_active_pins(self) -> None:
+        harness = ROOT / "scripts/native-conformance.sh"
+        self.assertTrue(harness.stat().st_mode & 0o111)
+        source = harness.read_text()
+        for lane, (filename, _, _, _) in ROOTLESS_PUBLICATIONS.items():
+            with self.subTest(lane=lane):
+                receipt = (ROOT / "docs/evidence/maintenance" / filename).read_bytes()
+                self.assert_rootless_publication(lane, receipt, source)
+
+    def test_rootless_conformance_publications_refuse_wrong_pins_and_receipts(self) -> None:
+        source = (ROOT / "scripts/native-conformance.sh").read_text()
+        receipts = {
+            lane: (ROOT / "docs/evidence/maintenance" / filename).read_bytes()
+            for lane, (filename, _, _, _) in ROOTLESS_PUBLICATIONS.items()
+        }
+        pins = {
+            lane: re.search(rf"(?m)^{assignment}=(.*)$", source)[1]
+            for lane, (_, _, assignment, _) in ROOTLESS_PUBLICATIONS.items()
+        }
+        stale_digests = {
+            "debian11-rootless": "36a16241b6058d163d1ed90549a8ea0aff9e242be62d414e4e75d81629513e77",
+            "upstream-rootless": "075f6b6e6f15960ebf3bca6496331ee6b0e32d96b7824cbac382ae5b296f0d7c",
+        }
+        for lane, (_, _, assignment, _) in ROOTLESS_PUBLICATIONS.items():
+            (other,) = receipts.keys() - {lane}
+            current = pins[lane]
+            stale = current.split("@")[0] + "@sha256:" + stale_digests[lane] + "'"
+            for variant, replacement in (("swapped", pins[other]), ("stale", stale)):
+                with self.subTest(lane=lane, pin=variant):
+                    changed = source.replace(
+                        f"{assignment}={current}", f"{assignment}={replacement}", 1
+                    )
+                    self.assertNotEqual(source, changed)
+                    with self.assertRaisesRegex(AssertionError, "active assignment mismatch"):
+                        self.assert_rootless_publication(lane, receipts[lane], changed)
+            for variant, raw in (("swapped", receipts[other]), ("tampered", receipts[lane] + b" ")):
+                with self.subTest(lane=lane, receipt=variant):
+                    with self.assertRaisesRegex(AssertionError, "receipt checksum mismatch"):
+                        self.assert_rootless_publication(lane, raw, source)
 
     def test_debian_image_refresh_refuses_missing_or_duplicate_native_owner(self) -> None:
         configuration = ROOT / "renovate.json"

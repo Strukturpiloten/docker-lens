@@ -32,8 +32,13 @@ def admitted(environment):
             "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION",
             "CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINER_SSHKEY", "PODMAN_CONNECTIONS_CONF")):
         return False
+    repository = environment.get("GITHUB_REPOSITORY")
+    image_os = {"Strukturpiloten/docker-lens": "ubuntu26",
+                "Strukturpiloten/boxferry": "ubuntu24"}.get(repository)
+    if image_os is None:
+        return False
     expected = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
-                "GITHUB_REF": "refs/heads/main", "ImageOS": "ubuntu24"}
+                "GITHUB_REF": "refs/heads/main", "ImageOS": image_os}
     if (any(environment.get(key) != value for key, value in expected.items())
             or environment.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
             or re.fullmatch(r"[0-9]{8}\.[0-9]+\.[0-9]+", environment.get("ImageVersion", "")) is None):

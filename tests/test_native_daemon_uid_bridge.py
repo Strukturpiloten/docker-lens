@@ -22,7 +22,7 @@ HOSTED = {
     "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
     "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens",
     "GITHUB_WORKFLOW_REF": "Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main",
-    "ImageOS": "ubuntu24", "ImageVersion": "20261020.1.0",
+    "ImageOS": "ubuntu26", "ImageVersion": "20261020.1.0",
 }
 
 
