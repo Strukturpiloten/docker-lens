@@ -12,6 +12,7 @@ import unittest
 import test_native_nofile_wiring as previous
 import test_native_outer_bridge as outer_bridge
 from test_native_memory_proof import LANES, ns, packet, reader, rebind
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 ROOT=Path(__file__).resolve().parents[1]
 TARGET="native_memory"
@@ -23,7 +24,7 @@ SECRET=b"PRIVATE_MEMORY_WIRING_CANARY"
 ORIGINAL29=previous.ORIGINAL27+[("native_nofile","live_nofile_limits_and_effects_match_engine"),("native_device_mapping","live_device_mapping_matches_engine")]
 
 
-class MemoryWiringTests(unittest.TestCase):
+class MemoryWiringTests(OrderedCaseTest):
     tail=previous.NofileWiringTests.tail
 
     def wrapper(self,output=SUCCESS,status=0,*,listing=None,name=TEST,target=TARGET,transport=None):
@@ -410,7 +411,7 @@ mod native_health_metadata_tests { pub mod lifecycle { pub mod memory {
         prefix = b"DOCKERLENS_NATIVE_MEMORY_CONTEXT_FAILURE: "
         baseline = prefix + b"operation=baseline result=nonzero termination=exit code=1 site=node_events\n"
         terminal = SUCCESS.replace(b"ok. 1 passed; 0 failed", b"FAILED. 0 passed; 1 failed")
-        for line in (
+        valid = (
             baseline,
             *(baseline.replace(b"node_events", site) for site in (
                 b"node_type", b"node_type_unavailable", b"node_type_object", b"node_type_read",
@@ -422,12 +423,18 @@ mod native_health_metadata_tests { pub mod lifecycle { pub mod memory {
             prefix + b"operation=version_cli result=nonzero termination=signal code=15 site=none\n",
             prefix + b"operation=package result=success termination=exit code=0 site=none\n",
             prefix + b"operation=acquire result=unobserved termination=unknown code=none site=none\n",
-        ):
-            result, _, _ = self.wrapper(context + line + cleanup + HANDOFF + terminal, 101)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn(line.rstrip(), result.stderr)
-            self.assertIn(HANDOFF.rstrip(), result.stderr)
-        for wrong in (
+        )
+
+        def project_valid(line):
+            return self.wrapper(context + line + cleanup + HANDOFF + terminal, 101)
+
+        with ordered_case_calls(self, valid, project_valid) as results:
+            for line, take in results:
+                result, _, _ = take()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(line.rstrip(), result.stderr)
+                self.assertIn(HANDOFF.rstrip(), result.stderr)
+        invalid = (
             baseline + baseline,
             baseline.rstrip() + b" " + SECRET + b"\n",
             baseline.replace(b"baseline", b"info_get"),
@@ -440,10 +447,16 @@ mod native_health_metadata_tests { pub mod lifecycle { pub mod memory {
             baseline + b"DOCKERLENS_NATIVE_CHECK: memory_effects\n",
             baseline + b"DOCKERLENS_NATIVE_MEMORY_GUEST: site=node_events\n",
             baseline + b"DOCKERLENS_NATIVE_NOFILE_FAILURE: operation=foreign\n",
-        ):
-            result, _, _ = self.wrapper(context + wrong + cleanup + terminal, 101)
-            self.assertEqual(result.returncode, 1)
-            self.assertNotIn(prefix, result.stderr)
+        )
+
+        def project_invalid(line):
+            return self.wrapper(context + line + cleanup + terminal, 101)
+
+        with ordered_case_calls(self, invalid, project_invalid) as results:
+            for _, take in results:
+                result, _, _ = take()
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn(prefix, result.stderr)
         for mixed in (context + cleanup + baseline + terminal, baseline + cleanup + terminal,
                       context + baseline + terminal, context + baseline + cleanup + SUCCESS):
             result, _, _ = self.wrapper(mixed, 101)
@@ -487,15 +500,23 @@ mod native_health_metadata_tests { pub mod lifecycle { pub mod memory {
         cleanup = b"DOCKERLENS_NATIVE_CHECK: memory_cleanup\n"
         unverified = b"DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified\n"
         failed = SUCCESS.replace(b"ok. 1 passed; 0 failed", b"FAILED. 0 passed; 1 failed")
-        for status in (101, 124, 143):
-            for teardown in (b"", unverified, HANDOFF, unverified + HANDOFF):
-                for summary in (b"", failed, failed.rstrip() + b" finished in 0.01s\n"):
-                    with self.subTest(status=status, teardown=teardown, summary=summary):
-                        result, _, _ = self.wrapper(context + record + cleanup + teardown + summary, status)
-                        self.assertEqual(result.returncode, 1)
-                        self.assertIn(f"failed (exit {status})".encode(), result.stderr)
-                        self.assertIn(record.rstrip(), result.stderr)
-                        self.assertEqual(HANDOFF.rstrip() in result.stderr, bool(HANDOFF in teardown))
+        cases = ((status, teardown, summary)
+                 for status in (101, 124, 143)
+                 for teardown in (b"", unverified, HANDOFF, unverified + HANDOFF)
+                 for summary in (b"", failed, failed.rstrip() + b" finished in 0.01s\n"))
+
+        def invoke(case):
+            status, teardown, summary = case
+            return self.wrapper(context + record + cleanup + teardown + summary, status)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (status, teardown, summary), take in results:
+                with self.subTest(status=status, teardown=teardown, summary=summary):
+                    result, _, _ = take()
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f"failed (exit {status})".encode(), result.stderr)
+                    self.assertIn(record.rstrip(), result.stderr)
+                    self.assertEqual(HANDOFF.rstrip() in result.stderr, bool(HANDOFF in teardown))
 
     def test_other_selectors_keep_private_mentions_but_refuse_memory_records(self):
         record = b"DOCKERLENS_NATIVE_MEMORY_CONTEXT_FAILURE: operation=baseline result=nonzero termination=exit code=1 site=node_events\n"

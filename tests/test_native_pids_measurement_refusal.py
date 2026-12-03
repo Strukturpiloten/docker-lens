@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 import test_native_pids_wiring as legacy
-from test_native_pids_wiring import HANDOFF, SELECTED, SETUP_REFUSAL
+from test_native_pids_wiring import HANDOFF, SELECTED, SETUP_REFUSAL, OrderedCaseTest, ordered_case_calls
 from test_native_pids_matching import EXPECTED as MATCHING_SITES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +36,7 @@ pids-write
 """.split()
 
 
-class MeasurementRefusalTests(unittest.TestCase):
+class MeasurementRefusalTests(OrderedCaseTest):
     wrapper = legacy.PidsWiringTests.wrapper
 
     def test_independent_inventory_exact_packaged_bytes_and_constructor_boundary(self):
@@ -55,14 +55,18 @@ class MeasurementRefusalTests(unittest.TestCase):
         self.assertNotIn("pids-version", constructor)
 
     def test_every_authored_measurement_code_projects_once_only_on_failure(self):
-        for code in EXPECTED_CODES + ["unclassified"]:
-            with self.subTest(code=code):
-                result, trace = self.wrapper(PREFIX + code, status=101)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(len(trace), 2)
-                self.assertEqual(result.stderr.count((PREFIX + code + "\n").encode()), 1)
-                self.assertIn(b"(exit 101)", result.stderr)
-                self.assertNotIn(SETUP_REFUSAL.encode(), result.stdout + result.stderr)
+        def invoke(code):
+            return self.wrapper(PREFIX + code, status=101)
+
+        with ordered_case_calls(self, EXPECTED_CODES + ["unclassified"], invoke) as results:
+            for code, take in results:
+                with self.subTest(code=code):
+                    result, trace = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(len(trace), 2)
+                    self.assertEqual(result.stderr.count((PREFIX + code + "\n").encode()), 1)
+                    self.assertIn(b"(exit 101)", result.stderr)
+                    self.assertNotIn(SETUP_REFUSAL.encode(), result.stdout + result.stderr)
 
     def test_unknown_private_cross_family_and_unterminated_records_never_project(self):
         for code in ("new", "pids-unknown", "pids-bootstrap", "pids-shutdown", "memory-effect", "nofile-status",
@@ -271,11 +275,16 @@ class MeasurementRefusalTests(unittest.TestCase):
                           self.configured_line(checks=checks, shapes=",".join(changed), lengths=lengths)))
             cases.append((label + " wrong array length cannot match contents",
                           self.configured_line(checks=checks, shapes=",".join(shapes), lengths=lengths)))
-        for label, line in cases:
-            with self.subTest(label=label):
-                result, _ = self.wrapper(line, status=101)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn(PREFIX.encode(), result.stdout + result.stderr)
+        def invoke(case):
+            _, line = case
+            return self.wrapper(line, status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (label, _), take in results:
+                with self.subTest(label=label):
+                    result, _ = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn(PREFIX.encode(), result.stdout + result.stderr)
 
     def test_configured_witness_rejects_incomplete_unknown_reordered_or_private_metadata(self):
         valid = self.configured_line()
@@ -296,12 +305,17 @@ class MeasurementRefusalTests(unittest.TestCase):
             valid.replace("code=pids-configured-fixture", "code=unclassified"),
             valid.replace(" shapes=", "  shapes="),
         ]
-        for line in malformed:
-            with self.subTest(line=line):
-                result, _ = self.wrapper(line, status=101)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn(PREFIX.encode(), result.stdout + result.stderr)
-                self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
+
+        def invoke(line):
+            return self.wrapper(line, status=101)
+
+        with ordered_case_calls(self, malformed, invoke) as results:
+            for line, take in results:
+                with self.subTest(line=line):
+                    result, _ = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn(PREFIX.encode(), result.stdout + result.stderr)
+                    self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
         result, _ = self.wrapper(valid, status=101, terminate_output=False)
         self.assertNotIn(PREFIX.encode(), result.stdout + result.stderr)
 
@@ -440,13 +454,22 @@ fn main() {
         categories = ("BindingFailed", "UnsupportedPeerPidfd", "PeerExited", "NamespaceUnreachable", "NoMatch",
                       "AmbiguousMatch", "UnsupportedEventSemantics", "ConfiguredOuterUnavailable", "BoundaryRefusal", "TopologyRefusal", "unclassified")
         stages += tuple(MATCHING_SITES)
-        for stage, category in [(stage, "BoundaryRefusal") for stage in stages] + [("discmatch", category) for category in categories]:
+        cases = [(stage, "BoundaryRefusal") for stage in stages]
+        cases.extend(("discmatch", category) for category in categories)
+
+        def invoke(case):
+            stage, category = case
             source = f"DOCKERLENS_NATIVE_PIDS_LOCATE: stage={stage} category={category}"
-            expected = caller + f" source_stage={stage} source_category={category}"
-            result, _ = self.wrapper(source + "\nDOCKERLENS_NATIVE_CHECK: pids_cleanup\n" + caller, status=101)
-            self.assertEqual(result.stderr.count((expected + "\n").encode()), 1)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(source.encode(), result.stdout + result.stderr)
+            output = source + "\nDOCKERLENS_NATIVE_CHECK: pids_cleanup\n" + caller
+            return source, self.wrapper(output, status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (stage, category), take in results:
+                expected = caller + f" source_stage={stage} source_category={category}"
+                source, (result, _) = take()
+                self.assertEqual(result.stderr.count((expected + "\n").encode()), 1)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(source.encode(), result.stdout + result.stderr)
     def test_pidfd_category_pairs_only_with_a_locate_syscall_escape(self):
         caller = PREFIX + "pids-eof caller=locate_batch slot=none phase=none"
         categories = ("PidfdEsrch", "PidfdEperm", "PidfdEacces", "PidfdEbadf", "PidfdEmfile",

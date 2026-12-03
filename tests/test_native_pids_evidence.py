@@ -50,7 +50,7 @@ class PidsEvidenceTests(unittest.TestCase):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):
-                    result, path = self.emit(lane, outer_backend=backend)
+                    result, path = self.emit(lane, outer_backend=backend, data_only=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(len(result.args) - 2, 19)
                     record = json.loads(path.read_text())
@@ -114,7 +114,8 @@ class PidsEvidenceTests(unittest.TestCase):
                            ("api_version", "1.49"), ("mode", "rootless"), ("outer_backend", "docker"),
                            ("outer_id", "e" * 64), ("fixture_image", "docker.io/library/busybox:replayed@sha256:" + "e" * 64)):
             with self.subTest(context=key):
-                self.reject(lambda root: change_proof(root, lambda proof: proof["context"].update({key: value})))
+                self.reject(lambda root: change_proof(root, lambda proof: proof["context"].update({key: value})),
+                            data_only=True)
         for change in (lambda proof: proof.update(capability_admission=["PidsLimit"]),
                        lambda proof: proof.update(catalogue_admission=True),
                        lambda proof: proof.update(private=SECRET),
@@ -122,7 +123,7 @@ class PidsEvidenceTests(unittest.TestCase):
                        lambda proof: proof["cases"][0]["worker_events"][3].update(errno=12),
                        lambda proof: proof["context"]["outer"].update(image=SECRET)):
             with self.subTest(change=change):
-                self.reject(lambda root: change_proof(root, change))
+                self.reject(lambda root: change_proof(root, change), data_only=True)
 
     def test_internally_valid_other_run_and_backend_proofs_are_not_their_own_oracle(self):
         for replay in ("run", "backend", "engine", "outer"):

@@ -136,7 +136,7 @@ else:
         protocol = harness[emitter:harness.index('\n  fi\n}', emitter)].replace('\\\n', ' ')
         self.assertEqual(len(shlex.split(protocol)) - 2, 19)
         self.assertNotIn('"$NATIVE_HOSTNAME_PROOF_PATH"', protocol)
-        self.assertIn('len(sys.argv) != 20', emitter_source)
+        self.assertIn('len(argv) != 19', emitter_source)
 
     def test_exact_selection_one_deadline_and_no_silent_skip(self):
         result, calls, began, ended = self.wrapper()

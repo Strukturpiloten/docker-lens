@@ -1,14 +1,20 @@
 """Closed native evidence cannot admit unreviewed identity or leak API bodies."""
 
 import copy
+from contextlib import redirect_stderr, redirect_stdout
+from functools import cache
 import hashlib
+import io
 import json
 import os
 import re
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_native_health_metadata_proof import IMAGE as HEALTH_FIXTURE_IMAGE, proof as health_metadata_proof
 from test_native_network_attachment_proof import fixture as network_attachment_fixture
@@ -34,6 +40,25 @@ from test_native_health_start_interval_boundary_proof import fixture as health_b
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/native-evidence.py"
+
+
+@cache
+def emitter_main():
+    with patch.dict(sys.modules), patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+        # Bind the real sibling readers even if another test imported or patched one.
+        for path in SCRIPT.parent.glob("native_*.py"):
+            sys.modules.pop(path.stem, None)
+        return runpy.run_path(str(SCRIPT))["main"]
+
+
+def run_emitter_main(argv, env):
+    """Run the actual argument/diagnostic boundary for serial data-only cases."""
+    stdout, stderr = io.StringIO(newline=None), io.StringIO(newline=None)
+    with patch.dict(os.environ, env, clear=True), redirect_stdout(stdout), redirect_stderr(stderr):
+        returncode = emitter_main()(argv[2:])
+    return subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue())
+
+
 SHA = "a" * 40
 RUN_ID = "Ab12Cd34"
 IMAGE = ("ghcr.io/strukturpiloten/docker-29-rootful:v29.8.1@sha256:"
@@ -253,7 +278,7 @@ class NativeEvidenceTests(unittest.TestCase):
         cases.extend([repeated, extra, extra_record, [], {}, [good]])
         for index, proof in enumerate(cases):
             with self.subTest(case=index):
-                result, path = self.run_emit(version, identity=proof)
+                result, path = self.run_emit(version, identity=proof, data_only=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(path.exists())
                 self.assertEqual(result.stderr.strip(), "native evidence rejected")
@@ -388,7 +413,8 @@ class NativeEvidenceTests(unittest.TestCase):
                  capabilities: object = None, capabilities_missing: bool = False,
                  logging: object = None, logging_missing: bool = False,
                  outer_backend: str = "podman",
-                 port_proof_override: object = None) -> tuple[subprocess.CompletedProcess[str], Path]:
+                 port_proof_override: object = None,
+                 data_only: bool = False) -> tuple[subprocess.CompletedProcess[str], Path]:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -573,15 +599,24 @@ class NativeEvidenceTests(unittest.TestCase):
             materialize_pids_proof(root, pids_context)
             if pids_mutate is not None:
                 pids_mutate(root)
-        result = subprocess.run(
-            ["python3", str(SCRIPT), str(version_path), str(shapes_path), str(source_path),
+        argv = ["python3", str(SCRIPT), str(version_path), str(shapes_path), str(source_path),
              str(network_path), str(volume_path), str(volume_label_path), str(identity_path),
-             str(port_path), str(health_metadata_path), str(network_attachment_path), str(bind_relabel_path), str(root), str(destination), lane, image, mode, package, sha, RUN_ID],
-            capture_output=True, text=True, check=False,
-            env={**os.environ, "NATIVE_FIXTURE_IMAGE": HEALTH_FIXTURE_IMAGE, "NATIVE_OUTER_CONTAINER_ID": "f" * 64,
+             str(port_path), str(health_metadata_path), str(network_attachment_path), str(bind_relabel_path),
+             str(root), str(destination), lane, image, mode, package, sha, RUN_ID]
+        env = {**os.environ, "NATIVE_FIXTURE_IMAGE": HEALTH_FIXTURE_IMAGE, "NATIVE_OUTER_CONTAINER_ID": "f" * 64,
                  "NATIVE_OUTER_ENGINE": outer_backend,
-                 "NATIVE_BIND_RELABEL_DAEMON_UID": "1000" if mode == "rootless" else "0"},
-        )
+                 "NATIVE_BIND_RELABEL_DAEMON_UID": "1000" if mode == "rootless" else "0"}
+        # Keep a process-boundary control in each opt-in matrix method.
+        if data_only and getattr(self, "_emitter_cli_sampled", False):
+            result = run_emitter_main(argv, env)
+        else:
+            result = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
+            if data_only:
+                self._emitter_cli_sampled = True
+        if data_only:
+            self.assertIn(result.returncode, (0, 1))
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "native evidence rejected\n" if result.returncode else "")
         return result, destination
 
     def test_advertised_and_negotiated_api_are_distinct(self) -> None:
@@ -676,7 +711,7 @@ class NativeEvidenceTests(unittest.TestCase):
             partial = json.loads(json.dumps(SHAPES))
             partial[capability].remove(shape)
             with self.subTest(capability=capability, shape=shape):
-                result, path = self.run_emit(version, shapes=partial)
+                result, path = self.run_emit(version, shapes=partial, data_only=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(path.exists())
         private = json.loads(json.dumps(SHAPES))
@@ -703,7 +738,7 @@ class NativeEvidenceTests(unittest.TestCase):
         for probes in (historical_probes, SOURCE_PROBES[:-1], SOURCE_PROBES + ["private-canary"],
                        SOURCE_PROBES[:-1] + [SOURCE_PROBES[0]]):
             with self.subTest(probes=probes):
-                result, path = self.run_emit(version, source_probes=probes)
+                result, path = self.run_emit(version, source_probes=probes, data_only=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(path.exists())
                 self.assertNotIn("private-canary", result.stdout + result.stderr)
@@ -766,7 +801,7 @@ class NativeEvidenceTests(unittest.TestCase):
                 partial = [probe for probe in required if probe != omitted]
                 payload = {**NETWORK_PROOF, "probes": partial} if option == "network_probes" else partial
                 with self.subTest(group=option, omitted=omitted):
-                    result, path = self.run_emit(version, **{option: payload})
+                    result, path = self.run_emit(version, data_only=True, **{option: payload})
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(path.exists())
                     self.assertEqual(result.stderr.strip(), "native evidence rejected")
@@ -941,7 +976,7 @@ class NativeEvidenceTests(unittest.TestCase):
             with self.subTest(probes=invalid):
                 rejected, absent = self.run_emit(version, lane="debian11-rootful", mode="rootful",
                                                  image=image, package="20.10.5+dfsg1-1+deb11u2",
-                                                 port_probes=invalid)
+                                                 port_probes=invalid, data_only=True)
                 self.assertNotEqual(rejected.returncode, 0)
                 self.assertFalse(absent.exists())
                 self.assertNotIn("private-canary", rejected.stdout + rejected.stderr)
@@ -1017,7 +1052,7 @@ class NativeEvidenceTests(unittest.TestCase):
         invalid.append(nested_extra)
         for proof in invalid:
             with self.subTest(proof=proof):
-                result, path = self.run_emit(version, port_proof_override=proof)
+                result, path = self.run_emit(version, port_proof_override=proof, data_only=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(path.exists())
                 self.assertNotIn("secret", result.stdout + result.stderr)

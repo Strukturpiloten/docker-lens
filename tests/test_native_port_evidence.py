@@ -42,7 +42,8 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
         return self.run_emit(version, lane=lane, mode=mode, image=image,
                              package="20.10.5+dfsg1-1+deb11u2" if debian else "",
                              identity=identity, port_probes=probes,
-                             port_proof_override=proof_override)
+                             port_proof_override=proof_override,
+                             data_only=probes is not None or proof_override is not None)
 
     def expected_groups(self, identity_version, ipv6=True):
         groups = {**legacy.EXPECTED_RAW_SHAPES, **PORT_GROUPS}
@@ -68,10 +69,10 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
         return record
 
     def assert_rejected(self, result, destination):
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertFalse(destination.exists())
         self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr.strip(), "native evidence rejected")
+        self.assertEqual(result.stderr, "native evidence rejected\n")
 
     def test_observed_port_groups_are_exact_for_every_lane_and_both_identity_versions(self):
         for lane in LANES:
@@ -79,6 +80,7 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
                 with self.subTest(lane=lane, identity_version=identity_version):
                     result, destination = self.emit_lane(lane, identity_version)
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((result.stdout, result.stderr), ("", ""))
                     record = self.assert_groups(destination, identity_version)
                     self.assertEqual(record["port_probes"], [
                         {"shape": shape, "outcome": "observed"} for shape in legacy.PORT_SHAPES
@@ -98,6 +100,7 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
                                       ]}
                             result, destination = self.emit_lane(lane, identity_version, probes)
                             self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertEqual((result.stdout, result.stderr), ("", ""))
                             record = self.assert_groups(destination, identity_version, ipv6=False)
                             self.assertEqual(record["port_probes"], [
                                 {"shape": s, "outcome": "expected_negative", "reason": reason}

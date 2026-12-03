@@ -2,6 +2,7 @@
 
 from native_timeout_support import TIMER, system_timer
 import importlib.util
+from itertools import product
 import os
 import shlex
 import shutil
@@ -13,6 +14,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,7 +210,7 @@ class NativePresenceTests(unittest.TestCase):
                 os.kill(int(pid_file.read_text()), 0)
 
 
-class PresenceCleanupTests(unittest.TestCase):
+class PresenceCleanupTests(OrderedCaseTest):
     def test_complete_inspection_mismatch_retains_resources_without_query_failure(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
         helpers = source[source.index("cleanup_podman() {"):source.index("trap cleanup EXIT")]
@@ -354,19 +357,25 @@ volume_identity='r_volume|local|/mock/volume|created|owner'
             return result, retained, evidence, privileged, removed
 
     def test_diagnostics_never_prove_absence_for_any_role_or_phase(self) -> None:
-        for role in ("container", "sidecar", "network", "volume"):
-            for phase in ("preflight", "initial", "readback"):
-                for fault in ("stderr1", "warning0", "stdout1", "error"):
-                    with self.subTest(role=role, phase=phase, fault=fault):
-                        result, retained, evidence, _, _ = self.run_shell(role, phase, fault)
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertTrue(retained)
-                        self.assertTrue(evidence)
-                        self.assertNotIn("private", result.stdout)
-                        self.assertNotIn("private configuration", result.stderr)
-                        self.assertNotIn("private warning", result.stderr)
-                        self.assertNotIn("private stdout", result.stderr)
-                        self.assertNotIn("passed", result.stdout)
+        cases = product(("container", "sidecar", "network", "volume"),
+                        ("preflight", "initial", "readback"),
+                        ("stderr1", "warning0", "stdout1", "error"))
+
+        def invoke(case):
+            return self.run_shell(*case)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (role, phase, fault), take in results:
+                with self.subTest(role=role, phase=phase, fault=fault):
+                    result, retained, evidence, _, _ = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertTrue(retained)
+                    self.assertTrue(evidence)
+                    self.assertNotIn("private", result.stdout)
+                    self.assertNotIn("private configuration", result.stderr)
+                    self.assertNotIn("private warning", result.stderr)
+                    self.assertNotIn("private stdout", result.stderr)
+                    self.assertNotIn("passed", result.stdout)
 
     def test_clean_absence_readback_releases_private_directory(self) -> None:
         result, retained, _, _, removed = self.run_shell("container", "readback", "none")

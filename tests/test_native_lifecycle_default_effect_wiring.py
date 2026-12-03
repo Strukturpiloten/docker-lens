@@ -79,7 +79,7 @@ sys.exit(int(os.environ["STATUS"]))
         self.assertNotIn('"$NATIVE_LIFECYCLE_DEFAULT_EFFECT_PROOF_PATH"', protocol)
         emitter = (ROOT / "scripts/native-evidence.py").read_text()
         self.assertIn("capture_dir / LIFECYCLE_DEFAULT_EFFECT_FILENAME, capture_dir, external_context", emitter)
-        self.assertIn("len(sys.argv) != 20", emitter)
+        self.assertIn("len(argv) != 19", emitter)
 
     def test_exact_once_selection_and_original_deadline(self):
         result, calls, began, ended = self.wrapper()

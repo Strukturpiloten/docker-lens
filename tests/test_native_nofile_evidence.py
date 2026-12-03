@@ -45,7 +45,7 @@ class NofileEvidenceTests(unittest.TestCase):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):
-                    result, path = self.emit(lane, outer_backend=backend)
+                    result, path = self.emit(lane, outer_backend=backend, data_only=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(len(result.args) - 2, 19)
                     record = json.loads(path.read_text())
@@ -123,7 +123,7 @@ class NofileEvidenceTests(unittest.TestCase):
         }
         for label, change in changes.items():
             with self.subTest(label=label):
-                result, path = self.emit(outer_backend="docker")
+                result, path = self.emit(outer_backend="docker", data_only=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 source = path.parent.parent / "nofile-v1.json"
                 value = json.loads(source.read_text())

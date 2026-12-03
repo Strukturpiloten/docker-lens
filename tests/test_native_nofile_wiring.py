@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from test_native_nofile_proof import fixture
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 from test_native_device_mapping_proof import fixture as device_fixture
 from test_native_memory_proof import fixture as memory_fixture, bind_context as bind_memory_context
 from test_native_capabilities_proof import fixture as capabilities_fixture, bind_context as bind_capabilities_context
@@ -56,7 +57,7 @@ ORIGINAL27 = [
 ]
 
 
-class NofileWiringTests(unittest.TestCase):
+class NofileWiringTests(OrderedCaseTest):
     @staticmethod
     def cases_source(source):
         start = source.index("const CASES:")
@@ -833,21 +834,29 @@ fn main() {
         work = self.failure_line(operation="observe", termination="unknown", code="none").rstrip(b"\n")
         work += b" observer_entry=unknown\n"
         cleanup = self.cleanup_line(termination="unknown", code="none").rstrip(b"\n")
-        for phase in (b"lookup_name", b"name_ownership", b"id_ownership", b"delete",
-                      b"post_delete_id_absence", b"post_delete_name_absence",
-                      b"readback_id_absence", b"readback_name_absence", b"unknown"):
-            line = cleanup + b" first_unverified_phase=" + phase + b"\n"
-            result, _, _ = self.wrapper(self.failure_transcript(work, line), 101)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn(work, result.stderr)
-            self.assertIn(line, result.stderr)
+        phases = (b"lookup_name", b"name_ownership", b"id_ownership", b"delete",
+                  b"post_delete_id_absence", b"post_delete_name_absence",
+                  b"readback_id_absence", b"readback_name_absence", b"unknown")
+
+        def invoke(line):
+            return self.wrapper(self.failure_transcript(work, line), 101)
+
+        lines = (cleanup + b" first_unverified_phase=" + phase + b"\n" for phase in phases)
+        with ordered_case_calls(self, lines, invoke) as results:
+            for line, take in results:
+                result, _, _ = take()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(work, result.stderr)
+                self.assertIn(line, result.stderr)
         lookup = cleanup + b" first_unverified_phase=lookup_name"
-        for outcome in (b"before_capture", b"capture_incomplete", b"stdout_limit", b"stderr_limit",
-                        b"both_limits", b"process", b"http_frame", b"http_status", b"json"):
-            line = lookup + b" lookup_failure=" + outcome + b"\n"
-            result, _, _ = self.wrapper(self.failure_transcript(work, line), 101)
-            self.assertIn(line, result.stderr)
-            self.assertLess(result.stderr.index(work), result.stderr.index(line))
+        outcomes = (b"before_capture", b"capture_incomplete", b"stdout_limit", b"stderr_limit",
+                    b"both_limits", b"process", b"http_frame", b"http_status", b"json")
+        lines = (lookup + b" lookup_failure=" + outcome + b"\n" for outcome in outcomes)
+        with ordered_case_calls(self, lines, invoke) as results:
+            for line, take in results:
+                result, _, _ = take()
+                self.assertIn(line, result.stderr)
+                self.assertLess(result.stderr.index(work), result.stderr.index(line))
         contradictory = [
             cleanup + b" first_unverified_phase=" + SECRET + b"\n",
             cleanup + b" first_unverified_phase=delete first_unverified_phase=readback_id_absence\n",
@@ -858,11 +867,12 @@ fn main() {
             lookup.replace(b"lookup_name", b"id_ownership") + b" lookup_failure=process\n",
             cleanup + b" lookup_failure=process\n",
         ]
-        for line in contradictory:
-            result, _, _ = self.wrapper(self.failure_transcript(work, line), 101)
-            self.assertEqual(result.returncode, 1)
-            self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stderr)
-            self.assertNotIn(SECRET, result.stdout + result.stderr)
+        with ordered_case_calls(self, contradictory, invoke) as results:
+            for _, take in results:
+                result, _, _ = take()
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stderr)
+                self.assertNotIn(SECRET, result.stdout + result.stderr)
         false_entry = self.failure_line(operation="create").rstrip(b"\n") + b" observer_entry=unknown\n"
         result, _, _ = self.wrapper(self.failure_transcript(false_entry), 101)
         self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_FAILURE:", result.stderr)
@@ -1034,16 +1044,23 @@ fn main() {
                    self.cleanup_line("ownership_guard", "exit", "125"),
                    b"DOCKERLENS_NATIVE_NOFILE_FAILURE: " + SECRET + b"\n",
                    work + b"DOCKERLENS_NATIVE_PIDS_MEASUREMENT_REFUSAL: code=pids-eof\n"]
-        for records in invalid:
-            result, _calls, _dates = self.wrapper(self.failure_transcript(records), 101)
-            self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stdout + result.stderr)
-        for output in (work, self.failure_transcript(cleanup=cleanup).replace(HANDOFF, b"") + HANDOFF,
-                       self.failure_transcript(cleanup=cleanup) + HANDOFF,
-                       self.failure_transcript(work).replace(b"DOCKERLENS_NATIVE_CHECK: nofile_cleanup\n", b""),
-                       self.failure_transcript(cleanup=cleanup).replace(HANDOFF, b""),
-                       self.failure_transcript(work).rstrip(b"\n")):
-            result, _calls, _dates = self.wrapper(output, 101)
-            self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stdout + result.stderr)
+        def invoke(output):
+            return self.wrapper(output, 101)
+
+        outputs = (self.failure_transcript(records) for records in invalid)
+        with ordered_case_calls(self, outputs, invoke) as results:
+            for _, take in results:
+                result, _calls, _dates = take()
+                self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stdout + result.stderr)
+        outputs = (work, self.failure_transcript(cleanup=cleanup).replace(HANDOFF, b"") + HANDOFF,
+                   self.failure_transcript(cleanup=cleanup) + HANDOFF,
+                   self.failure_transcript(work).replace(b"DOCKERLENS_NATIVE_CHECK: nofile_cleanup\n", b""),
+                   self.failure_transcript(cleanup=cleanup).replace(HANDOFF, b""),
+                   self.failure_transcript(work).rstrip(b"\n"))
+        with ordered_case_calls(self, outputs, invoke) as results:
+            for _, take in results:
+                result, _calls, _dates = take()
+                self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stdout + result.stderr)
         for status in (0, 101):
             result, _calls, _dates = self.wrapper(self.failure_transcript(b"\x1b[31m" + work) + SUCCESS, status)
             self.assertNotEqual(result.returncode, 0)
@@ -1073,17 +1090,22 @@ fn main() {
                   "budget_expansions", "budget_bytes", "budget_elapsed", "budget_input",
                   "budget_invalid_resource_ref", "budget_incomplete", "budget_observation_id_exhausted",
                   "budget_capture_accounting", "budget_missing_api_version", "budget_resource_conflict")
-        for category in errors:
-            with self.subTest(category=category):
-                work = base + f" acquisition_error={category}\n".encode()
-                self.assertLessEqual(len(work.rstrip(b"\n")), 256)
-                result, calls, dates = self.wrapper(transcript(work), 101)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(b"failed (exit 101)", result.stderr)
-                self.assertEqual(result.stderr.count(work), 1)
-                self.assertNotIn(SECRET, result.stdout + result.stderr)
-                self.assertEqual(len(calls), 2)
-                self.assertEqual(dates, ["date"])
+        cases = ((category, base + f" acquisition_error={category}\n".encode()) for category in errors)
+
+        def invoke(case):
+            return self.wrapper(transcript(case[1]), 101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (category, work), take in results:
+                with self.subTest(category=category):
+                    self.assertLessEqual(len(work.rstrip(b"\n")), 256)
+                    result, calls, dates = take()
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(b"failed (exit 101)", result.stderr)
+                    self.assertEqual(result.stderr.count(work), 1)
+                    self.assertNotIn(SECRET, result.stdout + result.stderr)
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(dates, ["date"])
 
         work = base + b" acquisition_error=shape\n"
         result, _, _ = self.wrapper(transcript(work, cleanup), 101)
@@ -1110,10 +1132,11 @@ fn main() {
             transcript(work).replace(cleanup_marker, b"DOCKERLENS_NATIVE_CHECK: nofile_proof\n" + cleanup_marker),
             transcript(work) + SUCCESS,
         )
-        for output in invalid:
-            result, _, _ = self.wrapper(output, 101)
-            self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_FAILURE:", result.stdout + result.stderr)
-            self.assertNotIn(SECRET, result.stdout + result.stderr)
+        with ordered_case_calls(self, invalid, lambda output: self.wrapper(output, 101)) as results:
+            for _, take in results:
+                result, _, _ = take()
+                self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_FAILURE:", result.stdout + result.stderr)
+                self.assertNotIn(SECRET, result.stdout + result.stderr)
         result, _, _ = self.wrapper(transcript(work), 0)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(b"acquisition_error=", result.stdout + result.stderr)
@@ -1171,12 +1194,13 @@ fn main() {
                        output + b"test result: FAILED. " + SECRET + b"\n"]
             if cleanup:
                 invalid.append(output.replace(refusal, failed + refusal))
-            for case, transcript in enumerate(invalid):
-                with self.subTest(cleanup=bool(cleanup), case=case):
-                    result, _, _ = self.wrapper(transcript, 101)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn(b"failed (exit 101)", result.stderr)
-                    self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stdout + result.stderr)
+            with ordered_case_calls(self, invalid, lambda transcript: self.wrapper(transcript, 101)) as results:
+                for case, (_, take) in enumerate(results):
+                    with self.subTest(cleanup=bool(cleanup), case=case):
+                        result, _, _ = take()
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(b"failed (exit 101)", result.stderr)
+                        self.assertNotIn(b"DOCKERLENS_NATIVE_NOFILE_", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

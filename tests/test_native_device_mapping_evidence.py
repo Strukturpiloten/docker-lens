@@ -30,7 +30,7 @@ class DeviceMappingEvidenceTests(unittest.TestCase):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):
-                    result, path = self.emit(lane, outer_backend=backend)
+                    result, path = self.emit(lane, outer_backend=backend, data_only=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     record = json.loads(path.read_text())
                     self.assertEqual(record["admitted_shapes"], expected_shapes(lane))
@@ -47,7 +47,7 @@ class DeviceMappingEvidenceTests(unittest.TestCase):
         for name in ("permission", "swapped-roles", "symlink", "rdev", "read-failed", "timeout", "cancelled",
                      "candidate", "daemon-uid", "calls", "unknown-cleanup", "borrowed-removal", "private-extra"):
             with self.subTest(name=name):
-                result, path = self.emit()
+                result, path = self.emit(data_only=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 source = path.parent.parent / "device-mapping-v1.json"
                 proof = json.loads(source.read_text())

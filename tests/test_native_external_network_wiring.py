@@ -122,7 +122,7 @@ class ExternalNetworkWiringTests(unittest.TestCase):
         self.assertEqual(len(emitter_arguments[3:]), 19)
         self.assertNotIn("NATIVE_EXTERNAL_NETWORK_PROOF_PATH", emitter_line)
         emitter = (ROOT / "scripts/native-evidence.py").read_text()
-        self.assertIn("len(sys.argv) != 20", emitter)
+        self.assertIn("len(argv) != 19", emitter)
         self.assertIn("capture_dir / EXTERNAL_NETWORK_FILENAME, capture_dir, external_context", emitter)
         self.assertIn('external_context = {**network_context, "daemon_uid": int(daemon_uid)}', emitter)
 

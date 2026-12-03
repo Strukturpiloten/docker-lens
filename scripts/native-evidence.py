@@ -764,12 +764,22 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     destination.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 20:
-        raise SystemExit("usage: native-evidence.py VERSION_JSON SHAPES_JSON SOURCE_JSON NETWORK_JSON VOLUME_JSON VOLUME_LABEL_JSON IDENTITY_JSON PORT_JSON HEALTH_METADATA_JSON NETWORK_ATTACHMENT_JSON BIND_RELABEL_JSON CAPTURE_DIR DESTINATION LANE IMAGE MODE PACKAGE SHA RUN_ID")
+USAGE = ("usage: native-evidence.py VERSION_JSON SHAPES_JSON SOURCE_JSON NETWORK_JSON VOLUME_JSON VOLUME_LABEL_JSON "
+         "IDENTITY_JSON PORT_JSON HEALTH_METADATA_JSON NETWORK_ATTACHMENT_JSON BIND_RELABEL_JSON CAPTURE_DIR "
+         "DESTINATION LANE IMAGE MODE PACKAGE SHA RUN_ID")
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 19:
+        print(USAGE, file=sys.stderr)
+        return 1
     try:
-        emit(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]),
-             Path(sys.argv[5]), Path(sys.argv[6]), Path(sys.argv[7]), Path(sys.argv[8]),
-             Path(sys.argv[9]), Path(sys.argv[10]), Path(sys.argv[11]), Path(sys.argv[12]), Path(sys.argv[13]), *sys.argv[14:])
+        emit(*(Path(value) for value in argv[:13]), *argv[13:])
     except (ValueError, OSError, json.JSONDecodeError, RecursionError):
-        raise SystemExit("native evidence rejected") from None
+        print("native evidence rejected", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -8,6 +8,10 @@ import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from functools import partial
+from itertools import islice
+from threading import Event
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER_BYTES = (ROOT / "scripts/run-exact-native-test.sh").read_bytes()
@@ -25,6 +29,61 @@ BIND_OBSERVATION = "DOCKERLENS_NATIVE_PIDS_BIND:"
 # Keep the high-cardinality matrices bounded. Each launch owns its temporary cargo
 # shim, registries and raw capture.
 PROJECTION_WORKERS = 4
+
+
+class OrderedCaseTest(unittest.TestCase):
+    case_result = None
+
+    def run(self, result=None):
+        self.case_result = result
+        try:
+            return super().run(result)
+        finally:
+            self.case_result = None
+
+
+@contextmanager
+def ordered_case_calls(test, cases, invoke):
+    """Yield each case and its result callable to the owning test thread."""
+    result = test.case_result
+    remaining = iter(cases)
+
+    def schedule():
+        # Direct run() and debug() do not supply a runner-owned result.
+        if result is None or result.failfast:
+            for case in remaining:
+                yield case, partial(invoke, case)
+            return
+
+        # Preserve the first-case interruption boundary before admitting peers.
+        for case in islice(remaining, 1):
+            yield case, partial(invoke, case)
+
+        startup = Event()
+        workers = ThreadPoolExecutor(max_workers=PROJECTION_WORKERS)
+        try:
+            # Keep each worker occupied until every submit has registered its thread.
+            starters = [workers.submit(startup.wait) for _ in range(PROJECTION_WORKERS)]
+            startup.set()
+            for starter in starters:
+                starter.result()
+            startup = None
+
+            pending = []
+            for case in remaining:
+                pending.append((case, workers.submit(invoke, case)))
+                if len(pending) == PROJECTION_WORKERS:
+                    ready, future = pending.pop(0)
+                    yield ready, future.result
+            for case, future in pending:
+                yield case, future.result
+        finally:
+            if startup is not None:
+                startup.set()
+            workers.shutdown(wait=True, cancel_futures=True)
+
+    with closing(schedule()) as ordered:
+        yield ordered
 
 
 def decode_cargo_trace(raw):
@@ -50,7 +109,7 @@ def decode_cargo_trace(raw):
     return rows
 
 
-class PidsWiringTests(unittest.TestCase):
+class PidsWiringTests(OrderedCaseTest):
     def bridge(self, engine, arguments):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -276,18 +335,23 @@ exit "$STATUS"
         self.assertEqual((ROOT / "src/native_pids_setup_refusals.txt").read_text().splitlines(), expected)
         self.assertIn('include_str!("native_pids_setup_refusals.txt")', (ROOT / "src/native_pids_tests.rs").read_text())
         self.assertIn('"src/**"', (ROOT / "Cargo.toml").read_text())
-        for code in expected + ["unclassified"]:
-            with self.subTest(code=code):
-                line = SETUP_REFUSAL + code
-                output = "DOCKERLENS_NATIVE_CHECK: pids_context\n" + line + "\nPRIVATE_PIDS_CANARY"
-                result, trace = self.wrapper(output, status=101)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(len(trace), 2)
-                self.assertIn((line + "\n").encode(), result.stderr)
-                self.assertEqual(result.stderr.count(SETUP_REFUSAL.encode()), 1)
-                self.assertIn(b"DOCKERLENS_NATIVE_CHECK: pids_context\n", result.stderr)
-                self.assertNotIn(b"PRIVATE_PIDS_CANARY", result.stdout + result.stderr)
-                self.assertLessEqual(len(line), 64)
+
+        def invoke(code):
+            output = "DOCKERLENS_NATIVE_CHECK: pids_context\n" + SETUP_REFUSAL + code + "\nPRIVATE_PIDS_CANARY"
+            return self.wrapper(output, status=101)
+
+        with ordered_case_calls(self, expected + ["unclassified"], invoke) as results:
+            for code, take in results:
+                with self.subTest(code=code):
+                    result, trace = take()
+                    line = SETUP_REFUSAL + code
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(len(trace), 2)
+                    self.assertIn((line + "\n").encode(), result.stderr)
+                    self.assertEqual(result.stderr.count(SETUP_REFUSAL.encode()), 1)
+                    self.assertIn(b"DOCKERLENS_NATIVE_CHECK: pids_context\n", result.stderr)
+                    self.assertNotIn(b"PRIVATE_PIDS_CANARY", result.stdout + result.stderr)
+                    self.assertLessEqual(len(line), 64)
 
     def cleanup_output(self, record, *, during=(), after=(), handoff=HANDOFF):
         return "\n".join([
@@ -603,19 +667,29 @@ exit "$STATUS"
         success = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;"
         evidence = "DOCKERLENS_NATIVE_CHECK: pids_evidence"
         detail = IO_DETAIL + " phase=bind kind=permission_denied"
-        for diagnostic in (detail, IO_DETAIL, IO_DETAIL + " PRIVATE_PIDS_CANARY",
-                           SETUP_REFUSAL + "pids-read\n" + detail):
-            for status, positive in [(0, ""), (0, success), (0, evidence),
-                                     (101, success), (101, evidence)]:
-                for output in (diagnostic + "\n" + positive, positive + "\n" + diagnostic):
-                    with self.subTest(diagnostic=diagnostic, status=status, positive=positive):
-                        result, _ = self.wrapper(output, status=status)
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertNotIn(IO_DETAIL.encode(), result.stdout + result.stderr)
-                        self.assertNotIn(b"PRIVATE_PIDS_CANARY", result.stdout + result.stderr)
-                        self.assertNotIn(evidence.encode(), result.stdout + result.stderr)
-                        self.assertNotIn(success.encode(), result.stdout + result.stderr)
-                        self.assertIn((SETUP_REFUSAL + "unclassified\n").encode(), result.stderr)
+
+        def cases():
+            for diagnostic in (detail, IO_DETAIL, IO_DETAIL + " PRIVATE_PIDS_CANARY",
+                               SETUP_REFUSAL + "pids-read\n" + detail):
+                for status, positive in [(0, ""), (0, success), (0, evidence),
+                                         (101, success), (101, evidence)]:
+                    for output in (diagnostic + "\n" + positive, positive + "\n" + diagnostic):
+                        yield diagnostic, status, positive, output
+
+        def invoke(case):
+            _, status, _, output = case
+            return self.wrapper(output, status=status)
+
+        with ordered_case_calls(self, cases(), invoke) as results:
+            for (diagnostic, status, positive, _), take in results:
+                with self.subTest(diagnostic=diagnostic, status=status, positive=positive):
+                    result, _ = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn(IO_DETAIL.encode(), result.stdout + result.stderr)
+                    self.assertNotIn(b"PRIVATE_PIDS_CANARY", result.stdout + result.stderr)
+                    self.assertNotIn(evidence.encode(), result.stdout + result.stderr)
+                    self.assertNotIn(success.encode(), result.stdout + result.stderr)
+                    self.assertIn((SETUP_REFUSAL + "unclassified\n").encode(), result.stderr)
 
     def test_startup_catalogue_matches_finite_origins_and_every_instrumented_site(self):
         import ast
@@ -1027,11 +1101,21 @@ exit "$STATUS"
         "db_peer_bind", "db_peer_check", "db_read_budget", "db_http", "db_http_time",
         "db_http_proto", "db_http_size", "db_status", "db_json", "db_version", "db_api",
         "db_recheck")
-        for code, kind in (("pids-eof", "eof"), ("pids-read", "reset")):
-            general, detail = SETUP_REFUSAL + code, IO_DETAIL + f" phase=bind kind={kind}"
-            for site in sites:
-                bind = BIND_OBSERVATION + " s=w_" + site
-                result, _ = self.wrapper(bind + "\n" + detail + "\n" + general + "\n" + bind, status=101)
+
+        def cases():
+            for code, kind in (("pids-eof", "eof"), ("pids-read", "reset")):
+                general, detail = SETUP_REFUSAL + code, IO_DETAIL + f" phase=bind kind={kind}"
+                for site in sites:
+                    bind = BIND_OBSERVATION + " s=w_" + site
+                    yield bind, general, detail
+
+        def invoke(case):
+            bind, general, detail = case
+            return self.wrapper("\n".join((bind, detail, general, bind)), status=101)
+
+        with ordered_case_calls(self, cases(), invoke) as results:
+            for (bind, general, detail), take in results:
+                result, _ = take()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stderr.count((bind + "\n").encode()), 1)
                 self.assertEqual(result.stderr.count((general + "\n").encode()), 1)

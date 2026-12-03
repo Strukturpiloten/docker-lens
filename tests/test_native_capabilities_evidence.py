@@ -30,7 +30,7 @@ class CapabilitiesEvidenceTests(unittest.TestCase):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):
-                    result, path = self.emit(lane, outer_backend=backend)
+                    result, path = self.emit(lane, outer_backend=backend, data_only=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     record = json.loads(path.read_text())
                     self.assertEqual(record["admitted_shapes"], expected_shapes(lane))
@@ -46,7 +46,7 @@ class CapabilitiesEvidenceTests(unittest.TestCase):
     def test_false_semantics_and_rebound_transcript_refuse_before_output(self):
         for name in ("swapped-roles", "missing-role", "wire", "default-as-causal-zero", "default-as-addback", "sysadmin-not-dropped", "extra-addback-bit", "other-bit-dropped", "ordinary-calls", "cleanup-uncertain", "borrowed-delete", "private-extra"):
             with self.subTest(name=name):
-                result, path = self.emit()
+                result, path = self.emit(data_only=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 source = path.parent.parent / "named-capabilities-v1.json"
                 proof = json.loads(source.read_text())
