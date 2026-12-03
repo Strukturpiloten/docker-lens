@@ -216,7 +216,7 @@ class RuntimeCohortEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
-    def test_four_lanes_emit_only_closed_unadmitted_fields_and_existing_counts(self):
+    def test_four_lanes_emit_only_closed_runtime_filesystem_and_tmpfs_groups(self):
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -224,18 +224,16 @@ class RuntimeCohortEvidenceTests(unittest.TestCase):
             record = json.loads(raw)
             self.assertEqual(record["runtime_filesystem_contract"], "runtime-filesystem-v1")
             self.assertEqual(record["runtime_filesystem_outcomes"], {
-                "admission": "unadmitted", "init_effect_scope": "pid1_indirection_only",
+                "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+                "init_effect_scope": "pid1_indirection_only",
                 "rootfs_effect_scope": "diagonal_omitted_false_true_only", "controls": ["omitted", "false", "true"],
             })
             self.assertEqual(record["tmpfs_effect_contract"], "tmpfs-effect-v1")
             self.assertEqual(record["tmpfs_effect_outcomes"], {
-                "admission": "unadmitted", "coverage": "explicit_1MiB_0700_and_2MiB_0750_rw_ro_only",
+                "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+                "coverage": "explicit_1MiB_0700_and_2MiB_0750_rw_ro_only",
             })
-            self.assertEqual(len(record["capability_outcome"]), 31 if lane.startswith("debian11-") else 32)
-            self.assertEqual(sum(map(len, record["admitted_shapes"].values())), 48 if lane.startswith("debian11-") else 50)
-            for forbidden in ("ContainerInit", "ReadOnlyRootfs", "TmpfsMount", "StopTimeout", "HealthStartInterval"):
-                self.assertNotIn(forbidden, record["capability_outcome"])
-                self.assertNotIn(forbidden, record["admitted_shapes"])
+            external.legacy.assert_canonical_raw_maps(self, record)
             for private in ("worker_pid", "daemon_uid", "capacity_bytes", "dl-runtime-", "dl-tmpfs-", "a" * 64, "f" * 64):
                 self.assertNotIn(private, raw)
 

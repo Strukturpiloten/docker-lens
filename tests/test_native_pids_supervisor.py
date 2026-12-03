@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -1287,6 +1289,119 @@ class BindObservationTests(unittest.TestCase):
         channel.response.assert_not_called()
 
 
+class FixedSudoPathTests(unittest.TestCase):
+    """Use actual Linux no-follow and descriptor reads on inert private files."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("usr/bin", "usr/lib/cargo/bin", "etc/alternatives"):
+            (self.root / name).mkdir(parents=True, mode=0o755)
+        self.master = self.root / "usr/bin/sudo"
+        self.link = self.root / "etc/alternatives/sudo"
+        self.providers = ("/usr/bin/sudo.ws", "/usr/lib/cargo/bin/sudo")
+        for target in self.providers:
+            path = self.root / target[1:]
+            path.write_bytes(b"fixture file, never executed")
+            path.chmod(0o4755)
+
+    def collect(self, *, foreign=None, on_open=None):
+        root = self.root
+        real_stat, real_fstat = os.stat, os.fstat
+        foreign_inode = real_stat(foreign, follow_symlinks=False).st_ino if foreign else None
+        budget = b.Budget(time.monotonic_ns() + 180_000_000_000)
+
+        class FixtureSource(b.LinuxSource):
+            def __init__(self):
+                self.owned, self.budget = set(), budget
+
+            def open(self, name, parent=None, **options):
+                if on_open:
+                    on_open(name)
+                path = root / name[1:] if name.startswith("/") else name
+                return super().open(path, parent, **options)
+
+        def metadata(info):
+            # Only stand in for package ownership on an unprivileged test run.
+            return SimpleNamespace(
+                **{name: getattr(info, name) for name in (
+                    "st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")},
+                st_uid=2 if info.st_ino == foreign_inode else 0, st_gid=0)
+
+        def file_stat(path, *, dir_fd=None, follow_symlinks=True):
+            if isinstance(path, str) and path.startswith("/"):
+                path = root / path[1:]
+            return metadata(real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks))
+
+        self.source = FixtureSource()
+        try:
+            with patch.object(s.os, "stat", side_effect=file_stat), \
+                    patch.object(s.os, "fstat", side_effect=lambda fd: metadata(real_fstat(fd))):
+                identity = s.fixed_sudo_identity(self.source)
+                self.assertEqual(len(self.source.owned), 1)
+                return identity
+        finally:
+            self.source.close()
+            self.assertEqual(self.source.owned, set())
+
+    def link_provider(self, target):
+        self.master.unlink(missing_ok=True)
+        self.link.unlink(missing_ok=True)
+        self.master.symlink_to("/etc/alternatives/sudo")
+        self.link.symlink_to(target)
+
+    def test_direct_and_each_packaged_selection_bind_its_actual_inode(self):
+        self.master.write_bytes(b"direct fixture")
+        self.master.chmod(0o755)
+        info = self.master.stat()
+        self.assertEqual(self.collect(), (info.st_dev, info.st_ino))
+        for target in self.providers:
+            with self.subTest(target=target):
+                self.link_provider(target)
+                with self.assertRaises(OSError) as caught:
+                    os.open(self.master, os.O_RDONLY | os.O_NOFOLLOW)
+                self.assertEqual(caught.exception.errno, s.errno.ELOOP)
+                info = (self.root / target[1:]).stat()
+                self.assertEqual(self.collect(), (info.st_dev, info.st_ino))
+
+    def test_unrecognized_link_or_changed_selection_refuses(self):
+        self.link_provider("/usr/bin/other")
+        with self.assertRaises(b.Refusal):
+            self.collect()
+        self.link_provider(self.providers[0])
+        self.master.unlink()
+        self.master.symlink_to("sudo.ws")
+        with self.assertRaises(b.Refusal):
+            self.collect()
+        self.link_provider(self.providers[0])
+
+        def swap(name):
+            if name == "sudo.ws":
+                self.link.unlink()
+                self.link.symlink_to(self.providers[1])
+
+        with self.assertRaises(b.Refusal):
+            self.collect(on_open=swap)
+
+    def test_bad_ownership_or_writable_component_and_indirect_leaf_refuse(self):
+        self.link_provider(self.providers[0])
+        for path in (self.master, self.link, self.root / "usr/bin", self.root / "usr/bin/sudo.ws"):
+            with self.subTest(path=path), self.assertRaises(b.Refusal):
+                self.collect(foreign=path)
+        (self.root / "usr/bin").chmod(0o777)
+        with self.assertRaises(b.Refusal):
+            self.collect()
+        (self.root / "usr/bin").chmod(0o755)
+        leaf = self.root / "usr/bin/sudo.ws"
+        leaf.chmod(0o755)
+        with self.assertRaises(b.Refusal):
+            self.collect()
+        leaf.unlink()
+        leaf.symlink_to("foreign")
+        with self.assertRaises(OSError) as caught:
+            self.collect()
+        self.assertEqual(caught.exception.errno, s.errno.ELOOP)
+
+
 class HeldAncestryFixture:
     """Independent inert kernel model for the guard, not a source authority."""
 
@@ -1369,9 +1484,15 @@ class SudoAncestorUidTests(unittest.TestCase):
 
     def run_guard(self, fixture):
         recorder = s.StartupRecorder("w", True)
+        def fstat(fd):
+            self.assertEqual(fd, fixture.SUDO_FILE)
+            device, inode = fixture.identities[fd]
+            return SimpleNamespace(st_dev=device, st_ino=inode, st_uid=0, st_gid=0,
+                                   st_mode=stat.S_IFREG | 0o4755)
         with patch.object(s, "_STARTUP", recorder), patch.object(b, "STARTUP_OBSERVER", recorder), \
                 patch.object(l, "live") as peer_live, patch.object(s.os, "getppid", return_value=fixture.SUPERVISOR), \
-                patch.object(b, "identity", side_effect=lambda fd: fixture.identities[fd]), patch.object(s.os, "write"):
+                patch.object(b, "identity", side_effect=lambda fd: fixture.identities[fd]), \
+                patch.object(s.os, "fstat", side_effect=fstat), patch.object(s.os, "write"):
             try:
                 result = s.guard_parent(fixture,
                     (fixture.PEER, fixture.peer_uid, 0, 7000), fixture.SUPERVISOR)
@@ -1484,6 +1605,28 @@ class SudoAncestorUidTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIs(error, failure)
         self.assertEqual(observed, ("w", "anc_sudo", "denied"))
+
+    def test_other_fixed_sudo_io_does_not_select_an_alternative_or_read_proc_exe(self):
+        for number, kind in ((s.errno.EIO, "io"), (s.errno.ENOENT, "missing")):
+            with self.subTest(number=number):
+                fixture = HeldAncestryFixture((HeldAncestryFixture.UID, 0, 0, 0))
+                failure = OSError(number, "inert")
+                fixture.fixed_sudo_error = failure
+                result, error, observed, _ = self.run_guard(fixture)
+                self.assertIsNone(result)
+                self.assertIs(error, failure)
+                self.assertEqual(observed, ("w", "anc_sudo", kind))
+                self.assertFalse(any(row[:2] == ("open", "exe") for row in fixture.log))
+
+    def test_direct_supervisor_parent_link_does_not_read_sudo_files(self):
+        fixture = HeldAncestryFixture(links={HeldAncestryFixture.SUPERVISOR: HeldAncestryFixture.PEER})
+        fixture.fixed_sudo_error = OSError(s.errno.EIO, "would refuse if opened")
+        result, error, observed, live = self.run_guard(fixture)
+        self.assertIs(result, fixture.held[fixture.PEER])
+        self.assertIsNone(error)
+        self.assertIsNone(observed)
+        self.assertEqual(live, 2)
+        self.assertNotIn(("open", "/usr/bin/sudo", None, False, False), fixture.log)
 
     def test_new_shape_still_rejects_broken_ppid_or_non_sudo_intermediate(self):
         p = HeldAncestryFixture.UID

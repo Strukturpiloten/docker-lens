@@ -2,6 +2,7 @@
 set -euo pipefail
 script_dir=$(cd -- "${BASH_SOURCE[0]%/*}" && pwd -P)
 
+prepare_exact_native_test() {
 if [[ $# != 2 || ! $1 =~ ^[a-z_]+$ || ! $2 =~ ^[a-z_]+$ ]]; then
   echo "usage: $0 <integration-test-target> <exact-ignored-test-name>" >&2
   exit 2
@@ -90,7 +91,8 @@ if [[ $target == native_pids && $test_name == live_pids_limits_and_effects_match
   exact_pids=1
 fi
 if [[ $target == native_nofile ]]; then exact_nofile=1; fi
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging )); then
+if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging )) ||
+   [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
   capture_directory=$(mktemp -d 2>/dev/null) || {
     echo "required native test private capture unavailable" >&2
     exit 1
@@ -114,6 +116,7 @@ if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exac
   }
   trap cleanup_native_capture EXIT
 fi
+}
 
 capture_native_raw() {
   # Keep at most 1 MiB plus one overflow byte, but drain to EOF so capture
@@ -168,6 +171,8 @@ except (OSError, ValueError):
 ' "$1" 2>/dev/null
 }
 
+run_exact_native_test() {
+prepare_exact_native_test "$@"
 # Resolve once in this wrapper, before either independently bounded child. The
 # value is local to this process, never accepted from an environment/cache.
 timer_status=0
@@ -181,7 +186,7 @@ if (( timer_status != 0 )); then
 fi
 readonly native_gnu_timeout
 list_status=0
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging )); then
+if [[ -n $capture_directory ]]; then
   set +e
   "$native_gnu_timeout" 180 cargo test --locked "${cargo_target[@]}" -- --ignored --list 2>&1 | capture_native_raw "$capture_directory/list.raw"
   capture_status=("${PIPESTATUS[@]}")
@@ -215,7 +220,7 @@ run_exact_native() {
   NATIVE_NETWORK_TEST_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_HEALTH_METADATA_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_STOP_SIGNAL_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_LIFECYCLE_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_RUNTIME_FILESYSTEM_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_TMPFS_EFFECT_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_HEALTH_START_INTERVAL_BOUNDARY_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_LIFECYCLE_DEFAULT_EFFECT_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_HOSTNAME_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_COMMAND_CLEAR_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_SHM_SIZE_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_SUPPLEMENTARY_GROUPS_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_KERNEL_SETTINGS_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_PIDS_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_NOFILE_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_DEVICE_MAPPING_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_MEMORY_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_CAPABILITIES_DEADLINE_EPOCH=$run_deadline_epoch NATIVE_LOGGING_DEADLINE_EPOCH=$run_deadline_epoch "$native_gnu_timeout" 180 cargo test --locked "${cargo_target[@]}" -- --ignored --exact "$selected" 2>&1
 }
 raw_capture_invalid=0
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging )); then
+if [[ -n $capture_directory ]]; then
   set +e
   run_exact_native | capture_native_raw "$capture_directory/run.raw"
   capture_status=("${PIPESTATUS[@]}")
@@ -230,6 +235,12 @@ if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exac
 else
   result=$(run_exact_native) || run_status=$?
 fi
+report_exact_native_result
+}
+
+# Project and report an already captured result. Use the same raw file and
+# original status for every projection before any diagnostic reaches output.
+report_exact_native_result() {
 # Reject foreign families before any parser rereads the private capture, so
 # detail cannot outlive a rejected owner handoff. Keep ordinary measurement and
 # Locate and foreign memory records at line start; cleanup, nofile and the
@@ -357,7 +368,7 @@ try:
                     sys.stdout.buffer.write(bind + b"\n")
 except (OSError, ValueError):
     pass
-' "$(dirname "$0")/../src/native_pids_setup_refusals.txt" "$capture_directory/run.raw" "$original_run_status" 2>/dev/null) || setup_projection_status=$?
+' "$script_dir/../src/native_pids_setup_refusals.txt" "$capture_directory/run.raw" "$original_run_status" 2>/dev/null) || setup_projection_status=$?
   if (( setup_projection_status == 3 )); then
     result=
     if (( run_status == 0 )); then run_status=1; fi
@@ -525,7 +536,7 @@ try:
     sys.stdout.buffer.write(projected + b"\n")
 except (OSError, ValueError):
     pass
-' "$(dirname "$0")/../src/native_pids_measurement_refusals.txt" "$capture_directory/run.raw" "$original_run_status" 2>/dev/null) || measurement_projection_status=$?
+' "$script_dir/../src/native_pids_measurement_refusals.txt" "$capture_directory/run.raw" "$original_run_status" 2>/dev/null) || measurement_projection_status=$?
   if (( measurement_projection_status == 3 )); then
     pids_setup_refusal=
     result=
@@ -1157,6 +1168,29 @@ if (( run_status != 0 )); then
   if [[ -n $memory_context_failure ]]; then printf '%s\n' "$memory_context_failure" >&2; fi
   if [[ -n $port_causal_marker && $port_causal_marker != "$marker" ]]; then echo "$port_causal_marker" >&2; fi
   if [[ -n $marker ]]; then echo "$marker" >&2; fi
+  if [[ $target == native_target && $test_name == live_target_render_matches_engine &&
+        $result == *DOCKERLENS_NATIVE_TARGET_RENDER* ]]; then
+    # Project one closed target operation in the phase of its first native panic.
+    # Repeated, out-of-stage or malformed diagnostics have no public result.
+    awk '
+      /^thread .* panicked at / {
+        if (!panic_seen && active &&
+            $0 ~ /^thread \047native_target_tests::live_target_render_matches_engine\047( \([0-9]{1,10}\))? panicked at src\/native_target_tests\.rs:[0-9]{1,6}:[0-9]{1,4}:$/)
+          causal = candidate
+        panic_seen = 1
+      }
+      $0 == "DOCKERLENS_NATIVE_CHECK: read_only_api" { active = 1; phase_count++; next }
+      /^DOCKERLENS_NATIVE_CHECK: / { active = 0; next }
+      /^[[:space:]]*DOCKERLENS_NATIVE_TARGET_RENDER/ {
+        seen++
+        if (!active || panic_seen) next
+        if ($0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(network_create|volume_create|container_create|network_lookup|volume_lookup|container_start) exit=(http_bad_request|http_forbidden|http_not_found|http_conflict|http_server|http_rejected|connect|timeout|curl_nonzero|signal)$/ ||
+            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(tcp_read|udp_send|udp_read) exit=(exit_124|exit_125|exit_126_or_127|exit_137|cli_nonzero|signal)$/)
+          candidate = $0
+      }
+      END { if (phase_count == 1 && seen == 1 && causal != "") print causal }
+    ' <<<"$result" >&2
+  fi
   if [[ -n $lifecycle_causal_marker && $lifecycle_causal_marker != "$marker" ]]; then echo "$lifecycle_causal_marker" >&2; fi
   if [[ -n $lifecycle_stage ]]; then echo "$lifecycle_stage" >&2; fi
   if [[ -n $lifecycle_handoff ]]; then echo "$lifecycle_handoff" >&2; fi
@@ -1194,5 +1228,10 @@ if ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-
   fi
   exit 1
 fi
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging )) && ! remove_native_capture; then exit 1; fi
+if [[ -n $capture_directory ]] && ! remove_native_capture; then exit 1; fi
 echo "required native test passed: $target::$test_name"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  run_exact_native_test "$@"
+fi

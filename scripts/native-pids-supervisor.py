@@ -232,6 +232,7 @@ _BIND = BindRecorder()
 _STARTUP = StartupRecorder(active=__name__ == "__main__")
 with _STARTUP.scope("imports"):
     import array
+    from contextlib import ExitStack
     import fcntl
     import importlib.util
     import json
@@ -642,6 +643,80 @@ class RuntimeBoundSession:
                 raise
 
 
+def sudo_executable_identity(info, *, packaged=False):
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+            and not info.st_mode & 0o022 and info.st_mode & stat.S_IXUSR)
+    if packaged:
+        require(info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o4755)
+    return info.st_dev, info.st_ino
+
+
+def fixed_sudo_identity(source):
+    """Keep the original no-follow executable or verify the exact package links."""
+    try:
+        direct = source.open("/usr/bin/sudo")
+    except OSError as error:
+        if error.errno != errno.ELOOP:
+            raise
+    else:
+        return sudo_executable_identity(os.fstat(direct))
+
+    def close_directory(fd):
+        with boundary.startup_cleanup():
+            source.close_fd(fd)
+
+    directories = []
+    with ExitStack() as held, _STARTUP.scope("anc_sudo"):
+        def directory(name, parent=None):
+            fd = source.open(name, parent, directory=True)
+            held.callback(close_directory, fd)
+            info = os.fstat(fd)
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+            directories.append((name, parent, info))
+            return fd
+
+        def link_stamp(info):
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                    info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+        def link(parent):
+            # Linux bounds each readlink result by its symlink path size.
+            source.budget.read(4096)
+            before = os.stat("sudo", dir_fd=parent, follow_symlinks=False)
+            require(stat.S_ISLNK(before.st_mode) and before.st_uid == 0 and before.st_gid == 0)
+            target = os.readlink("sudo", dir_fd=parent)
+            after = os.stat("sudo", dir_fd=parent, follow_symlinks=False)
+            require(link_stamp(before) == link_stamp(after))
+            return target, link_stamp(before)
+
+        usr = directory("/usr")
+        bin_dir = directory("bin", usr)
+        etc = directory("/etc")
+        alternatives = directory("alternatives", etc)
+        master = link(bin_dir)
+        require(master[0] == "/etc/alternatives/sudo")
+        selected = link(alternatives)
+        if selected[0] == "/usr/bin/sudo.ws":
+            executable_parent, executable_name = bin_dir, "sudo.ws"
+        else:
+            require(selected[0] == "/usr/lib/cargo/bin/sudo")
+            lib = directory("lib", usr)
+            cargo = directory("cargo", lib)
+            executable_parent, executable_name = directory("bin", cargo), "sudo"
+        executable = source.open(executable_name, executable_parent)
+        identity = sudo_executable_identity(os.fstat(executable), packaged=True)
+        require(link(alternatives) == selected and link(bin_dir) == master)
+        source.budget.check()
+        named = os.stat(executable_name, dir_fd=executable_parent, follow_symlinks=False)
+        require(sudo_executable_identity(named, packaged=True) == identity)
+        for name, parent, old in directories:
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            require((current.st_dev, current.st_ino, current.st_mode, current.st_uid)
+                    == (old.st_dev, old.st_ino, old.st_mode, old.st_uid))
+        source.budget.check()
+        return identity
+
+
 def guard_parent(source, peer, supervisor_pid):
     """Actual held peer, namespace and bounded sudo monitor ancestry."""
     pid, uid, _gid, pidfd = peer
@@ -695,8 +770,7 @@ def guard_parent(source, peer, supervisor_pid):
             # Permitted sudo monitor shape, never SUDO_UID or caller JSON.
             if sudo_identity is None:
                 with _STARTUP.scope("anc_sudo"):
-                    sudo = source.open("/usr/bin/sudo")
-                    sudo_identity = boundary.identity(sudo)
+                    sudo_identity = fixed_sudo_identity(source)
             with _STARTUP.scope("anc_exe"):
                 executable = source.open("exe", process.directory, magic=True)
                 require(boundary.identity(executable) == sudo_identity)

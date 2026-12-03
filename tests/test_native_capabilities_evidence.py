@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
-from test_native_command_clear_projection import expected_shapes
 from test_native_capabilities_proof import LANES, mutations
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +32,7 @@ class CapabilitiesEvidenceTests(unittest.TestCase):
                     result, path = self.emit(lane, outer_backend=backend, data_only=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     record = json.loads(path.read_text())
-                    self.assertEqual(record["admitted_shapes"], expected_shapes(lane))
+                    legacy.assert_canonical_raw_maps(self, record)
                     self.assertEqual(len(result.args) - 2, 19)
                     for private in ("named-capabilities", "LinuxCapabilities", "dl-cap-", "CapEff", "ordinary_calls"):
                         self.assertNotIn(private, path.read_text())

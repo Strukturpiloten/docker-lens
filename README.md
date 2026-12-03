@@ -49,8 +49,11 @@ maintained scoped AppArmor prerequisite remain mandatory. These remain source-on
 guarded CommandClear/[ClearCommand] to raw source maps, with versioned catalogue
 `unadmitted` status. [ADR 0037](docs/decisions/0037-reviewed-command-clear-cohort.md)
 separately selects only CommandClear for candidate rehearsal under its existing
-explicit Exec-entrypoint guard. EntrypointClear remains withheld. Other observations
-grant no new capability.
+explicit Exec-entrypoint guard. EntrypointClear remains withheld.
+[ADR 0057](docs/decisions/0057-lifecycle-raw-source-projection.md) separately
+adds the complete lifecycle groups to current raw lane evidence after all
+mandatory readers, with health start interval limited to upstream lanes.
+The reviewed profile selection stays under ADR 0037.
 The preserved 28-call
 inventory remains pending reconciliation; twenty-three is not milestone completion.
 Historical evidence does not qualify this changed candidate.

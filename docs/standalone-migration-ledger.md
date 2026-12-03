@@ -1,5 +1,14 @@
 # Standalone Docker migration ledger
 
+## Lifecycle raw source evidence
+
+[ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) recovers the #122
+raw projection from all five strict lifecycle readers. Stop timeout, init,
+read-only rootfs and tmpfs map to complete groups on all four lanes. Health
+start interval maps only on upstream and retains the exact Debian negative.
+Fresh native proof and independent reviewed catalogue selection are separate
+requirements. The current reviewed catalogue is still selected by ADR 0037.
+
 ## Explicit logging source invocation 32
 
 [ADR 0050](decisions/0050-logging-native-source-proof.md) and the

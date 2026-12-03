@@ -53,14 +53,16 @@ from native_command_clear_proof import (
     CONTRACT as COMMAND_CLEAR_CONTRACT, FILENAME as COMMAND_CLEAR_FILENAME, read_command_clear_proof,
 )
 from native_command_clear_projection import (
-    PROJECTION_CONTRACT as COMMAND_CLEAR_PROJECTION_CONTRACT, validate_command_clear_projection,
+    HEALTH_DISABLED_PROJECTION_CONTRACT, PROJECTION_CONTRACT as COMMAND_CLEAR_PROJECTION_CONTRACT,
+    validate_command_clear_projection,
 )
 from native_runtime_filesystem_proof import (
     CONTRACT as RUNTIME_FILESYSTEM_CONTRACT, FILENAME as RUNTIME_FILESYSTEM_FILENAME,
     read_runtime_filesystem_proof,
 )
 from native_tmpfs_effect_proof import (
-    CONTRACT as TMPFS_EFFECT_CONTRACT, FILENAME as TMPFS_EFFECT_FILENAME,
+    CONTRACT as TMPFS_EFFECT_CONTRACT, COVERAGE as TMPFS_EFFECT_COVERAGE,
+    FILENAME as TMPFS_EFFECT_FILENAME,
     read_proof as read_tmpfs_effect_proof, validate as validate_tmpfs_effect_proof,
 )
 from native_health_start_interval_boundary_proof import (
@@ -81,6 +83,15 @@ CAPABILITIES = (
     "BindMount", "EnvironmentAssignment", "Command", "Entrypoint",
     "Healthcheck", "RestartPolicy",
 )
+LIFECYCLE_SOURCE_SHAPES = {
+    "StopTimeout": ("StopTimeoutZero", "StopTimeoutPositive"),
+    "ContainerInit": ("ContainerInitTrue", "ContainerInitFalse"),
+    "ReadOnlyRootfs": ("ReadOnlyRootfsTrue", "ReadOnlyRootfsFalse"),
+    "TmpfsMount": ("TmpfsMountReadWrite", "TmpfsMountReadOnly", "TmpfsMountOptions"),
+}
+HEALTH_INTERVAL_SOURCE_SHAPES = ("HealthStartIntervalZero", "HealthStartIntervalPositive")
+LIFECYCLE_PROJECTION_CONTRACT = "lifecycle-native-source-v1"
+LIFECYCLE_SOURCE_STATUS = {"admission": "raw_source_only", "catalogue_admission": "unadmitted"}
 REQUIRED_SHAPES = {
     "StandaloneContainer": ("StandaloneCreate",),
     "NamedVolume": ("NamedVolumeCreate", "NamedVolumeMountReadWrite", "NamedVolumeMountReadOnly"),
@@ -547,7 +558,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         capture_dir / LIFECYCLE_FILENAME, capture_dir, external_context))
     # Both exact producers are mandatory, including when no new capability is
     # admitted. Context remains independently constructed from harness facts.
-    read_runtime_filesystem_proof(
+    runtime_filesystem = read_runtime_filesystem_proof(
         capture_dir / RUNTIME_FILESYSTEM_FILENAME, capture_dir, external_context)
     tmpfs_effect = validate_tmpfs_effect_proof(
         read_tmpfs_effect_proof(capture_dir / TMPFS_EFFECT_FILENAME), external_context)
@@ -640,11 +651,13 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         if all(shape in observed_port_shapes for shape in required):
             proof_shapes[capability] = list(required)
     # The private reader requires every context-bound case/effect/cleanup.
-    # Never promote inherited/disabled controls or arbitrary health markers.
+    # The versioned private proof covers explicit NONE on both roles. The
+    # inherited shell case supplies a positive sentinel control.
     proof_shapes.update({
         "ContainerLabels": ["ContainerCreateLabels"],
         "HealthShell": ["ShellHealthcheck"],
         "HealthStartPeriod": ["HealthStartPeriodZero", "HealthStartPeriodPositive"],
+        "HealthDisabled": ["DisabledHealthcheck"],
     })
     # Only the complete four-shape context/effect/cleanup protocol grants these
     # future raw groups. The historical 22 network markers grant no new group.
@@ -662,6 +675,42 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     # The full ordered reader tuple above covers all four controls, not two grants.
     # Only the explicit-Exec-guarded complete CommandClear singleton is projected.
     proof_shapes["CommandClear"] = ["ClearCommand"]
+
+    # All five strict readers above are mandatory. Positive effects, zero
+    # representation, and default scheduling are complementary proofs.
+    debian = lane.startswith("debian11-")
+    if (
+        lifecycle_outcomes != [
+            "stop_timeout_effective",
+            "health_start_interval_not_effective_on_selected_api"
+            if debian else "health_start_interval_effective",
+        ]
+        or lifecycle_default_effect_outcomes != [
+            "stop_timeout_omitted_graceful_zero_forced",
+            "health_start_interval_unsupported_legacy_field"
+            if debian else "health_start_interval_default_equivalent",
+        ]
+        or health_boundary != {
+            "contract": HEALTH_START_INTERVAL_BOUNDARY_CONTRACT,
+            "admission": "unadmitted",
+            "outcomes": [
+                "omission_configured_absent", "literal_zero_configured_absent",
+                "cli_zero_client_unknown_flag" if debian else "cli_zero_configured_absent",
+            ],
+        }
+        or runtime_filesystem != {
+            "contract": RUNTIME_FILESYSTEM_CONTRACT,
+            "capability_admission": [],
+            "catalogue_admission": False,
+        }
+        or runtime_filesystem["catalogue_admission"] is not False
+        or tmpfs_effect != {
+            "contract": TMPFS_EFFECT_CONTRACT,
+            "admission": "unadmitted",
+            "coverage": TMPFS_EFFECT_COVERAGE,
+        }
+    ):
+        raise ValueError("incomplete lifecycle source group")
 
     record = {
         "schema_version": 1,
@@ -689,6 +738,12 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         "port_probes": port_probes,
         "health_metadata_contract": HEALTH_METADATA_CONTRACT,
         "health_metadata_probes": health_metadata_probes,
+        "health_disabled_projection_contract": HEALTH_DISABLED_PROJECTION_CONTRACT,
+        "health_disabled_outcomes": {
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted",
+            "capability": "HealthDisabled", "shapes": ["DisabledHealthcheck"],
+            "outcome": "explicit_none_without_health_state_or_sentinel",
+        },
         "network_attachment_contract": NETWORK_ATTACHMENT_CONTRACT,
         "network_attachment_probes": network_attachment_probes,
         "bind_relabel_contract": BIND_RELABEL_CONTRACT,
@@ -698,13 +753,13 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         "external_network_probes": external_network_probes,
         "stop_signal_contract": STOP_SIGNAL_CONTRACT,
         "stop_signal_probes": stop_signal_probes,
-        # Source observations remain explicitly unadmitted. Neither lifecycle
-        # capability nor shape enters capability_outcome/admitted_shapes.
+        # The raw source projection never changes the reviewed catalogue.
+        "lifecycle_source_projection_contract": LIFECYCLE_PROJECTION_CONTRACT,
         "lifecycle_contract": LIFECYCLE_CONTRACT,
-        "lifecycle_outcomes": {"admission": "unadmitted", "probes": lifecycle_outcomes},
+        "lifecycle_outcomes": {**LIFECYCLE_SOURCE_STATUS, "probes": lifecycle_outcomes},
         "lifecycle_default_effect_contract": LIFECYCLE_DEFAULT_EFFECT_CONTRACT,
         "lifecycle_default_effect_outcomes": {
-            "admission": "unadmitted", "probes": lifecycle_default_effect_outcomes,
+            **LIFECYCLE_SOURCE_STATUS, "probes": lifecycle_default_effect_outcomes,
         },
         "hostname_contract": HOSTNAME_CONTRACT,
         "hostname_outcomes": {
@@ -740,17 +795,17 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         },
         "runtime_filesystem_contract": RUNTIME_FILESYSTEM_CONTRACT,
         "runtime_filesystem_outcomes": {
-            "admission": "unadmitted", "init_effect_scope": "pid1_indirection_only",
+            **LIFECYCLE_SOURCE_STATUS, "init_effect_scope": "pid1_indirection_only",
             "rootfs_effect_scope": "diagonal_omitted_false_true_only",
             "controls": ["omitted", "false", "true"],
         },
         "tmpfs_effect_contract": TMPFS_EFFECT_CONTRACT,
         "tmpfs_effect_outcomes": {
-            "admission": "unadmitted", "coverage": tmpfs_effect["coverage"],
+            **LIFECYCLE_SOURCE_STATUS, "coverage": tmpfs_effect["coverage"],
         },
         "health_start_interval_boundary_contract": HEALTH_START_INTERVAL_BOUNDARY_CONTRACT,
         "health_start_interval_boundary_outcomes": {
-            "admission": "unadmitted", "scope": "created_configuration_only",
+            **LIFECYCLE_SOURCE_STATUS, "scope": "created_configuration_only",
             "probes": health_boundary["outcomes"],
         },
     }
@@ -759,7 +814,15 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         record["identity_cases"] = list(IDENTITY_CASES)
     validate_command_clear_projection(
         record, expected_lane=lane, identity_version=2 if parameterized_identity else 1,
-        port_outcomes=port_probes, expected_projection_contract=COMMAND_CLEAR_PROJECTION_CONTRACT)
+        port_outcomes=port_probes, expected_projection_contract=COMMAND_CLEAR_PROJECTION_CONTRACT,
+        expected_health_disabled_contract=HEALTH_DISABLED_PROJECTION_CONTRACT)
+    # The preceding validator checks every entry in the existing raw maps.
+    # Only the fixed, separately validated lifecycle groups extend those maps.
+    lifecycle_shapes = {name: list(shapes) for name, shapes in LIFECYCLE_SOURCE_SHAPES.items()}
+    if not debian:
+        lifecycle_shapes["HealthStartInterval"] = list(HEALTH_INTERVAL_SOURCE_SHAPES)
+    record["capability_outcome"].update(dict.fromkeys(lifecycle_shapes, "available"))
+    record["admitted_shapes"].update(lifecycle_shapes)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 

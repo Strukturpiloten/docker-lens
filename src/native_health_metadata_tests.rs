@@ -1,4 +1,4 @@
-//! Independent health-metadata-v1 native proof; no catalogue admission.
+//! Independent health-metadata-v2 native proof; no catalogue admission.
 //! All mutation is confined to exact run-owned fixtures in the ignored test.
 
 use crate::acquisition::{Endpoint, Limits, NativeId, Selector, acquire};
@@ -40,11 +40,12 @@ const CASES: [&str; 4] = [
     "inherited_failure",
     "disabled",
 ];
-const SHAPES: [&str; 4] = [
+const SHAPES: [&str; 5] = [
     "ContainerCreateLabels",
     "ShellHealthcheck",
     "HealthStartPeriodPositive",
     "HealthStartPeriodZero",
+    "DisabledHealthcheck",
 ];
 const LABELS: [(&str, &str); 3] = [
     ("io.dockerlens.health.simple", "present"),
@@ -1874,8 +1875,9 @@ impl HealthRun {
         let mut records = Vec::new();
         let gap = Instant::now();
         if case == 3 {
-            for offset in 0..2 {
+            for (offset, started_at) in started.iter().enumerate() {
                 let value = self.sample(first + offset);
+                assert_eq!(value["State"]["StartedAt"], started_at.as_str());
                 assert!(
                     value["State"].get("Health").is_none_or(Value::is_null),
                     "disabled control has no health state"
@@ -1906,6 +1908,7 @@ impl HealthRun {
                     "disabled still has no health state"
                 );
                 self.exec(index, "test ! -e /tmp/dl-health-attempt");
+                record["disabled_test"] = value["Config"]["Healthcheck"]["Test"].clone();
                 record["disabled_gap_ns"] = json!(
                     u64::try_from(gap.elapsed().as_nanos())
                         .unwrap_or_else(|_| panic!("bounded disabled interval"))
@@ -2035,7 +2038,7 @@ impl HealthRun {
             self.cleaned && cases.len() == 4 && self.ids.iter().all(Option::is_some),
             "complete verified health proof"
         );
-        json!({"schema_version":1, "kind":"dockerlens-native-health-metadata-proof", "contract":"health-metadata-v1",
+        json!({"schema_version":2, "kind":"dockerlens-native-health-metadata-proof", "contract":"health-metadata-v2",
             "candidate_sha":self.candidate, "lane":self.lane, "engine_release":self.engine, "rendering_api":self.api,
             "acquisition_api":if self.lane.starts_with("debian11-") { "1.41" } else { "1.49" },
             "daemon_mode":if self.mode == DaemonMode::Rootless { "rootless" } else { "rootful" },

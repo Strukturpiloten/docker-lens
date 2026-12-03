@@ -16,7 +16,6 @@ from unittest.mock import patch
 import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
 import test_native_nofile_wiring as previous
-from test_native_command_clear_projection import expected_shapes
 from test_native_logging_proof import LANES, rebind
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,7 +149,7 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
                 result, path = self.emit(lane, outer_backend=backend)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(result.args) - 2, 19)
-                self.assertEqual(json.loads(path.read_text())["admitted_shapes"], expected_shapes(lane))
+                legacy.assert_canonical_raw_maps(self, json.loads(path.read_text()))
                 for private in ("logging-v1", "dl-log-", "max-size", "frame_sha256", "ordinary_calls"):
                     self.assertNotIn(private, path.read_text())
                 source = path.parent.parent / "logging-v1.json"

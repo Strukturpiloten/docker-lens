@@ -56,8 +56,7 @@ class PidsEvidenceTests(unittest.TestCase):
                     record = json.loads(path.read_text())
                     self.assertEqual(record["pids_contract"], "pids-v2")
                     self.assertEqual(record["pids_outcomes"], OUTCOMES)
-                    self.assertEqual(len(record["capability_outcome"]), 31 if lane.startswith("debian11-") else 32)
-                    self.assertEqual(sum(map(len, record["admitted_shapes"].values())), 48 if lane.startswith("debian11-") else 50)
+                    legacy.assert_canonical_raw_maps(self, record)
                     for capability in ("PidsLimit", "UlimitNofile"):
                         self.assertNotIn(capability, record["capability_outcome"])
                         self.assertNotIn(capability, record["admitted_shapes"])

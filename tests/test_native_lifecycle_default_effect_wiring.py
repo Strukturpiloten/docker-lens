@@ -177,25 +177,23 @@ class DefaultEffectEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
-    def test_four_lanes_emit_only_closed_unadmitted_effects_without_catalogue_changes(self):
+    def test_four_lanes_emit_only_closed_source_effects_without_catalogue_changes(self):
         for lane in ("upstream-rootful", "upstream-rootless", "debian11-rootful", "debian11-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             raw = path.read_text()
             record = json.loads(raw)
             self.assertEqual(record["lifecycle_default_effect_contract"], "lifecycle-default-effects-v1")
-            self.assertEqual(record["lifecycle_default_effect_outcomes"], {"admission": "unadmitted",
+            self.assertEqual(record["lifecycle_default_effect_outcomes"], {
+                "admission": "raw_source_only", "catalogue_admission": "unadmitted",
                 "probes": ["stop_timeout_omitted_graceful_zero_forced", "health_start_interval_unsupported_legacy_field"
                            if lane.startswith("debian11-") else "health_start_interval_default_equivalent"]})
             self.assertEqual(record["lifecycle_contract"], "lifecycle-v1")
-            self.assertEqual(record["lifecycle_outcomes"], {"admission": "unadmitted", "probes": [
+            self.assertEqual(record["lifecycle_outcomes"], {
+                "admission": "raw_source_only", "catalogue_admission": "unadmitted", "probes": [
                 "stop_timeout_effective", "health_start_interval_not_effective_on_selected_api" if lane.startswith("debian11-")
                 else "health_start_interval_effective"]})
-            self.assertEqual(len(record["capability_outcome"]), 31 if lane.startswith("debian11-") else 32)
-            self.assertEqual(sum(map(len, record["admitted_shapes"].values())), 48 if lane.startswith("debian11-") else 50)
-            for capability in ("StopTimeout", "HealthStartInterval"):
-                self.assertNotIn(capability, record["capability_outcome"])
-                self.assertNotIn(capability, record["admitted_shapes"])
+            external.legacy.assert_canonical_raw_maps(self, record)
             for private in ("dl-def-", "stop_elapsed_ns", "raw_timeout", "raw_start_interval", "started_at",
                             "stderr_signature", "daemon_uid", "sha256:" + "d" * 64, SECRET):
                 self.assertNotIn(private, raw)

@@ -1,5 +1,9 @@
 # Architecture decisions
 
+- [0057: Lifecycle raw source projection](0057-lifecycle-raw-source-projection.md)
+  projects complete independently read lifecycle groups into current raw
+  evidence, with the exact Debian health-start-interval boundary retained.
+
 - [0056: Nofile case-bridge proof schema 2](0056-nofile-case-bridge-proof-schema-2.md)
   isolates the two unlimited pairs on owned bridges, retains the finite default,
   versions only the private packet and eleven-expansion fixture schedule, and
@@ -88,6 +92,7 @@ barrier is superseded while its historical evidence keeps its original status.
 - [0014: Reviewed identity cohort](0014-reviewed-identity-cohort.md)
 - [0015: Bind-relabel intent](0015-bind-relabel-intent.md)
 - [0016: Reviewed application cohort](0016-reviewed-application-cohort.md)
+- [0058: Disabled health raw-source projection](0058-disabled-health-raw-source-projection.md)
 - [0017: External-network internal expectation](0017-external-network-internal-expectation.md)
 - [0018: Reviewed external-network cohort](0018-reviewed-external-network-cohort.md)
 - [0019: Reviewed configured stop-signal cohort](0019-reviewed-stop-signal-cohort.md)

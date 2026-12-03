@@ -26,8 +26,7 @@ SETUP_REFUSAL = "DOCKERLENS_NATIVE_PIDS_SETUP_REFUSAL: code="
 IO_DETAIL = "DOCKERLENS_NATIVE_PIDS_IO:"
 STARTUP_REFUSAL = "DOCKERLENS_NATIVE_PIDS_START:"
 BIND_OBSERVATION = "DOCKERLENS_NATIVE_PIDS_BIND:"
-# Keep the high-cardinality matrices bounded. Each launch owns its temporary cargo
-# shim, registries and raw capture.
+# Bound matrix work. Each case owns its process and raw capture.
 PROJECTION_WORKERS = 4
 
 
@@ -109,7 +108,45 @@ def decode_cargo_trace(raw):
     return rows
 
 
+def report_host_case(output, status):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        result = subprocess.run(
+            ["bash", "-c", '''
+set -euo pipefail
+source "$1"
+prepare_exact_native_test native_pids "$2"
+umask 077
+set -o noclobber
+cat > "$capture_directory/run.raw"
+run_status=$3
+original_run_status=$run_status
+raw_capture_invalid=0
+result=$(materialize_native_raw "$capture_directory/run.raw")
+report_exact_native_result
+''', "report-native-pids", str(ROOT / "scripts/run-exact-native-test.sh"), TEST, str(status)],
+            env={**os.environ, "TMPDIR": directory}, input=output,
+            capture_output=True, check=False, timeout=10,
+        )
+        if any(root.iterdir()):
+            raise AssertionError("private presentation capture was retained")
+        return result
+
+
 class PidsWiringTests(OrderedCaseTest):
+    def assert_host_case(self, result, status, diagnostic):
+        header = f"required native test native_pids::{TEST} failed (exit {status or 1})\n"
+        fallback = "DOCKERLENS_NATIVE_PANIC: source=native_pids_tests location=unavailable\n"
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, b"", (header + diagnostic + fallback).encode()))
+
+    def check_host_wrapper(self, output, status, diagnostic):
+        result, trace = self.wrapper(output, status=status)
+        self.assertEqual(len(trace), 2)
+        self.assertIn("--list", trace[0]["argv"])
+        self.assertIn("--exact", trace[1]["argv"])
+        self.assert_host_case(result, status, diagnostic)
+
     def bridge(self, engine, arguments):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -922,23 +959,31 @@ exit "$STATUS"
             general = SETUP_REFUSAL + code + "\n"
             detail = IO_DETAIL + f" phase=bind kind={kind}\n"
             bind = BIND_OBSERVATION + f" s={site} e={tag}\n"
-            result, _ = self.wrapper(bind + detail + general + bind, status=101, capture_trace=False)
+            result = report_host_case((bind + detail + general + bind).encode() + b"\n", 101)
             return result, bind, general, detail
 
         pairs = self.host_pairs()
         cases = [(code, kind, site, tag)
                  for code, kind in (("pids-eof", "eof"), ("pids-read", "reset"))
                  for site, tag in pairs]
-        with ThreadPoolExecutor(max_workers=PROJECTION_WORKERS) as workers:
-            results = workers.map(project, cases)
-            for case, (result, bind, general, detail) in zip(cases, results, strict=True):
+        with ordered_case_calls(self, cases, project) as results:
+            for case, take in results:
                 code, kind, site, tag = case
                 with self.subTest(code=code, kind=kind, site=site, tag=tag):
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(b"(exit 101)", result.stderr)
-                    self.assertEqual(result.stderr.count(bind.encode()), 1, (site, tag, result.stderr))
-                    self.assertEqual(result.stderr.count(general.encode()), 1)
-                    self.assertEqual(result.stderr.count(detail.encode()), 1)
+                    result, bind, general, detail = take()
+                    self.assert_host_case(result, 101, general + detail + bind)
+
+        for code, kind, site, fields in (
+            ("pids-eof", "eof", "w_gh_read", "e=ENOENT"),
+            ("pids-read", "reset", "w_gv_type", "e=unclassified d=d_thread"),
+            ("pids-eof", "eof", "w_gh_nodes", "e=declared_unsupported_events"),
+            ("pids-read", "reset", "w_gh_root", "e=declared_unsupported_events"),
+        ):
+            with self.subTest(wrapper_site=site):
+                general = SETUP_REFUSAL + code + "\n"
+                detail = IO_DETAIL + f" phase=bind kind={kind}\n"
+                bind = BIND_OBSERVATION + f" s={site} {fields}\n"
+                self.check_host_wrapper(bind + detail + general + bind, 101, general + detail + bind)
 
     def type_detail_forms(self):
         tokens = ("o_time", "o_fds", "o_opens", "o_other", "m_syscall", "m_guard", "m_other",
@@ -1016,21 +1061,21 @@ exit "$STATUS"
                         BIND_OBSERVATION + " s=w_gh_read\n"))
         def project(case):
             record, status, positive = case
-            result, _ = self.wrapper(record + positive, status=status, capture_trace=False)
-            return result
+            return report_host_case((record + positive).encode() + b"\n", status)
 
         outcomes = ((0, ""), (0, "test result: ok. 1 passed; 0 failed\n"),
                     (101, "DOCKERLENS_NATIVE_CHECK: pids_evidence\n"))
         cases = [(record, status, positive) for record in records for status, positive in outcomes]
-        with ThreadPoolExecutor(max_workers=PROJECTION_WORKERS) as workers:
-            results = workers.map(project, cases)
-            for (record, status, positive), result in zip(cases, results, strict=True):
+        diagnostic = SETUP_REFUSAL + "unclassified\n"
+        with ordered_case_calls(self, cases, project) as results:
+            for (record, status, positive), take in results:
                 with self.subTest(record=record, status=status, positive=positive):
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertNotIn(BIND_OBSERVATION.encode(), result.stdout + result.stderr)
-                    self.assertNotIn(b"PRIVATE_HOST_CANARY", result.stdout + result.stderr)
-                    self.assertNotIn(b"pids_evidence", result.stdout + result.stderr)
-                    self.assertIn((SETUP_REFUSAL + "unclassified\n").encode(), result.stderr)
+                    self.assert_host_case(take(), status, diagnostic)
+
+        for record in (records[0], self.type_detail_forms()[0] + "\n", *records[-2:]):
+            for status, positive in outcomes:
+                with self.subTest(wrapper_record=record, status=status, positive=positive):
+                    self.check_host_wrapper(record + positive, status, diagnostic)
 
     def test_bind_catalogue_is_exact_and_separate_from_startup(self):
         import ast

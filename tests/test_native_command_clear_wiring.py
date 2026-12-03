@@ -14,7 +14,7 @@ from unittest.mock import patch
 import importlib.util
 
 import test_native_external_network_evidence as external
-from test_native_command_clear_projection import OUTCOME, expected_shapes
+from test_native_command_clear_projection import OUTCOME
 
 from test_native_hostname_wiring import assert_current_cohort
 
@@ -474,9 +474,8 @@ class CommandClearEvidenceTests(unittest.TestCase):
             self.assertEqual(record["command_clear_contract"], "command-clear-v1")
             self.assertEqual(record["command_clear_projection_contract"], "command-clear-native-source-v1")
             self.assertEqual(record["command_clear_outcomes"], OUTCOME)
-            self.assertEqual(record["admitted_shapes"], expected_shapes(lane))
-            self.assertEqual(record["capability_outcome"], dict.fromkeys(expected_shapes(lane), "available"))
-            for forbidden in ("ContainerHostname", "EntrypointClear", "StopTimeout", "ShmSize"):
+            external.legacy.assert_canonical_raw_maps(self, record)
+            for forbidden in ("ContainerHostname", "EntrypointClear", "ShmSize"):
                 self.assertNotIn(forbidden, record["capability_outcome"])
                 self.assertNotIn(forbidden, record["admitted_shapes"])
             for private in ("process_argv", "dl-command-", "/dl-image-entrypoint", "image-command",

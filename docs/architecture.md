@@ -342,6 +342,13 @@ the complete strict private proof. ADR 0019 separately selects authenticated
 four-lane source evidence for candidate rehearsal only, not arbitrary-image
 signal effects, fresh final-candidate qualification or application acceptance.
 
+[ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) projects four
+complete runtime groups into current raw evidence on every lane and health
+start interval on upstream lanes only. The five independent private readers
+remain mandatory. The compiled catalogue still uses the frozen ADR 0037
+cohort. Debian's accepted unknown member and legacy timing observations
+remain negative for health start interval.
+
 External network intent additionally retains an optional authored
 `expected_internal` requirement as `None`, explicit false, or explicit true.
 It is not an observed flag and creates no request. Both explicit values require

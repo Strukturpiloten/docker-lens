@@ -82,6 +82,14 @@ application. The exact-candidate native and downstream gates remain required.
 
 ## Development checkpoints before 0.2.0
 
+- Project complete stop timeout, init, read-only rootfs and tmpfs groups into
+  raw lane evidence. Project health start interval only on upstream lanes,
+  retaining the exact Debian negative and the existing reviewed catalogue.
+- Project disabled health in current raw lane evidence after both roles
+  retain the explicit `NONE` configuration and pass the same-start,
+  health-state and sentinel controls. Validate the combined raw receipt
+  separately from reviewed evidence.
+
 - Refine test-only PIDs matching failures through a closed 73-site observation
 and report finite nofile stderr-capture availability reasons. Preserve legacy marker
 acceptance, work/cleanup diagnostic separation, guards, budgets and successful proofs;

@@ -64,10 +64,13 @@ The fixed owner-private `health-start-interval-boundary-v1.json` retains native
 values. Its strict reader receives context independently from harness facts.
 Only closed configuration outcomes enter raw lane evidence, under
 `health_start_interval_boundary_contract` and
-`health_start_interval_boundary_outcomes`, explicitly `admission: unadmitted`.
+`health_start_interval_boundary_outcomes`. Under
+[ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) this is one of
+three mandatory inputs to the upstream health interval projection and carries
+`admission: raw_source_only` and `catalogue_admission: unadmitted`.
 Missing, malformed, partial, stale or cleanup-ambiguous proof refuses the whole
-emitter. Capabilities, admitted shapes, sealed catalogues and historical records
-remain unchanged.
+emitter. Debian retains its exact negative and has no raw health interval
+group. Sealed catalogues and historical records remain unchanged.
 
 Local, trusted PR-candidate dispatch, main and Release consume the same harness.
 BoxFerry consumes reviewed catalogues/pins rather than this private probe;

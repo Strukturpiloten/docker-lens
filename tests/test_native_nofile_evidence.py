@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
-from test_native_command_clear_projection import expected_shapes
 from test_native_nofile_proof import refuse_case, unreference_slots
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,9 +48,7 @@ class NofileEvidenceTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(len(result.args) - 2, 19)
                     record = json.loads(path.read_text())
-                    shapes = expected_shapes(lane)
-                    self.assertEqual(record["admitted_shapes"], shapes)
-                    self.assertEqual(record["capability_outcome"], dict.fromkeys(shapes, "available"))
+                    legacy.assert_canonical_raw_maps(self, record)
                     self.assertEqual(record["pids_contract"], "pids-v2")
                     for withheld in ("Ulimits", "UlimitNofile", "PidsLimit"):
                         self.assertNotIn(withheld, record["capability_outcome"])

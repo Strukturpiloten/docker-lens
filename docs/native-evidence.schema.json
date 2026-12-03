@@ -188,6 +188,377 @@
         }
       }
     },
+    "lifecycle_source_projection": {
+      "description": "Lifecycle fields within the current raw lane manifest. Independent private readers and an exact lane context precede emission. Historical and reviewed records retain their existing formats.",
+      "type": "object",
+      "required": [
+        "lane", "lifecycle_source_projection_contract", "lifecycle_contract", "lifecycle_outcomes",
+        "lifecycle_default_effect_contract", "lifecycle_default_effect_outcomes",
+        "runtime_filesystem_contract", "runtime_filesystem_outcomes",
+        "tmpfs_effect_contract", "tmpfs_effect_outcomes",
+        "health_start_interval_boundary_contract", "health_start_interval_boundary_outcomes",
+        "capability_outcome", "admitted_shapes"
+      ],
+      "properties": {
+        "lane": { "enum": ["debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"] },
+        "lifecycle_source_projection_contract": { "const": "lifecycle-native-source-v1" },
+        "lifecycle_contract": { "const": "lifecycle-v1" },
+        "lifecycle_outcomes": {},
+        "lifecycle_default_effect_contract": { "const": "lifecycle-default-effects-v1" },
+        "lifecycle_default_effect_outcomes": {},
+        "runtime_filesystem_contract": { "const": "runtime-filesystem-v1" },
+        "runtime_filesystem_outcomes": {
+          "const": {
+            "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+            "init_effect_scope": "pid1_indirection_only", "rootfs_effect_scope": "diagonal_omitted_false_true_only",
+            "controls": ["omitted", "false", "true"]
+          }
+        },
+        "tmpfs_effect_contract": { "const": "tmpfs-effect-v1" },
+        "tmpfs_effect_outcomes": {
+          "const": {
+            "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+            "coverage": "explicit_1MiB_0700_and_2MiB_0750_rw_ro_only"
+          }
+        },
+        "health_start_interval_boundary_contract": { "const": "health-start-interval-boundary-v1" },
+        "health_start_interval_boundary_outcomes": {},
+        "capability_outcome": {
+          "type": "object",
+          "required": ["StopTimeout", "ContainerInit", "ReadOnlyRootfs", "TmpfsMount"],
+          "properties": {
+            "StopTimeout": { "const": "available" },
+            "ContainerInit": { "const": "available" },
+            "ReadOnlyRootfs": { "const": "available" },
+            "TmpfsMount": { "const": "available" },
+            "HealthStartInterval": { "const": "available" }
+          }
+        },
+        "admitted_shapes": {
+          "type": "object",
+          "required": ["StopTimeout", "ContainerInit", "ReadOnlyRootfs", "TmpfsMount"],
+          "properties": {
+            "StopTimeout": { "const": ["StopTimeoutZero", "StopTimeoutPositive"] },
+            "ContainerInit": { "const": ["ContainerInitTrue", "ContainerInitFalse"] },
+            "ReadOnlyRootfs": { "const": ["ReadOnlyRootfsTrue", "ReadOnlyRootfsFalse"] },
+            "TmpfsMount": { "const": ["TmpfsMountReadWrite", "TmpfsMountReadOnly", "TmpfsMountOptions"] },
+            "HealthStartInterval": { "const": ["HealthStartIntervalZero", "HealthStartIntervalPositive"] }
+          }
+        }
+      },
+      "if": { "properties": { "lane": { "enum": ["debian11-rootful", "debian11-rootless"] } } },
+      "then": {
+        "properties": {
+          "lifecycle_outcomes": {
+            "const": {
+              "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+              "probes": ["stop_timeout_effective", "health_start_interval_not_effective_on_selected_api"]
+            }
+          },
+          "lifecycle_default_effect_outcomes": {
+            "const": {
+              "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+              "probes": ["stop_timeout_omitted_graceful_zero_forced", "health_start_interval_unsupported_legacy_field"]
+            }
+          },
+          "health_start_interval_boundary_outcomes": {
+            "const": {
+              "admission": "raw_source_only", "catalogue_admission": "unadmitted", "scope": "created_configuration_only",
+              "probes": ["omission_configured_absent", "literal_zero_configured_absent", "cli_zero_client_unknown_flag"]
+            }
+          },
+          "capability_outcome": { "not": { "required": ["HealthStartInterval"] } },
+          "admitted_shapes": { "not": { "required": ["HealthStartInterval"] } }
+        }
+      },
+      "else": {
+        "properties": {
+          "lifecycle_outcomes": {
+            "const": {
+              "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+              "probes": ["stop_timeout_effective", "health_start_interval_effective"]
+            }
+          },
+          "lifecycle_default_effect_outcomes": {
+            "const": {
+              "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+              "probes": ["stop_timeout_omitted_graceful_zero_forced", "health_start_interval_default_equivalent"]
+            }
+          },
+          "health_start_interval_boundary_outcomes": {
+            "const": {
+              "admission": "raw_source_only", "catalogue_admission": "unadmitted", "scope": "created_configuration_only",
+              "probes": ["omission_configured_absent", "literal_zero_configured_absent", "cli_zero_configured_absent"]
+            }
+          },
+          "capability_outcome": { "required": ["HealthStartInterval"] },
+          "admitted_shapes": { "required": ["HealthStartInterval"] }
+        }
+      }
+    },
+    "current_native_lane_group_names": {
+      "type": "object",
+      "required": [
+        "StandaloneContainer", "NamedVolume", "BridgeNetwork", "PortPublish",
+        "BindMount", "EnvironmentAssignment", "Command", "Entrypoint",
+        "Healthcheck", "RestartPolicy", "NetworkInternal", "VolumeExternalReference",
+        "VolumeLabels", "NetworkExternalReference", "ContainerLabels", "HealthShell",
+        "HealthStartPeriod", "NetworkLabels", "NetworkAliases", "NetworkMultipleAttachment",
+        "BindRelabelShared", "BindRelabelPrivate", "NetworkExternalInternalExpectation", "StopSignal",
+        "PortHostIpv4", "PortMultipleBindings", "PortExposeOnly", "PortEphemeral",
+        "ContainerUser", "ContainerWorkdir", "CommandClear", "HealthDisabled",
+        "StopTimeout", "ContainerInit", "ReadOnlyRootfs", "TmpfsMount"
+      ],
+      "propertyNames": {
+        "enum": [
+          "StandaloneContainer", "NamedVolume", "BridgeNetwork", "PortPublish",
+          "BindMount", "EnvironmentAssignment", "Command", "Entrypoint",
+          "Healthcheck", "RestartPolicy", "NetworkInternal", "VolumeExternalReference",
+          "VolumeLabels", "NetworkExternalReference", "ContainerLabels", "HealthShell",
+          "HealthStartPeriod", "NetworkLabels", "NetworkAliases", "NetworkMultipleAttachment",
+          "BindRelabelShared", "BindRelabelPrivate", "NetworkExternalInternalExpectation", "StopSignal",
+          "PortHostIpv4", "PortMultipleBindings", "PortExposeOnly", "PortEphemeral",
+          "ContainerUser", "ContainerWorkdir", "CommandClear", "HealthDisabled",
+          "StopTimeout", "ContainerInit", "ReadOnlyRootfs", "TmpfsMount",
+          "PortHostIpv6", "HealthStartInterval"
+        ]
+      }
+    },
+    "current_native_lane_manifest": {
+      "description": "Complete current canonical raw lane receipt. Schema validation checks the public projection and exact groups; source, artifact and cleanup authentication are separate. The root schema remains the historical reviewed envelope.",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        { "$ref": "#/$defs/lifecycle_source_projection" },
+        {
+          "if": { "properties": { "lane": { "enum": ["debian11-rootful", "upstream-rootful"] } } },
+          "then": { "properties": { "expected_mode": { "const": "rootful" } } },
+          "else": { "properties": { "expected_mode": { "const": "rootless" } } }
+        },
+        {
+          "if": { "properties": { "lane": { "const": "debian11-rootful" } } },
+          "then": { "properties": { "outer_image": { "pattern": "^ghcr\\.io/strukturpiloten/docker-debian-11-rootful:" } } }
+        },
+        {
+          "if": { "properties": { "lane": { "const": "debian11-rootless" } } },
+          "then": { "properties": { "outer_image": { "pattern": "^ghcr\\.io/strukturpiloten/docker-debian-11-conformance-rootless:" } } }
+        },
+        {
+          "if": { "properties": { "lane": { "const": "upstream-rootful" } } },
+          "then": { "properties": { "outer_image": { "pattern": "^ghcr\\.io/strukturpiloten/docker-29-rootful:" } } }
+        },
+        {
+          "if": { "properties": { "lane": { "const": "upstream-rootless" } } },
+          "then": { "properties": { "outer_image": { "pattern": "^ghcr\\.io/strukturpiloten/docker-29-8-1-conformance-rootless:" } } }
+        }
+      ],
+      "required": [
+        "schema_version", "candidate_sha", "outer_image", "expected_mode",
+        "engine_version", "engine_api_max", "engine_api_min", "acquisition_api",
+        "rendering_api", "debian_docker_package", "runtime_components", "capability_version",
+        "source_probes", "network_probes", "volume_probes", "volume_label_probes",
+        "identity_probes", "identity_contract", "identity_cases", "port_probes",
+        "health_metadata_contract", "health_metadata_probes", "health_disabled_projection_contract", "health_disabled_outcomes",
+        "network_attachment_contract", "network_attachment_probes", "bind_relabel_contract", "bind_relabel_probes",
+        "bind_relabel_selinux_effect", "external_network_contract", "external_network_probes", "stop_signal_contract",
+        "stop_signal_probes", "hostname_contract", "hostname_outcomes", "command_clear_contract",
+        "command_clear_projection_contract", "command_clear_outcomes", "pids_contract", "pids_outcomes",
+        "shm_size_contract", "shm_size_outcomes", "supplementary_groups_contract", "supplementary_groups_outcomes",
+        "kernel_settings_contract", "kernel_settings_outcomes", "capability_outcome", "admitted_shapes"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "candidate_sha": {"type": "string", "pattern": "^[0-9a-f]{40}(?![\\s\\S])"},
+        "outer_image": {"type": "string", "pattern": "^ghcr\\.io/strukturpiloten/[a-z0-9-]+:v[0-9]+\\.[0-9]+\\.[0-9]+@sha256:[0-9a-f]{64}(?![\\s\\S])"},
+        "expected_mode": {"enum": ["rootful", "rootless"]},
+        "engine_version": {"type": "string"},
+        "engine_api_max": {"$ref": "#/$defs/api_version"},
+        "engine_api_min": {"$ref": "#/$defs/api_version"},
+        "acquisition_api": {"$ref": "#/$defs/api_version"},
+        "rendering_api": {"$ref": "#/$defs/api_version"},
+        "debian_docker_package": {"type": ["string", "null"]},
+        "runtime_components": {
+          "type": "object", "additionalProperties": false,
+          "required": ["containerd", "runc"],
+          "properties": {
+            "containerd": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}(?![\\s\\S])" },
+            "runc": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}(?![\\s\\S])" }
+          }
+        },
+        "capability_version": {"$ref": "#/$defs/api_version"},
+        "source_probes": {
+          "const": [
+            "DiscoveryMetadata", "ExactContainerId", "ExactContainerName", "LiteralNamePrefix",
+            "ExactLabel", "ExplicitAllContainers", "ExactNetworkRoot", "ExactVolumeRoot",
+            "UnrelatedInspectExcluded", "IdentityFieldsOracle", "PortBindingsOracle",
+            "MultipleHostIpBindingsOracle", "MountEnvironmentOracle", "HealthRestartOracle",
+            "SelectedFieldOrigins", "DaemonResourceSupportOracle", "NetworkActiveMembership",
+            "NetworkStoppedMembershipBoundary", "ContainerInspectIdOracle"
+          ]
+        },
+        "network_probes": {
+          "const": [
+            "ExternalNetworkReference", "InternalBridgeNetworkCreate", "Ipv6BridgeNetworkCreate",
+            "NetworkIpamV4", "NetworkIpamV6", "NetworkIpamGateway", "NetworkIpamRange",
+            "NetworkIpamAuxiliary", "NetworkIpamDefaultDriver", "NetworkBridgeMtu",
+            "NetworkBridgeIcc", "NetworkBridgeMasquerade", "NetworkBridgeHostBindingIp",
+            "NetworkCreateLabels", "NetworkPrimaryAliases", "NetworkSecondaryAliases",
+            "NetworkStaticIpv4", "NetworkStaticIpv6", "NetworkSecondaryConnect",
+            "NetworkBridgeIccDisabled", "NetworkBridgeMasqueradeEnabled", "NetworkCreateLabelsValueDomain"
+          ]
+        },
+        "volume_probes": {
+          "const": [
+            "ExistingVolumePrerequisite", "ExistingVolumeTargetIdentity", "ExistingVolumeReadOnlyData",
+            "ExistingVolumeReadWriteData", "ExistingVolumePersistence", "MissingVolumePrecheck"
+          ]
+        },
+        "volume_label_probes": {
+          "const": ["VolumeCreateLabels", "VolumeLabelInspect", "VolumeLabelPersistence", "VolumeLabelOwnershipCleanup"]
+        },
+        "identity_probes": {"$ref": "#/$defs/identity_probes"},
+        "identity_contract": {"const": "container-identity-v1"},
+        "identity_cases": {"const": ["inherit", "numeric_uid_gid", "numeric_uid", "named_user", "named_user_group", "named_user_numeric_group", "numeric_user_named_group", "missing_user", "missing_group", "nondirectory_workdir"]},
+        "port_probes": {"$ref": "#/$defs/port_probes"},
+        "health_metadata_contract": {"const": "health-metadata-v2"},
+        "health_metadata_probes": {"const": ["ContainerCreateLabels", "ShellHealthcheck", "HealthStartPeriodPositive", "HealthStartPeriodZero", "DisabledHealthcheck"]},
+        "health_disabled_projection_contract": {"const": "health-disabled-native-source-v1"},
+        "health_disabled_outcomes": {
+          "const": {
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted",
+            "capability": "HealthDisabled", "shapes": ["DisabledHealthcheck"],
+            "outcome": "explicit_none_without_health_state_or_sentinel"
+          }
+        },
+        "network_attachment_contract": {"const": "network-attachments-v1"},
+        "network_attachment_probes": {
+          "const": ["NetworkCreateLabels", "NetworkPrimaryAliases", "NetworkSecondaryAliases", "NetworkSecondaryConnect"]
+        },
+        "bind_relabel_contract": {"const": "bind-relabel-config-v1"},
+        "bind_relabel_probes": {
+          "const": [
+            "BindMountSharedRelabelReadWrite", "BindMountSharedRelabelReadOnly",
+            "BindMountPrivateRelabelReadWrite", "BindMountPrivateRelabelReadOnly"
+          ]
+        },
+        "bind_relabel_selinux_effect": {"const": "unverified"},
+        "external_network_contract": {"const": "external-network-internal-v1"},
+        "external_network_probes": {"$ref": "#/$defs/external_network_probes"},
+        "stop_signal_contract": {"const": "stop-signal-v1"},
+        "stop_signal_probes": {"const": ["StopSignal"]},
+        "hostname_contract": {"const": "hostname-v1"},
+        "hostname_outcomes": {
+          "const": { "admission": "unadmitted", "outcome": "omitted_and_explicit_verified" }
+        },
+        "command_clear_contract": {"const": "command-clear-v1"},
+        "command_clear_projection_contract": {"const": "command-clear-native-source-v1"},
+        "command_clear_outcomes": {"$ref": "#/$defs/command_clear_native_source_outcomes"},
+        "pids_contract": {"const": "pids-v2"},
+        "pids_outcomes": {"$ref": "#/$defs/pids_native_source_outcomes"},
+        "shm_size_contract": {"const": "shm-size-v1"},
+        "shm_size_outcomes": {
+          "const": {
+            "admission": "unadmitted", "scope": "explicit_1MiB_2MiB_with_observed_omission_only",
+            "outcome": "tmpfs_effect_and_ipc_isolation_verified"
+          }
+        },
+        "supplementary_groups_contract": {"const": "supplementary-groups-v1"},
+        "supplementary_groups_outcomes": {
+          "const": {
+            "admission": "unadmitted", "scope": "numeric_nonroot_omitted_one_pair_dac_only",
+            "outcome": "kernel_groups_and_dac_verified"
+          }
+        },
+        "kernel_settings_contract": {"const": "kernel-settings-v1"},
+        "kernel_settings_outcomes": {
+          "const": {
+            "admission": "unadmitted", "scope": "diagonal_omitted_false0_true1_only",
+            "outcome": "pid1_and_bound_child_kernel_effects_verified"
+          }
+        },
+        "capability_outcome": {"$ref": "#/$defs/current_native_lane_group_names", "additionalProperties": {"const": "available"}},
+        "admitted_shapes": {
+          "$ref": "#/$defs/current_native_lane_group_names",
+          "properties": {
+            "StandaloneContainer": {"const": ["StandaloneCreate"]},
+            "NamedVolume": {"const": ["NamedVolumeCreate", "NamedVolumeMountReadWrite", "NamedVolumeMountReadOnly"]},
+            "BridgeNetwork": {"const": ["BridgeNetworkCreate", "BridgeNetworkAttach"]},
+            "PortPublish": {"const": ["FixedTcpPort", "FixedUdpPort"]},
+            "BindMount": {"const": ["BindMountReadWrite", "BindMountReadOnly"]},
+            "EnvironmentAssignment": {"const": ["EnvironmentValue", "EnvironmentEmptyValue"]},
+            "Command": {"const": ["ExecCommand"]},
+            "Entrypoint": {"const": ["ExecEntrypoint"]},
+            "Healthcheck": {"const": ["ExecHealthcheck"]},
+            "RestartPolicy": {"const": ["RestartNo", "RestartAlways", "RestartUnlessStopped", "RestartOnFailureUnlimited", "RestartOnFailureLimited"]},
+            "NetworkInternal": {"const": ["InternalBridgeNetworkCreate"]},
+            "VolumeExternalReference": {"const": ["ExternalVolumeReference"]},
+            "VolumeLabels": {"const": ["VolumeCreateLabels"]},
+            "NetworkExternalReference": {"const": ["ExternalNetworkReference"]},
+            "ContainerLabels": {"const": ["ContainerCreateLabels"]},
+            "HealthShell": {"const": ["ShellHealthcheck"]},
+            "HealthStartPeriod": {"const": ["HealthStartPeriodZero", "HealthStartPeriodPositive"]},
+            "NetworkLabels": {"const": ["NetworkCreateLabels"]},
+            "NetworkAliases": {"const": ["NetworkPrimaryAliases", "NetworkSecondaryAliases"]},
+            "NetworkMultipleAttachment": {"const": ["NetworkSecondaryConnect"]},
+            "BindRelabelShared": {"const": ["BindMountSharedRelabelReadWrite", "BindMountSharedRelabelReadOnly"]},
+            "BindRelabelPrivate": {"const": ["BindMountPrivateRelabelReadWrite", "BindMountPrivateRelabelReadOnly"]},
+            "NetworkExternalInternalExpectation": {"const": ["ExternalNetworkInternalFalse", "ExternalNetworkInternalTrue"]},
+            "StopSignal": {"const": ["StopSignal"]},
+            "PortHostIpv4": {"const": ["FixedIpv4HostPort", "EphemeralIpv4HostPort"]},
+            "PortMultipleBindings": {"const": ["MultipleFixedPortBindings", "MultipleEphemeralPortBindings"]},
+            "PortExposeOnly": {"const": ["ExposedOnlyPort"]},
+            "PortEphemeral": {"const": ["EphemeralHostPort"]},
+            "ContainerUser": {"const": ["ContainerUser"]},
+            "ContainerWorkdir": {"const": ["ContainerWorkdir"]},
+            "CommandClear": {"const": ["ClearCommand"]},
+            "HealthDisabled": {"const": ["DisabledHealthcheck"]},
+            "StopTimeout": {"const": ["StopTimeoutZero", "StopTimeoutPositive"]},
+            "ContainerInit": {"const": ["ContainerInitTrue", "ContainerInitFalse"]},
+            "ReadOnlyRootfs": {"const": ["ReadOnlyRootfsTrue", "ReadOnlyRootfsFalse"]},
+            "TmpfsMount": {"const": ["TmpfsMountReadWrite", "TmpfsMountReadOnly", "TmpfsMountOptions"]},
+            "PortHostIpv6": {"const": ["FixedIpv6HostPort", "EphemeralIpv6HostPort"]},
+            "HealthStartInterval": {"const": ["HealthStartIntervalZero", "HealthStartIntervalPositive"]}
+          }
+        }
+      },
+      "if": { "properties": { "lane": { "enum": ["debian11-rootful", "debian11-rootless"] } } },
+      "then": {
+        "properties": {
+          "engine_version": { "enum": ["20.10.5", "20.10.5+dfsg1"] },
+          "debian_docker_package": { "const": "20.10.5+dfsg1-1+deb11u2" },
+          "engine_api_max": { "const": "1.41" },
+          "engine_api_min": { "pattern": "^1\\.(?:[0-9]|[1-3][0-9]|4[01])(?![\\s\\S])" },
+          "acquisition_api": { "const": "1.41" },
+          "rendering_api": { "const": "1.41" },
+          "capability_version": { "const": "1.41" },
+          "port_probes": {
+            "prefixItems": [
+              { "properties": { "outcome": { "const": "observed" } } },
+              { "properties": { "outcome": { "const": "observed" } } },
+              { "properties": { "outcome": { "const": "expected_negative" } } },
+              { "properties": { "outcome": { "const": "expected_negative" } } }
+            ],
+            "items": { "properties": { "outcome": { "const": "observed" } } }
+          },
+          "capability_outcome": { "not": { "required": ["PortHostIpv6"] } },
+          "admitted_shapes": { "not": { "required": ["PortHostIpv6"] } }
+        }
+      },
+      "else": {
+        "properties": {
+          "engine_version": { "const": "29.8.1" },
+          "debian_docker_package": { "const": null },
+          "engine_api_max": { "const": "1.56" },
+          "engine_api_min": { "pattern": "^1\\.(?:[0-9]|[1-4][0-9])(?![\\s\\S])" },
+          "acquisition_api": { "const": "1.49" },
+          "rendering_api": { "const": "1.56" },
+          "capability_version": { "const": "1.56" },
+          "port_probes": { "items": { "properties": { "outcome": { "const": "observed" } } } },
+          "capability_outcome": { "required": ["PortHostIpv6"] },
+          "admitted_shapes": { "required": ["PortHostIpv6"] }
+        }
+      }
+    },
     "command_clear_native_source_outcomes": {
       "description": "Raw source only under the explicit Exec-entrypoint guard; never catalogue admission or review completion.",
       "type": "object",

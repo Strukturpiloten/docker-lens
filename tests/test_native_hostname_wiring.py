@@ -310,8 +310,7 @@ class HostnameEvidenceTests(unittest.TestCase):
             self.assertEqual(record["hostname_outcomes"], {
                 "admission": "unadmitted", "outcome": "omitted_and_explicit_verified",
             })
-            self.assertEqual(len(record["capability_outcome"]), 31 if lane.startswith("debian11-") else 32)
-            self.assertEqual(sum(map(len, record["admitted_shapes"].values())), 48 if lane.startswith("debian11-") else 50)
+            external.legacy.assert_canonical_raw_maps(self, record)
             self.assertNotIn("ContainerHostname", record["capability_outcome"])
             self.assertNotIn("ContainerHostname", record["admitted_shapes"])
             for capability in ("DnsServers", "ExtraHosts"):

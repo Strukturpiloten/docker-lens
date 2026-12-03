@@ -660,7 +660,7 @@ container. The result belongs to the infrastructure trial and carries its own
 cleanup status. Native producers, independent readers, compatibility
 qualification and release gates use their existing evidence and workflows.
 
-## Mandatory unadmitted runtime-cohort source observations
+## Mandatory runtime-cohort source observations
 
 The retained runtime-cohort foundation supplied nineteen exact invocations before
 the two source-recovery additions described above. It retains the
@@ -718,14 +718,17 @@ fixed filenames from the existing private capture directory and supplies context
 independently from trusted canonical harness facts and observed daemon UID; a
 proof never supplies its own oracle. New raw-only fields are closed
 `runtime_filesystem_contract`/`runtime_filesystem_outcomes` and
-`tmpfs_effect_contract`/`tmpfs_effect_outcomes`, explicitly `admission: unadmitted`.
+`tmpfs_effect_contract`/`tmpfs_effect_outcomes`. Under
+[ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) these carry
+`admission: raw_source_only` and `catalogue_admission: unadmitted`.
 Only literal omitted/false/true labels, PID1/diagonal scope and the fixed tmpfs
 coverage string are projected, never IDs, native bytes, timestamps or payloads.
-Capabilities, admitted shapes, historical evidence and sealed catalogues remain
-unchanged. Missing/failed/ambiguous proof is refusal, not unsupported-native
-evidence. Definitions and synthetic controls are not four-lane qualification.
+The exact three filesystem groups enter the current raw maps after the
+mandatory readers. Historical evidence and sealed catalogues remain unchanged.
+Missing, failed or ambiguous proof refuses publication. Definitions and
+synthetic controls do not establish four-lane qualification.
 
-## Mandatory unadmitted lifecycle source observations
+## Mandatory lifecycle source observations
 
 DockerLens #114 wires `lifecycle-v1` as the seventeenth mandatory exact ignored
 test. Its six unique owned BusyBox containers borrow the existing pinned image;
@@ -742,13 +745,14 @@ Readback requires a Config.Healthcheck object: only an absent StartInterval fiel
 or integer zero counts as zero; explicit null and malformed values are rejected.
 Refusal, partial evidence, clock disagreement or jitter ambiguity fails closed.
 
-This is partial shape coverage: StopTimeout explicit zero and omitted values,
-and HealthStartInterval explicit zero are **not proven**. The omitted health
-control is comparative evidence, not independent shape admission. The emitter
-adds only `lifecycle_contract` and closed `lifecycle_outcomes`, explicitly marked
-`admission: unadmitted`; capability/shape maps and historical records are
-unchanged. An effective or `not_effective_on_selected_api` observation is not
-generic version support and cannot close the larger required-contract issue.
+This proof supplies the positive cases. The default-effect reader independently
+supplies StopTimeout omission and zero effects and the health zero/default
+boundary. The separate configuration reader supplies the exact Debian CLI
+refusal and upstream representation outcomes. The emitter projects the full
+StopTimeout group on all lanes and both HealthStartInterval shapes only on
+upstream. The exact negative outcome stays mandatory on Debian. See
+[ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) for the closed
+raw projection and separate reviewed evidence requirements.
 
 The wrapper retains its nineteen-argument emitter protocol and original
 180-second invocation deadline, exposes only fixed lifecycle diagnostics, and
@@ -767,7 +771,7 @@ finite binding/readback requests are not a renewed inner cleanup budget.
 
 This integration has source-only Python/mocked-transport and syntax coverage;
 native qualification is pending. Full final-edit gates, fresh authenticated
-exact-head nineteen-test four-lane evidence, independent review, and required
+exact-head full 32-invocation four-lane evidence, independent review, and required
 BoxFerry consumer rehearsals remain mandatory. No runtime cleanup completion,
 capability admission, full migration acceptance or release is claimed.
 
@@ -995,12 +999,13 @@ deployment, platform/Swarm expansion or application acceptance is authorized.
 
 ## Mandatory health and metadata source proof
 
-The canonical native harness now additionally requires
+The canonical native harness requires
 `native_health_metadata_tests::live_health_metadata_matches_engine` in every
-exact Debian/upstream rootful/rootless lane. See the independently specified
-[health-metadata-v1 contract](native-health-metadata-contract.md). This is a new
-source proof producer; ADR 0016 now selects only its independently reviewed
-complete groups together with the coherent application source cohort.
+exact Debian/upstream rootful/rootless lane. The original
+[health-metadata-v1 contract](native-health-metadata-contract.md) supplied the
+independently reviewed groups selected under ADR 0016. The current private
+producer and reader use health-metadata-v2 under
+[ADR 0058](decisions/0058-disabled-health-raw-source-projection.md).
 
 Independent CLI/rendered pairs prove direct container-label retention, shell
 health execution, actual failed checks during positive grace, explicit zero
@@ -1013,15 +1018,19 @@ aggregate budgets; work exhaustion never resets the ledger. Derived images,
 the seed and every owned container need exact identity/ownership and two final
 absence rounds before exclusive private proof publication.
 
-The emitter reads that complete owner-private bound proof and projects only
-`health-metadata-v1` plus the four closed source-shape names. Only the complete
-`ContainerLabels`, `HealthShell` and `HealthStartPeriod` groups are emitted;
-inherited/disabled controls grant no additional groups. Historical manifests
-stay immutable. ADR 0016 now selects these complete groups with the coherent
-application cohort; final-candidate/consumer gates remain mandatory.
-With parameterized identity and the currently prescribed Debian IPv6
-boundaries, future raw manifests contain Debian 23 groups/36 shapes and
-upstream 24/38. Counts are expectations, not substitutes for authentic proof.
+The current emitter reads the complete owner-private proof. Both disabled roles
+must carry the literal singleton `["NONE"]` from inspect. The producer
+checks the same start, running state and no sentinel on both reads, with the
+separate inherited positive control. The raw HealthDisabled singleton joins
+the previous health groups. The combined CommandClear, health and lifecycle
+receipt has 36 groups/58 shapes on Debian and 38/62 upstream. Validate the
+complete unmodified raw receipt with
+`#/$defs/current_native_lane_manifest` in the
+[native evidence schema](native-evidence.schema.json). This entrypoint is
+for canonical parameterized-identity lanes with the prescribed IPv6 outcomes.
+The reviewed-envelope root, archived health-metadata-v1 records and selected
+catalogue keep their existing acceptance. Exact-run and consumer gates
+remain mandatory.
 
 Local execution, main Check, reviewed-PR native dispatch and Release validation
 share the unchanged canonical `scripts/native-conformance.sh` entrypoint.

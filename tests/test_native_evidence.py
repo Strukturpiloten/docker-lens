@@ -87,6 +87,7 @@ EXPECTED_RAW_SHAPES = {
     "ContainerLabels": ["ContainerCreateLabels"],
     "HealthShell": ["ShellHealthcheck"],
     "HealthStartPeriod": ["HealthStartPeriodZero", "HealthStartPeriodPositive"],
+    "HealthDisabled": ["DisabledHealthcheck"],
     "NetworkLabels": ["NetworkCreateLabels"],
     "NetworkAliases": ["NetworkPrimaryAliases", "NetworkSecondaryAliases"],
     "NetworkMultipleAttachment": ["NetworkSecondaryConnect"],
@@ -104,6 +105,31 @@ EXPECTED_PORT_CAPABILITY_SHAPES = {
     "PortEphemeral": ["EphemeralHostPort"],
 }
 EXPECTED_FUTURE_RAW_SHAPES = {**EXPECTED_RAW_SHAPES, **EXPECTED_PORT_CAPABILITY_SHAPES}
+LIFECYCLE_GROUPS = {
+    "StopTimeout": ["StopTimeoutZero", "StopTimeoutPositive"],
+    "ContainerInit": ["ContainerInitTrue", "ContainerInitFalse"],
+    "ReadOnlyRootfs": ["ReadOnlyRootfsTrue", "ReadOnlyRootfsFalse"],
+    "TmpfsMount": ["TmpfsMountReadWrite", "TmpfsMountReadOnly", "TmpfsMountOptions"],
+}
+
+
+def expected_lifecycle_shapes(lane):
+    shapes = LIFECYCLE_GROUPS.copy()
+    if lane.startswith("upstream-"):
+        shapes["HealthStartInterval"] = ["HealthStartIntervalZero", "HealthStartIntervalPositive"]
+    return shapes
+
+
+def assert_canonical_raw_maps(test, record):
+    lane = record["lane"]
+    groups = {**EXPECTED_FUTURE_RAW_SHAPES, **expected_lifecycle_shapes(lane),
+              "ContainerUser": ["ContainerUser"], "ContainerWorkdir": ["ContainerWorkdir"]}
+    if lane.startswith("debian11-"):
+        del groups["PortHostIpv6"]
+    test.assertEqual(record["admitted_shapes"], groups)
+    test.assertEqual(record["capability_outcome"], dict.fromkeys(groups, "available"))
+
+
 SOURCE_PROBES = [
     "DiscoveryMetadata", "ExactContainerId", "ExactContainerName",
     "LiteralNamePrefix", "ExactLabel", "ExplicitAllContainers",
@@ -211,7 +237,9 @@ class NativeEvidenceTests(unittest.TestCase):
                                      "bind_relabel_shape_vocabulary", "external_network_probes",
                                      "external_network_projection", "command_clear_native_source_outcomes",
                                      "command_clear_native_source_projection",
-                                     "pids_native_source_outcomes", "pids_native_source_projection"})
+                                     "pids_native_source_outcomes", "pids_native_source_projection",
+                                     "lifecycle_source_projection", "current_native_lane_group_names",
+                                     "current_native_lane_manifest"})
         unchanged = copy.deepcopy(schema)
         for name in ("identity_probes", "identity_container_proof", "native_identity_proof",
                      "identity_container_v2", "identity_case_v2", "native_identity_proof_v2",
@@ -219,7 +247,9 @@ class NativeEvidenceTests(unittest.TestCase):
                      "bind_relabel_capability_vocabulary", "bind_relabel_shape_vocabulary",
                      "external_network_probes", "external_network_projection",
                      "command_clear_native_source_outcomes", "command_clear_native_source_projection",
-                     "pids_native_source_outcomes", "pids_native_source_projection"):
+                     "pids_native_source_outcomes", "pids_native_source_projection",
+                     "lifecycle_source_projection", "current_native_lane_group_names",
+                     "current_native_lane_manifest"):
             del unchanged["$defs"][name]
         # Preserve the exact historical #74 root projection: later vocabulary
         # additions do not rewrite historical envelope bytes or admission.
@@ -633,9 +663,9 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(evidence["acquisition_api"], "1.49")
         self.assertEqual(evidence["rendering_api"], "1.56")
         self.assertEqual(evidence["runtime_components"], {"containerd": "2.3.5", "runc": "1.5.1"})
-        self.assertEqual(len(evidence["capability_outcome"]), 30)
         self.assertEqual(set(evidence["capability_outcome"].values()), {"available"})
-        self.assertEqual(evidence["admitted_shapes"], EXPECTED_FUTURE_RAW_SHAPES)
+        self.assertEqual(evidence["admitted_shapes"],
+                         {**EXPECTED_FUTURE_RAW_SHAPES, **expected_lifecycle_shapes("upstream-rootful")})
         self.assertEqual(evidence["source_probes"], SOURCE_PROBES)
         self.assertEqual(evidence["network_probes"], NETWORK_PROBES)
         self.assertEqual(evidence["capability_outcome"]["NetworkInternal"], "available")
@@ -749,16 +779,15 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         evidence = json.loads(path.read_text(encoding="utf-8"))
         self.assertIn("DaemonResourceSupportOracle", evidence["source_probes"])
-        self.assertEqual(set(evidence["capability_outcome"]), set(EXPECTED_FUTURE_RAW_SHAPES))
-        self.assertEqual(evidence["admitted_shapes"], EXPECTED_FUTURE_RAW_SHAPES)
+        expected = {**EXPECTED_FUTURE_RAW_SHAPES, **expected_lifecycle_shapes("upstream-rootful")}
+        self.assertEqual(evidence["capability_outcome"], dict.fromkeys(expected, "available"))
+        self.assertEqual(evidence["admitted_shapes"], expected)
         self.assertNotIn("MemoryLimit", evidence["capability_outcome"])
         self.assertNotIn("SwapLimit", evidence["capability_outcome"])
         self.assertNotIn("DaemonResourceSupportOracle", (
             shape for shapes in evidence["admitted_shapes"].values() for shape in shapes))
 
     def test_prerequisite_raw_groups_are_exact_on_all_four_lane_identities(self) -> None:
-        self.assertEqual(len(EXPECTED_RAW_SHAPES), 25)
-        self.assertEqual(sum(map(len, EXPECTED_RAW_SHAPES.values())), 40)
         for lane, image_tag in (
             ("upstream-rootful", "docker-29-rootful:v29.8.1"),
             ("upstream-rootless", "docker-29-8-1-conformance-rootless:v29.8.1"),
@@ -785,10 +814,9 @@ class NativeEvidenceTests(unittest.TestCase):
                 self.assertEqual(record["expected_mode"], mode)
                 self.assertEqual(record["engine_version"], release)
                 self.assertEqual(record["rendering_api"], api)
-                self.assertEqual(record["capability_outcome"], {
-                    capability: "available" for capability in EXPECTED_FUTURE_RAW_SHAPES
-                })
-                self.assertEqual(record["admitted_shapes"], EXPECTED_FUTURE_RAW_SHAPES)
+                expected = {**EXPECTED_FUTURE_RAW_SHAPES, **expected_lifecycle_shapes(lane)}
+                self.assertEqual(record["capability_outcome"], dict.fromkeys(expected, "available"))
+                self.assertEqual(record["admitted_shapes"], expected)
                 self.assertEqual(record["source_probes"], SOURCE_PROBES)
                 self.assertEqual(record["identity_probes"], IDENTITY_PROBES)
 

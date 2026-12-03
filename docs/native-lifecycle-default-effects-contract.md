@@ -80,11 +80,13 @@ Owner-private `lifecycle-default-effects-v1.json` is a fixed direct capture-dir
 child. The nineteen-argument emitter protocol stays unchanged. Private custody,
 bounded reads, duplicate-key refusal, exact context, six distinct IDs, request/
 readback distinctions, effects, cleanup and accounting precede publication.
-Only `lifecycle_default_effect_contract` and closed
-`lifecycle_default_effect_outcomes`, marked `admission: unadmitted`, are added to
-public evidence. Stop plus modern-equivalent or legacy-unsupported markers are
-projected; native logs, IDs, timestamps, raw fields/private paths are not.
-Capabilities, shape maps, sealed records and historical receipts stay unchanged.
+The emitter preserves the closed stop and modern-equivalent or legacy-unsupported
+markers under `lifecycle_default_effect_contract` and
+`lifecycle_default_effect_outcomes`. [ADR 0057](decisions/0057-lifecycle-raw-source-projection.md)
+uses this proof with the other strict readers for the current raw groups.
+Public outcomes carry `admission: raw_source_only` and
+`catalogue_admission: unadmitted`. Private logs, IDs, timestamps, fields and
+paths remain private. Sealed records and historical receipts stay unchanged.
 
 No software/tool/runtime pin or pin location changes; existing Renovate ownership
 and extraction remain applicable. Final-edit complete gates, fresh authenticated

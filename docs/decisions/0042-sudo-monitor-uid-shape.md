@@ -101,3 +101,30 @@ No dependency or operational tool/image/action pin is added or changed. The
 versioned source links are historical reference provenance, not runtime selectors;
 Renovate ownership/extraction/grouping therefore require no change. Existing
 source budgets, pins, capability evidence and all other consumers stay unchanged.
+
+## Packaged sudo path amendment
+
+The host worker first opens the fixed sudo invocation path without following its
+final component. The direct regular, root-owned executable remains supported.
+An `ELOOP` at that open can also result from Ubuntu's package-managed
+`/usr/bin/sudo` link to `/etc/alternatives/sudo`. The two reviewed package
+targets are `/usr/bin/sudo.ws` and `/usr/lib/cargo/bin/sudo`. The worker
+verifies only this two-link layout through held root-owned directories and
+opens the selected root-owned, setuid-root regular executable without following
+its final component. It rechecks the links and named identities before comparing
+the held executable's device and inode to the original ancestor's held
+procfs executable. Unknown, changed, writable or unopenable inputs refuse.
+The branch uses the original source budget and deadline. It runs only when
+the original guard encounters an intermediate ancestor after its UID and PPid
+checks. The launch, credentials, rechecks and cleanup retain their existing
+contracts.
+
+Run `47164216917` attempt 1 reported `w_anc_sudo` with category `io` for
+both rootful lanes. The refusal points to collection of the fixed sudo
+identity before the separate ancestor executable comparison. The exact
+[Ubuntu 26.04 runner image inventory](https://github.com/actions/runner-images/blob/6bb9458384bcc195582c631b2bcb93026291043a/images/ubuntu/Ubuntu2604-Readme.md)
+reports the packaged sudo version. Ubuntu's alternatives layout explains
+how the former direct open can fail. The hosted record does not identify
+the errno, installed alternatives selection or actual ancestor inode.
+The closed Linux fixture verifies the source correction. Fresh native
+qualification remains required.

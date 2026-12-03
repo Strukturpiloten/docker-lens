@@ -99,7 +99,7 @@ class HealthBoundaryEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
-    def test_all_lanes_emit_only_closed_unadmitted_configuration_outcomes(self):
+    def test_all_lanes_emit_only_closed_source_configuration_outcomes(self):
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -107,15 +107,13 @@ class HealthBoundaryEvidenceTests(unittest.TestCase):
             debian = lane.startswith("debian11-")
             self.assertEqual(record["health_start_interval_boundary_contract"], "health-start-interval-boundary-v1")
             self.assertEqual(record["health_start_interval_boundary_outcomes"], {
-                "admission": "unadmitted", "scope": "created_configuration_only",
+                "admission": "raw_source_only", "catalogue_admission": "unadmitted",
+                "scope": "created_configuration_only",
                 "probes": ["omission_configured_absent", "literal_zero_configured_absent",
                            "cli_zero_client_unknown_flag" if debian else "cli_zero_configured_absent"],
             })
-            self.assertEqual(len(record["capability_outcome"]), 31 if debian else 32)
-            self.assertEqual(sum(map(len, record["admitted_shapes"].values())), 48 if debian else 50)
-            self.assertNotIn("HealthStartInterval", record["capability_outcome"])
-            self.assertNotIn("HealthStartInterval", record["admitted_shapes"])
-            for private in ("dl-hsi-", "StartInterval", "StartedAt", "client_exit", '"configured":', '"cleanup":', SECRET):
+            external.legacy.assert_canonical_raw_maps(self, record)
+            for private in ("dl-hsi-", '"StartInterval":', "StartedAt", "client_exit", '"configured":', '"cleanup":', SECRET):
                 self.assertNotIn(private, path.read_text())
 
     def test_missing_proof_refuses_all_lanes_without_publishing(self):

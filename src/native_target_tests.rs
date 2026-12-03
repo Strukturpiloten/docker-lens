@@ -90,6 +90,38 @@ fn direct_body(name: &str) -> Value {
 }
 
 fn api(method: &str, path: &str, body: Option<&Value>) -> (u16, Vec<u8>) {
+    target_api(None, method, path, body)
+}
+
+fn target_api_failure(code: Option<i32>, output: &[u8]) -> &'static str {
+    match code {
+        Some(22) => {
+            let footer = output
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map(|split| &output[split + 1..]);
+            match footer {
+                Some(b"400") => "http_bad_request",
+                Some(b"403") => "http_forbidden",
+                Some(b"404") => "http_not_found",
+                Some(b"409") => "http_conflict",
+                Some([b'5', b'0'..=b'9', b'0'..=b'9']) => "http_server",
+                _ => "http_rejected",
+            }
+        }
+        Some(7) => "connect",
+        Some(28) => "timeout",
+        Some(_) => "curl_nonzero",
+        None => "signal",
+    }
+}
+
+fn target_api(
+    stage: Option<&'static str>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Vec<u8>) {
     assert!(path.starts_with("/v") || path == "/version");
     let socket = required("NATIVE_ENGINE_SOCKET");
     let mut command = Command::new("curl");
@@ -113,6 +145,10 @@ fn api(method: &str, path: &str, body: Option<&Value>) -> (u16, Vec<u8>) {
             .expect("write bounded synthetic request");
     }
     let output = child.wait_with_output().expect("Engine API response");
+    if let Some(stage) = stage.filter(|_| !output.status.success()) {
+        let exit = target_api_failure(output.status.code(), &output.stdout);
+        eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}");
+    }
     assert!(
         output.status.success(),
         "test-only Engine API request failed"
@@ -151,14 +187,72 @@ fn inner_docker_command(args: &[&str]) -> Command {
 }
 
 fn inner_docker(args: &[&str]) -> Vec<u8> {
+    target_inner_docker(None, args)
+}
+
+fn target_cli_failure(code: Option<i32>) -> &'static str {
+    match code {
+        // The outer timer and nested clients share the status channel.
+        Some(124) => "exit_124",
+        Some(125) => "exit_125",
+        Some(126 | 127) => "exit_126_or_127",
+        Some(137) => "exit_137",
+        Some(_) => "cli_nonzero",
+        None => "signal",
+    }
+}
+
+fn target_inner_docker(stage: Option<&'static str>, args: &[&str]) -> Vec<u8> {
     let mut command = inner_docker_command(args);
     command.stderr(Stdio::null());
     let output = command.output().expect("isolated inner Docker CLI");
+    if let Some(stage) = stage.filter(|_| !output.status.success()) {
+        let exit = target_cli_failure(output.status.code());
+        eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}");
+    }
     assert!(
         output.status.success(),
         "independent inner Docker probe failed"
     );
     output.stdout
+}
+
+#[test]
+fn rendered_target_failure_uses_only_closed_status_categories() {
+    let response: &[u8] = b"private body\n500\n403";
+    assert_eq!(target_api_failure(Some(22), response), "http_forbidden");
+    for (response, expected) in [
+        ("\n400", "http_bad_request"),
+        ("\n404", "http_not_found"),
+        ("\n409", "http_conflict"),
+        ("\n503", "http_server"),
+        ("\n401", "http_rejected"),
+        ("500", "http_rejected"),
+        ("\n500 private-path", "http_rejected"),
+        ("\n5xx", "http_rejected"),
+        ("\n500\n", "http_rejected"),
+    ] {
+        assert_eq!(target_api_failure(Some(22), response.as_bytes()), expected);
+    }
+    for (status, expected) in [
+        (Some(7), "connect"),
+        (Some(28), "timeout"),
+        (Some(52), "curl_nonzero"),
+        (None, "signal"),
+    ] {
+        assert_eq!(target_api_failure(status, response), expected);
+    }
+    for (status, expected) in [
+        (Some(1), "cli_nonzero"),
+        (Some(124), "exit_124"),
+        (Some(125), "exit_125"),
+        (Some(126), "exit_126_or_127"),
+        (Some(127), "exit_126_or_127"),
+        (Some(137), "exit_137"),
+        (None, "signal"),
+    ] {
+        assert_eq!(target_cli_failure(status), expected);
+    }
 }
 
 fn bounded_error_tail(mut stderr: impl Read) -> Vec<u8> {
@@ -415,40 +509,49 @@ fn assert_mount(container: &Value, kind: &str, destination: &str, name: Option<&
     }
 }
 
-fn probe_traffic(container_id: &str, tcp: u16, udp: u16) {
+fn probe_traffic(container_id: &str, tcp: u16, udp: u16, rendered: bool) {
     let image = required("NATIVE_FIXTURE_IMAGE");
     let tcp_url = format!("http://127.0.0.1:{tcp}/index.html");
-    let tcp_output = inner_docker(&[
-        "run",
-        "--rm",
-        "--network",
-        "host",
-        &image,
-        "wget",
-        "-qO-",
-        &tcp_url,
-    ]);
+    let tcp_output = target_inner_docker(
+        rendered.then_some("tcp_read"),
+        &[
+            "run",
+            "--rm",
+            "--network",
+            "host",
+            &image,
+            "wget",
+            "-qO-",
+            &tcp_url,
+        ],
+    );
     assert_eq!(tcp_output.as_slice(), b"native-tcp-canary\n");
 
     let send = format!("printf native-udp-canary | nc -u -w 1 127.0.0.1 {udp}");
-    inner_docker(&[
-        "run",
-        "--rm",
-        "--network",
-        "host",
-        &image,
-        "sh",
-        "-c",
-        &send,
-    ]);
-    for _ in 0..10 {
-        let received = inner_docker(&[
-            "exec",
-            container_id,
+    target_inner_docker(
+        rendered.then_some("udp_send"),
+        &[
+            "run",
+            "--rm",
+            "--network",
+            "host",
+            &image,
             "sh",
             "-c",
-            "cat /data/udp-received 2>/dev/null || true",
-        ]);
+            &send,
+        ],
+    );
+    for _ in 0..10 {
+        let received = target_inner_docker(
+            rendered.then_some("udp_read"),
+            &[
+                "exec",
+                container_id,
+                "sh",
+                "-c",
+                "cat /data/udp-received 2>/dev/null || true",
+            ],
+        );
         if received.as_slice() == b"native-udp-canary" {
             return;
         }
@@ -607,7 +710,7 @@ fn live_target_render_matches_engine() {
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_traffic");
     start_native_source(&source_id);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_traffic_probe");
-    probe_traffic(&source_id, 18080, 18081);
+    probe_traffic(&source_id, 18080, 18081, false);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_health_create");
     let run_id = required("NATIVE_OUTER_CONTAINER")
         .trim_start_matches("dl-native-")
@@ -893,17 +996,21 @@ fn live_target_render_matches_engine() {
         .map(|line| serde_json::from_slice(line).expect("rendered JSON record"))
         .collect();
     assert_eq!(lines.len(), 3);
-    let expected_paths = [
-        format!("/v{api_version}/networks/create"),
-        format!("/v{api_version}/volumes/create"),
-        format!("/v{api_version}/containers/create?name={target_container}"),
+    let expected_creates = [
+        ("network_create", format!("/v{api_version}/networks/create")),
+        ("volume_create", format!("/v{api_version}/volumes/create")),
+        (
+            "container_create",
+            format!("/v{api_version}/containers/create?name={target_container}"),
+        ),
     ];
     let mut target_id = None;
-    for (record, expected_path) in lines.iter().zip(expected_paths) {
+    for (record, (stage, expected_path)) in lines.iter().zip(expected_creates) {
         assert_eq!(record["method"], "POST");
         assert_eq!(record["path"], expected_path);
         assert_eq!(record.as_object().unwrap().len(), 3);
-        let (status, response) = api("POST", &expected_path, Some(&record["body"]));
+        let (status, response) =
+            target_api(Some(stage), "POST", &expected_path, Some(&record["body"]));
         assert_eq!(status, 201, "Engine must create the test-only resource");
         let created: Value = serde_json::from_slice(&response).expect("native create response");
         if expected_path.contains("containers/create") {
@@ -916,7 +1023,8 @@ fn live_target_render_matches_engine() {
         }
     }
     let target_id = target_id.expect("rendered container created");
-    let (status, response) = api(
+    let (status, response) = target_api(
+        Some("network_lookup"),
         "GET",
         &format!("/v{api_version}/networks/{target_network}"),
         None,
@@ -925,7 +1033,8 @@ fn live_target_render_matches_engine() {
     let target_network_body: Value = serde_json::from_slice(&response).unwrap();
     assert_eq!(target_network_body["Name"], target_network);
     assert_eq!(target_network_body["Driver"], "bridge");
-    let (status, response) = api(
+    let (status, response) = target_api(
+        Some("volume_lookup"),
         "GET",
         &format!("/v{api_version}/volumes/{target_volume}"),
         None,
@@ -934,13 +1043,14 @@ fn live_target_render_matches_engine() {
     let target_volume_body: Value = serde_json::from_slice(&response).unwrap();
     assert_eq!(target_volume_body["Name"], target_volume);
     assert_eq!(target_volume_body["Driver"], "local");
-    let (status, _) = api(
+    let (status, _) = target_api(
+        Some("container_start"),
         "POST",
         &format!("/v{api_version}/containers/{target_id}/start"),
         None,
     );
     assert_eq!(status, 204, "test-only container starts");
-    probe_traffic(&target_id, 18090, 18091);
+    probe_traffic(&target_id, 18090, 18091, true);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_network_attach");
     let (status, response) = api(
         "GET",
