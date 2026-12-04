@@ -1301,6 +1301,7 @@ class NodeSetupTests(unittest.TestCase):
     def test_actual_frontloader_selects_node_on_cold_path_without_automation_checkout(self) -> None:
         revision = json.loads((ROOT / ".github/automation.json").read_text())["revision"]
         expected = self.setup.canonical_nodes()[1]
+        uv_version, _ = self.setup.bootstrap.uv_manifest(SHARED / "automation")
         objects = ROOT / "target/boxferry-automation" / f"{revision}.git"
         git = shutil.which("git")
         assert git is not None
@@ -1325,12 +1326,13 @@ class NodeSetupTests(unittest.TestCase):
             (binary / "python3").symlink_to(sys.executable)
             (binary / "uv").write_text(
                 f"#!{sys.executable}\n"
-                + textwrap.dedent("""\
+                + textwrap.dedent(f"""\
                     import os,sys
                     from pathlib import Path
                     args=sys.argv[1:]
                     if args==['--version']:
-                        print('uv 0.13.6');raise SystemExit(0)
+                        print('uv', {uv_version!r})
+                        raise SystemExit(0)
                     assert args[:2]==['run','--locked']
                     project=Path(args[args.index('--project')+1])
                     os.chdir(args[args.index('--directory')+1])
