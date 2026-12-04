@@ -87,22 +87,38 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
         self.assertIn('export NATIVE_MEMORY_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA',source)
 
     def test_real_memory_reader_is_required_without_public_emission_on_all_lanes(self):
-        for lane in LANES:
-            for backend in ("podman","docker"):
-                result,events,_=self.tail(lane,backend);self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual([e["event"] for e in events],["prebuild","pids_child","pids_reader","nofile_child","nofile_reader","device_child","device_reader","memory_child","memory_reader","capabilities_child","capabilities_reader", "logging_child", "logging_reader","complete","teardown"])
-                self.assertEqual(events[7]["owner"],"native_conformance_outer_v1");self.assertEqual(events[8]["backend"],backend)
-                def corrupt(p):
-                    raw=p["cases"][1]["containers"][0]["after"]["report"]
-                    raw["raw"]=raw["raw"].replace("4194304 1 1 2","4194304 0 1 2");rebind(p)
-                result,events,_=self.tail(lane,backend,memory_mutate=corrupt)
-                self.assertNotEqual(result.returncode,0);self.assertEqual([e["event"] for e in events][-2:],["memory_reader","teardown"]);self.assertEqual(result.stderr,b"invalid private memory proof\n")
+        def corrupt(proof):
+            raw = proof["cases"][1]["containers"][0]["after"]["report"]
+            raw["raw"] = raw["raw"].replace("4194304 1 1 2", "4194304 0 1 2")
+            rebind(proof)
+
+        cases = ((lane, backend, malformed) for lane in LANES for backend in ("podman", "docker")
+                 for malformed in (False, True))
+        with ordered_case_calls(self, cases, lambda case: self.tail(
+                case[0], case[1], memory_mutate=corrupt if case[2] else None)) as results:
+            for (_, backend, malformed), take in results:
+                result, events, _ = take()
+                if malformed:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual([e["event"] for e in events][-2:], ["memory_reader", "teardown"])
+                    self.assertEqual(result.stderr, b"invalid private memory proof\n")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([e["event"] for e in events], ["prebuild", "pids_child", "pids_reader",
+                                     "nofile_child", "nofile_reader", "device_child", "device_reader", "memory_child",
+                                     "memory_reader", "capabilities_child", "capabilities_reader", "logging_child",
+                                     "logging_reader", "complete", "teardown"])
+                    self.assertEqual(events[7]["owner"], "native_conformance_outer_v1")
+                    self.assertEqual(events[8]["backend"], backend)
 
     def test_every_original_tail_failure_and_memory_failure_retains_exit_teardown(self):
         sequence=["prebuild","pids_child","pids_reader","nofile_child","nofile_reader","device_child","device_reader","memory_child","memory_reader","capabilities_child","capabilities_reader", "logging_child", "logging_reader"]
-        for failure in sequence:
-            result,events,_=self.tail("upstream-rootless","docker",failure=failure,evidence=True)
-            self.assertNotEqual(result.returncode,0);self.assertEqual([e["event"] for e in events],sequence[:sequence.index(failure)+1]+["teardown"])
+        with ordered_case_calls(self, sequence, lambda failure: self.tail(
+                "upstream-rootless", "docker", failure=failure, evidence=True)) as results:
+            for failure, take in results:
+                result, events, _ = take()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([e["event"] for e in events], sequence[:sequence.index(failure)+1]+["teardown"])
 
     def test_baseline_collector_uses_the_real_outer_bridge_uid_route(self):
         source = (ROOT / "src/native_memory_tests.rs").read_text()

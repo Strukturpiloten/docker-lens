@@ -227,31 +227,80 @@ fn complete_tcp_stderr(mut stderr: impl Read) -> Option<Vec<u8>> {
     }
 }
 
-fn classify_tcp_stderr(stderr: Option<&[u8]>) -> &'static str {
+#[derive(Debug, PartialEq, Eq)]
+struct TcpStderr(&'static str, Option<&'static str>);
+
+// Only classify the terminal cause of a complete OCI-create frame. As in the
+// startup probes, the labels describe reported errors, not the host cause.
+fn oci_create_detail(message: &str) -> Option<&'static str> {
+    let message = message.strip_suffix('.').unwrap_or(message);
+    let message = message.strip_suffix(": unknown").unwrap_or(message);
+    let (context, cause) = message.rsplit_once(": ").unwrap_or(("", message));
+    let operation = context.rsplit(": ").next().unwrap_or("");
+    match (operation, cause) {
+        (
+            "unable to spawn stage-1" | "failed to spawn stage-1",
+            "resource temporarily unavailable" | "EAGAIN",
+        ) => Some("stage1_eagain"),
+        (
+            "unable to spawn stage-2" | "failed to spawn stage-2",
+            "resource temporarily unavailable" | "EAGAIN",
+        ) => Some("stage2_eagain"),
+        (
+            "unable to spawn stage-1" | "failed to spawn stage-1",
+            "operation not permitted" | "permission denied",
+        ) => Some("stage1_permission"),
+        (
+            "unable to spawn stage-2" | "failed to spawn stage-2",
+            "operation not permitted" | "permission denied",
+        ) => Some("stage2_permission"),
+        (
+            "can't get final child's PID from pipe" | "unable to get final child pid from pipe",
+            "EOF" | "unexpected end of file",
+        ) => Some("final_pid_pipe_eof"),
+        (
+            "can't get final child's PID from pipe" | "unable to get final child pid from pipe",
+            "connection reset by peer",
+        ) => Some("final_pid_pipe_reset"),
+        ("read init-p", "EOF" | "unexpected end of file") => Some("init_pipe_eof"),
+        ("read init-p", "connection reset by peer") => Some("init_pipe_reset"),
+        (_, "resource temporarily unavailable" | "EAGAIN") => Some("resource_unavailable"),
+        (_, "too many open files" | "too many open files in system" | "EMFILE" | "ENFILE") => {
+            Some("file_descriptors")
+        }
+        (_, "cannot allocate memory") => Some("memory"),
+        (_, "no space left on device" | "disk quota exceeded") => Some("storage"),
+        (_, "operation not permitted" | "permission denied") => Some("permission"),
+        (_, "invalid argument") => Some("invalid_argument"),
+        _ => None,
+    }
+}
+
+fn classify_tcp_stderr(stderr: Option<&[u8]>) -> TcpStderr {
     let Some(stderr) = stderr else {
-        return "unavailable";
+        return TcpStderr("unavailable", None);
     };
     if stderr.is_empty() {
-        return "empty";
+        return TcpStderr("empty", None);
     }
     let Ok(stderr) = std::str::from_utf8(stderr) else {
-        return "unavailable";
+        return TcpStderr("unavailable", None);
     };
     if !stderr
         .bytes()
         .all(|byte| matches!(byte, b'\n' | b' '..=b'~'))
     {
-        return "unavailable";
+        return TcpStderr("unavailable", None);
     }
     let Some(message) = stderr.strip_suffix('\n') else {
-        return "unavailable";
+        return TcpStderr("unavailable", None);
     };
     let message = message
         .strip_suffix("\n\nRun 'docker run --help' for more information")
         .or_else(|| message.strip_suffix("\nSee 'docker run --help'."))
         .unwrap_or(message);
     if message.contains('\n') {
-        return "unclassified";
+        return TcpStderr("unclassified", None);
     }
     let message = message.strip_prefix("docker: ").unwrap_or(message);
     if message == "Cannot connect to the Docker daemon at unix:///dockerlens-native/docker.sock. Is the docker daemon running?"
@@ -260,13 +309,13 @@ fn classify_tcp_stderr(stderr: Option<&[u8]>) -> &'static str {
             .strip_prefix("failed to connect to the docker API at unix:///dockerlens-native/docker.sock; check if the path is correct and if the daemon is running: ")
             .is_some_and(|detail| !detail.trim().is_empty())
     {
-        return "inner_socket";
+        return TcpStderr("inner_socket", None);
     }
     let Some(response) = message.strip_prefix("Error response from daemon: ") else {
-        return "unclassified";
+        return TcpStderr("unclassified", None);
     };
     if response.trim().is_empty() {
-        return "unclassified";
+        return TcpStderr("unclassified", None);
     }
     let task = response
         .strip_prefix("failed to create task for container: ")
@@ -274,8 +323,13 @@ fn classify_tcp_stderr(stderr: Option<&[u8]>) -> &'static str {
     let runtime = task
         .strip_prefix("failed to create shim task: ")
         .unwrap_or(task);
+    if let Some(detail) = runtime
+        .strip_prefix("OCI runtime create failed: ")
+        .filter(|detail| !detail.trim().is_empty())
+    {
+        return TcpStderr("oci_create", oci_create_detail(detail));
+    }
     for (prefix, category) in [
-        ("OCI runtime create failed: ", "oci_create"),
         ("OCI runtime start failed: ", "oci_start"),
         ("OCI runtime exec failed: ", "oci_exec"),
     ] {
@@ -283,16 +337,16 @@ fn classify_tcp_stderr(stderr: Option<&[u8]>) -> &'static str {
             .strip_prefix(prefix)
             .is_some_and(|detail| !detail.trim().is_empty())
         {
-            return category;
+            return TcpStderr(category, None);
         }
     }
     if runtime != response && !runtime.trim().is_empty() {
-        return "containerd_task";
+        return TcpStderr("containerd_task", None);
     }
-    "daemon_response"
+    TcpStderr("daemon_response", None)
 }
 
-fn target_tcp_output(mut command: Command) -> (Output, Option<&'static str>) {
+fn target_tcp_output(mut command: Command) -> (Output, Option<TcpStderr>) {
     let started = Instant::now();
     command
         .stdin(Stdio::null())
@@ -325,12 +379,14 @@ fn target_inner_docker(stage: Option<&'static str>, args: &[&str]) -> Vec<u8> {
     };
     if let Some(stage) = stage.filter(|_| !output.status.success()) {
         let exit = target_cli_failure(output.status.code());
-        if let Some(category) = stderr_category {
-            eprintln!(
+        match stderr_category {
+            Some(TcpStderr(category, Some(detail))) => eprintln!(
+                "DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit} stderr={category} detail={detail}"
+            ),
+            Some(TcpStderr(category, None)) => eprintln!(
                 "DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit} stderr={category}"
-            );
-        } else {
-            eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}");
+            ),
+            None => eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}"),
         }
     }
     assert!(
@@ -398,22 +454,28 @@ fn rendered_tcp_stderr_requires_complete_finite_docker_frames() {
         ),
     ] {
         let line = format!("{response}{private}\n\nRun 'docker run --help' for more information\n");
-        assert_eq!(classify_tcp_stderr(Some(line.as_bytes())), expected);
+        assert_eq!(
+            classify_tcp_stderr(Some(line.as_bytes())),
+            TcpStderr(expected, None)
+        );
     }
     let socket = b"permission denied while trying to connect to the docker API at unix:///dockerlens-native/docker.sock\n";
-    assert_eq!(classify_tcp_stderr(Some(socket)), "inner_socket");
+    assert_eq!(
+        classify_tcp_stderr(Some(socket)),
+        TcpStderr("inner_socket", None)
+    );
     for text in [
         b"wget: /private/OCI runtime create failed: opaque\n".as_slice(),
         b"docker: Error response from daemon: OCI runtime create failed: /private/secret\nsecond conflicting record\n",
         b"Error response from daemon: \n",
     ] {
-        assert_eq!(classify_tcp_stderr(Some(text)), "unclassified");
+        assert_eq!(classify_tcp_stderr(Some(text)), TcpStderr("unclassified", None));
     }
     assert_eq!(
         classify_tcp_stderr(Some(
             b"Error response from daemon: failed to create task for container: \n"
         )),
-        "daemon_response"
+        TcpStderr("daemon_response", None)
     );
     for malformed in [
         b"unterminated".as_slice(),
@@ -421,10 +483,13 @@ fn rendered_tcp_stderr_requires_complete_finite_docker_frames() {
         b"bad \xff encoding\n",
         b"docker: Error response from daemon: OCI runtime exec failed: x\r\n",
     ] {
-        assert_eq!(classify_tcp_stderr(Some(malformed)), "unavailable");
+        assert_eq!(
+            classify_tcp_stderr(Some(malformed)),
+            TcpStderr("unavailable", None)
+        );
     }
-    assert_eq!(classify_tcp_stderr(Some(b"")), "empty");
-    assert_eq!(classify_tcp_stderr(None), "unavailable");
+    assert_eq!(classify_tcp_stderr(Some(b"")), TcpStderr("empty", None));
+    assert_eq!(classify_tcp_stderr(None), TcpStderr("unavailable", None));
 
     let bytes = vec![b'x'; TCP_STDERR_LIMIT];
     assert_eq!(complete_tcp_stderr(bytes.as_slice()).unwrap(), bytes);
@@ -434,8 +499,101 @@ fn rendered_tcp_stderr_requires_complete_finite_docker_frames() {
 }
 
 #[test]
+fn rendered_tcp_oci_create_details_are_closed_terminal_causes() {
+    for (private, detail) in [
+        (
+            "runc create failed: unable to start container process: unable to spawn stage-1: resource temporarily unavailable: unknown",
+            "stage1_eagain",
+        ),
+        (
+            "runc create failed: failed to spawn stage-2: EAGAIN: unknown.",
+            "stage2_eagain",
+        ),
+        (
+            "unable to spawn stage-1: operation not permitted",
+            "stage1_permission",
+        ),
+        (
+            "failed to spawn stage-2: permission denied",
+            "stage2_permission",
+        ),
+        (
+            "runc create failed: unable to start container process: can't get final child's PID from pipe: EOF: unknown",
+            "final_pid_pipe_eof",
+        ),
+        (
+            "unable to get final child pid from pipe: connection reset by peer",
+            "final_pid_pipe_reset",
+        ),
+        (
+            "unable to start container process: read init-p: EOF",
+            "init_pipe_eof",
+        ),
+        ("read init-p: connection reset by peer", "init_pipe_reset"),
+        (
+            "fork/exec /private/runner/secret: resource temporarily unavailable",
+            "resource_unavailable",
+        ),
+        (
+            "open /private/runner/secret: too many open files",
+            "file_descriptors",
+        ),
+        (
+            "create /private/runner/secret: cannot allocate memory",
+            "memory",
+        ),
+        (
+            "create /private/runner/secret: no space left on device",
+            "storage",
+        ),
+        (
+            "apply /private/runner/secret: operation not permitted",
+            "permission",
+        ),
+        (
+            "read /private/runner/secret: invalid argument",
+            "invalid_argument",
+        ),
+    ] {
+        let line = format!(
+            "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: {private}\n\nRun 'docker run --help' for more information\n"
+        );
+        assert_eq!(
+            classify_tcp_stderr(Some(line.as_bytes())),
+            TcpStderr("oci_create", Some(detail)),
+        );
+    }
+    for private in [
+        "read /private/resource temporarily unavailable/data",
+        "read /private/runner/secret: operation not permitted by synthetic-secret",
+        "unable to spawn stage-1: resource temporarily unavailable: daemon-specific suffix",
+        "prefix read init-p: EOF",
+        "unable to spawn stage-2: permission denied: appended field",
+        "unknown /private/runner/secret",
+    ] {
+        let line = format!(
+            "Error response from daemon: OCI runtime create failed: {private}\nSee 'docker run --help'.\n"
+        );
+        assert_eq!(
+            classify_tcp_stderr(Some(line.as_bytes())),
+            TcpStderr("oci_create", None)
+        );
+    }
+    assert_eq!(
+        classify_tcp_stderr(Some(
+            b"Error response from daemon: OCI runtime start failed: read init-p: EOF\n"
+        )),
+        TcpStderr("oci_start", None),
+    );
+}
+
+#[test]
 fn rendered_tcp_command_preserves_real_status_and_stdout() {
-    for (code, expected) in [(0, None), (124, None), (125, Some("oci_create"))] {
+    for (code, expected) in [
+        (0, None),
+        (124, None),
+        (125, Some(TcpStderr("oci_create", Some("init_pipe_eof")))),
+    ] {
         let (input, mut writer) = std::io::pipe().unwrap();
         writer.write_all(b"parent input\n").unwrap();
         drop(writer);
@@ -443,7 +601,7 @@ fn rendered_tcp_command_preserves_real_status_and_stdout() {
         command.stdin(input);
         command.args([
             "-c",
-            "if IFS= read -r line; then exit 90; fi; printf 'native-tcp-canary\\n'; printf 'docker: Error response from daemon: OCI runtime create failed: /private/secret\\n' >&2; exit \"$1\"",
+            "if IFS= read -r line; then exit 90; fi; printf 'native-tcp-canary\\n'; printf 'docker: Error response from daemon: OCI runtime create failed: /private/secret: read init-p: EOF\\n' >&2; exit \"$1\"",
             "inert-probe",
             &code.to_string(),
         ]);

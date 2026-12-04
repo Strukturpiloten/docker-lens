@@ -19,45 +19,59 @@ from test_native_external_network_proof import fixture as context_fixture
 SECRET = "PRIVATE_KERNEL_SETTINGS_CANARY"
 
 
-def fixture(lane="upstream-rootful"):
+def fixture(lane="upstream-rootful", *, outer_backend="podman"):
     context = deepcopy(context_fixture(lane)["context"])
     context["fixture_image"] = "docker.io/library/busybox:fixture@sha256:" + "b" * 64
     image = "sha256:" + "d" * 64
     cases = []
-    for case_index, (name, flag) in enumerate((("omitted", None), ("false_zero", False), ("true_one", True))):
+    authored = (("omitted", None, None), ("false_zero", False, 0), ("true_one", True, 1),
+                ("nnp_false_only", False, None), ("nnp_true_only", True, None),
+                ("forward_zero_only", None, 0), ("forward_one_only", None, 1))
+    for case_index, (name, flag, forwarding) in enumerate(authored):
         containers = []
         for offset, role in enumerate(("oracle", "rendered")):
             number = case_index * 2 + offset + 1
             containers.append({
                 "role": role, "id": f"{number:064x}", "name": f"dl-ks-{context['run_id']}-{name}-{role}",
                 "owner": context["run_id"], "image_id": image, "wire": "independent_cli" if role == "oracle" else "literal_rendered",
-                "security_availability": "null" if flag is None else "present", "sysctls_availability": "empty" if flag is None else "present",
+                "security_availability": "null" if flag is None else "present",
+                "sysctls_availability": "empty" if forwarding is None else "present",
                 "effect": {"parent_pid": 1, "parent_ppid": 0, "child_pid": 2, "child_ppid": 1,
                            "parent_nnp": 1 if flag is None else int(flag), "child_nnp": 1 if flag is None else int(flag),
-                           "forwarding": 0 if flag is None else int(flag), "net_namespace": 1000 + number, "pid_namespace": 2000 + number,
+                           "forwarding": 0 if forwarding is None else forwarding, "net_namespace": 1000 + number, "pid_namespace": 2000 + number,
                            "parent_pre_post_agree": True, "exec_binding": "background_pid_argv_exe_inode_and_proc",
                            "root_corroboration": "same_live_pids_and_namespaces"},
+                "effect_complete_ns": number * 100_000_000 + (1_500_000_000 if case_index >= 3 else 0),
                 "running_after": True, "restart_count": 0, "oom_killed": False, "cleanup": "absent",
             })
-        cases.append({"case": name, "authored_nnp": flag, "authored_forwarding": None if flag is None else int(flag), "containers": containers})
+        cases.append({"case": name, "authored_nnp": flag, "authored_forwarding": forwarding, "containers": containers})
+    extra = int(outer_backend == "docker")
+    ordinary = (197 if lane.startswith("debian11-") else 196) + 2 * extra
     return {
-        "schema_version": 1, "contract": "kernel-settings-v1", "scope": "diagonal_omitted_false0_true1_only",
+        "schema_version": 2, "contract": "kernel-settings-v2", "scope": "diagonal_and_independently_authored_fields",
         "capability_admission": [], "catalogue_admission": False, "context": context,
         "borrowed_image": {"id": image, "identity": "unchanged", "removal": "not_owned"},
         "outer_namespaces": {"net": 1000, "pid": 2000, "unchanged": True}, "cases": cases,
-        "acquisition": {"selected_ids": 6, "route": "explicit_unix_socket", "api": context["acquisition_api"],
-                        "daemon_mode_evidence": "rootless_observed" if lane.endswith("rootless") else "unknown_with_independent_rootful_context",
-                        "reserved_calls": 16, "reserved_body_bytes": 524288, "actual_requests": 9, "actual_body_bytes": 32768,
-                        "decoded": "effective_security_and_sysctls_agree", "byte_scope": "decoded_response_bodies_only",
-                        "limits": {"max_requests": 16, "max_selected_resources": 6, "max_expansions": 8, "max_response_bytes": 131072,
-                                   "max_total_body_bytes": 524288, "max_elapsed_seconds": 10},
-                        "separate_transport_bounds": {"response_header_bytes": 16384, "chunk_line_bytes": 64, "chunk_payload_crlf_bytes": 2,
-                                                      "final_trailer_line_bytes": 16384, "actual_wire_bytes": "not_measured"}},
-        "accounting": {"ordinary_calls": 71 if lane.startswith("debian11-") else 70, "ordinary_bytes": 600000, "cleanup_calls": 54,
-                       "cleanup_bytes": 4000, "ordinary_elapsed_ns": 4_000_000_000, "cleanup_elapsed_ns": 2_000_000_000,
-                       "elapsed_ns": 7_000_000_000, "deadline_seconds": 180, "cleanup_reserve_seconds": 46,
-                       "initial_context_acquisition": {"max_requests": 16, "max_body_bytes": 2097152, "max_elapsed_seconds": 15,
-                                                       "accounting": "separate_existing_bound"}},
+        "acquisition": [{"selected_ids": count, "route": "explicit_unix_socket", "api": context["acquisition_api"],
+                         "daemon_mode_evidence": "rootless_observed" if lane.endswith("rootless") else "unknown_with_independent_rootful_context",
+                         "reserved_calls": 16, "reserved_body_bytes": body, "actual_requests": count + 3, "actual_body_bytes": 32768,
+                         "started_ns": started, "elapsed_ns": 200_000_000, "elapsed_limit_ns": time_limit,
+                         "decoded": "effective_security_and_sysctls_agree", "byte_scope": "decoded_response_bodies_only",
+                         "limits": {"max_requests": 16, "max_selected_resources": count, "max_expansions": 8, "max_response_bytes": 131072,
+                                    "max_total_body_bytes": body},
+                         "separate_transport_bounds": {"response_header_bytes": 16384, "chunk_line_bytes": 64,
+                                                       "chunk_payload_crlf_bytes": 2, "final_trailer_line_bytes": 16384, "actual_wire_bytes": "not_measured"}}
+                        for count, body, started, time_limit in ((6, 524288, 1_000_000_000, 10_000_000_000),
+                                                                 (8, 491520, 3_000_000_000, 9_800_000_000))],
+        "accounting": {"ordinary_calls": ordinary, "ordinary_bytes": 600000 + 131072 * extra, "cleanup_calls": 72,
+                       "before_cleanup_calls": ordinary - 3 - extra, "before_cleanup_bytes": 597000 + 65536 * extra,
+                       "final_calls": 3 + extra, "final_bytes": 3000 + 65536 * extra,
+                       "cleanup_bytes": 4000, "work_ns": 4_000_000_000, "cleanup_ns": 2_000_000_000, "final_ns": 1_000_000_000,
+                       "elapsed_ns": 7_000_000_000, "deadline_ns": 180_000_000_000,
+                       "cleanup_reserve_seconds": 46, "final_reserve_seconds": 22,
+                       "initial_context_acquisition": {"max_requests": 16, "max_body_bytes": 2097152,
+                                                       "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"}},
+        "retirement": {"calls": 54, "bytes": 3000, "started_ns": 1_300_000_000, "finished_ns": 1_600_000_000},
         "cleanup": {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False},
     }
 
@@ -68,11 +82,11 @@ class KernelSettingsProofTests(unittest.TestCase):
             reader.validate_kernel_settings_proof(proof, fixture()["context"] if context is None else context, outer_backend="podman")
         self.assertNotIn(SECRET, str(caught.exception))
 
-    def test_four_lanes_complete_diagonal_controls_and_truthful_omitted_observations(self):
+    def test_four_lanes_complete_controls_and_truthful_omitted_observations(self):
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
             value = fixture(lane)
             self.assertEqual(reader.validate_kernel_settings_proof(value, value["context"], outer_backend="podman"),
-                             {"contract": "kernel-settings-v1", "capability_admission": [], "catalogue_admission": False})
+                             {"contract": "kernel-settings-v2", "capability_admission": [], "catalogue_admission": False})
             # Observations of omitted settings are not a universal default claim.
             for nnp, forwarding in ((0, 0), (1, 1), (0, 1), (1, 0)):
                 for item in value["cases"][0]["containers"]:
@@ -108,6 +122,52 @@ class KernelSettingsProofTests(unittest.TestCase):
                 else:
                     del changed[key]
                 self.reject(bad)
+
+    def test_independent_inputs_verify_authored_effect_and_leave_the_other_observed(self):
+        for case, field, effect, wrong in (
+                (3, "security_availability", "parent_nnp", 1), (4, "security_availability", "parent_nnp", 0),
+                (5, "sysctls_availability", "forwarding", 1), (6, "sysctls_availability", "forwarding", 0)):
+            for role in (0, 1):
+                bad = fixture()
+                item = bad["cases"][case]["containers"][role]
+                item["effect"][effect] = wrong
+                if effect == "parent_nnp":
+                    item["effect"]["child_nnp"] = wrong
+                self.reject(bad)
+                item["effect"][effect] = 1 - wrong
+                if effect == "parent_nnp":
+                    item["effect"]["child_nnp"] = 1 - wrong
+                    item["effect"]["forwarding"] = 1
+                else:
+                    item["effect"].update(parent_nnp=0, child_nnp=0)
+                reader.validate_kernel_settings_proof(bad, bad["context"], outer_backend="podman")
+                item[field] = "empty"
+                self.reject(bad)
+
+    def test_work_retirement_and_second_batch_share_caps(self):
+        complete = fixture()
+        complete["accounting"].update(work_ns=112_000_000_000, elapsed_ns=115_000_000_000)
+        reader.validate_kernel_settings_proof(complete, complete["context"], outer_backend="podman")
+        for section, key, wrong in (
+                ("accounting", "work_ns", 112_000_000_001),
+                ("accounting", "final_ns", 22_000_000_001),
+                ("retirement", "bytes", 1_339_393),
+                ("retirement", "started_ns", 1_199_999_999),
+                ("retirement", "finished_ns", 2_200_000_000)):
+            bad = deepcopy(complete)
+            bad[section][key] = wrong
+            if key == "work_ns":
+                bad["accounting"]["elapsed_ns"] += 1
+            self.reject(bad)
+        for key, wrong in (("reserved_body_bytes", 524288), ("elapsed_limit_ns", 9_800_000_001),
+                           ("actual_body_bytes", 491521), ("started_ns", 1_599_999_999),
+                           ("started_ns", 111_100_000_000)):
+            bad = deepcopy(complete)
+            bad["acquisition"][1][key] = wrong
+            self.reject(bad)
+        bad = deepcopy(complete)
+        bad["cases"][-1]["containers"][-1]["effect_complete_ns"] = 3_000_000_001
+        self.reject(bad)
 
     def test_explicit_false_cannot_accept_inherited_one_or_unsupported_disposition(self):
         for role in range(2):
@@ -149,6 +209,7 @@ class KernelSettingsProofTests(unittest.TestCase):
         # Namespace kinds are separate identities, not one global integer set.
         value = fixture()
         value["cases"][0]["containers"][0]["effect"]["net_namespace"] = value["outer_namespaces"]["pid"]
+        value["cases"][3]["containers"][0]["effect"]["pid_namespace"] = value["cases"][0]["containers"][0]["effect"]["pid_namespace"]
         reader.validate_kernel_settings_proof(value, value["context"], outer_backend="podman")
         for value in (False, 1, "true"):
             bad = fixture()
@@ -173,7 +234,7 @@ class KernelSettingsProofTests(unittest.TestCase):
             else:
                 bad["cases"][2]["authored_nnp"] = 1
             self.reject(bad)
-        for section in ("context", "borrowed_image", "cleanup", "accounting", "acquisition"):
+        for section in ("context", "borrowed_image", "cleanup", "accounting", "retirement"):
             for field in fixture()[section]:
                 bad = fixture()
                 bad[section][field] = SECRET
@@ -189,19 +250,21 @@ class KernelSettingsProofTests(unittest.TestCase):
             ("acquisition", {"selected_ids": (5, True), "api": ("1.41", "1.56"), "actual_requests": (7, 17, True),
                              "actual_body_bytes": (0, 524289, True), "reserved_calls": (15, 17), "reserved_body_bytes": (524287, 524289),
                              "decoded": ("configured_only", "missing_security", "missing_sysctls")}),
-            ("accounting", {"ordinary_calls": (69, 71, True), "ordinary_bytes": (524288, 2097153, True), "cleanup_calls": (53, 55, True),
-                            "cleanup_bytes": (0, 552961, True), "ordinary_elapsed_ns": (0, 134000000001, True),
-                            "cleanup_elapsed_ns": (0, 46000000001, True), "elapsed_ns": (0, 5999999999, 180000000001, True)})):
+            ("accounting", {"ordinary_calls": (195, 197, True), "ordinary_bytes": (524288, 2097153, True), "cleanup_calls": (71, 73, True),
+                            "cleanup_bytes": (0, 1785857, True), "work_ns": (0, 112000000001, True),
+                            "cleanup_ns": (0, 46000000001, True), "final_ns": (0, 22000000001, True),
+                            "elapsed_ns": (0, 5999999999, 180000000001, True)})):
             for field, values in changes.items():
                 for value in values:
                     bad = fixture()
-                    bad[section][field] = value
+                    target = bad[section][0] if section == "acquisition" else bad[section]
+                    target[field] = value
                     self.reject(bad)
 
     def test_private_custody_rejects_unsafe_files_and_corrupted_json(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path = root / "kernel-settings-v1.json"
+            path = root / "kernel-settings-v2.json"
             value = fixture()
             text = json.dumps(value)
 
@@ -215,7 +278,7 @@ class KernelSettingsProofTests(unittest.TestCase):
             save()
             self.assertFalse(read()["catalogue_admission"])
             for payload in ("", "{", "[]", "x" * 16385, text + SECRET,
-                            text.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'),
+                            text.replace('"schema_version": 2', '"schema_version": 2, "schema_version": 2'),
                             text.replace('"parent_nnp": 1', '"parent_nnp": NaN'), text.replace('"parent_nnp": 1', '"parent_nnp": Infinity')):
                 save(payload)
                 with self.assertRaises(ValueError):
@@ -254,7 +317,7 @@ class KernelSettingsProofTests(unittest.TestCase):
             context = value["context"]
             context["outer"]["socket_source"] = str(root / "socket")
             text = json.dumps(value)
-            path = root / "kernel-settings-v1.json"
+            path = root / "kernel-settings-v2.json"
             path.write_text(text)
             path.chmod(0o600)
             original_read = os.read

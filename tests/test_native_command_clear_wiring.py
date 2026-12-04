@@ -412,6 +412,7 @@ else:
                                 "capabilities": "named-capabilities-v1.json",
                                 "shm_size": "shm-size-v2.json",
                                 "supplementary_groups": "supplementary-groups-v2.json",
+                                "kernel_settings": "kernel-settings-v2.json",
                                 "logging": "logging-v2.json",
                             }.get(family, family.replace("_", "-") + "-v1.json")
                             path = root / filename

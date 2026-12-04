@@ -26,11 +26,12 @@ from test_native_logging_proof import fixture as logging_fixture
 # The common context costs 8 upstream calls, plus Debian's package query.
 # ShmSize: 8 fixtures at 8 calls, then 2 final reads.
 # GroupAdd: 10 fixtures at 8 calls, one group-file read, 6 refusal calls,
-# then 2 final reads. Kernel settings: one namespace read, 6 fixtures at
-# 7 calls, then 3 final reads. Docker adds one call at each outer snapshot.
+# then 2 final reads. Kernel: 14 fixtures at 7 calls, 54 early removal calls,
+# two 16-call batches, one initial namespace read and three final reads.
+# Docker adds one call at each outer snapshot.
 FAMILIES = ((shm, shm_fixture, "shm_size", (91, 90, 93, 92)),
             (groups, groups_fixture, "supplementary_groups", (114, 113, 116, 115)),
-            (kernel, kernel_fixture, "kernel_settings", (71, 70, 73, 72)))
+            (kernel, kernel_fixture, "kernel_settings", (197, 196, 199, 198)))
 
 
 class SourceAccountingTests(unittest.TestCase):
@@ -66,22 +67,34 @@ class SourceAccountingTests(unittest.TestCase):
                 for lane, lane_offset in (("debian11-rootful", 0), ("debian11-rootless", 0),
                                           ("upstream-rootful", 1), ("upstream-rootless", 1)):
                     with self.subTest(family=family, backend=backend, lane=lane):
-                        proof = fixture(lane)
+                        byte_floor = floor + int(module is kernel)
+                        if module is kernel:
+                            proof = fixture(lane, outer_backend=backend)
+                            # The v2 ledger separately proves a nonempty retirement
+                            # charge and the final-read envelope.
+                            proof["retirement"]["bytes"] = 1
+                            proof["accounting"]["final_bytes"] = 65537 if backend == "docker" else 1
+                            proof["accounting"]["before_cleanup_bytes"] = byte_floor - proof["accounting"]["final_bytes"]
+                        else:
+                            proof = fixture(lane)
                         expected_calls = totals[offset + lane_offset]
                         proof["accounting"]["ordinary_calls"] = expected_calls
-                        proof["accounting"]["ordinary_bytes"] = floor
+                        proof["accounting"]["ordinary_bytes"] = byte_floor
                         self.assertFalse(validate(proof, proof["context"], outer_backend=backend)["catalogue_admission"])
                         for count in (expected_calls - 1, expected_calls + 1, True):
                             bad = deepcopy(proof)
                             bad["accounting"]["ordinary_calls"] = count
                             with self.assertRaises(ValueError):
                                 validate(bad, proof["context"], outer_backend=backend)
-                        for size in (floor - 1, 2097153, True):
+                        for size in (byte_floor - 1, 2097153, True):
                             bad = deepcopy(proof)
                             bad["accounting"]["ordinary_bytes"] = size
                             with self.assertRaises(ValueError):
                                 validate(bad, proof["context"], outer_backend=backend)
                         proof["accounting"]["ordinary_bytes"] = 2097152
+                        if module is kernel:
+                            final_bound = 221226 + (65536 if backend == "docker" else 0)
+                            proof["accounting"].update(final_bytes=final_bound, before_cleanup_bytes=2097152 - final_bound)
                         validate(proof, proof["context"], outer_backend=backend)
                         for backend_bad in (None, "", "Docker", "unknown", True):
                             with self.assertRaises(ValueError):
@@ -154,7 +167,7 @@ class SourceAccountingTests(unittest.TestCase):
             for backend in ("podman", "docker", None, "", "Docker", "unknown"):
                 with self.subTest(family=family, backend=backend), tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)
-                    if module is logging_proof:
+                    if module in (logging_proof, kernel):
                         proof = fixture(outer_backend="docker" if backend == "docker" else "podman")
                     else:
                         proof = fixture()

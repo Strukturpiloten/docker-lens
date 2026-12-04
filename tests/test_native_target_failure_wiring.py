@@ -138,6 +138,39 @@ class TargetFailureWiringTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertEqual(result.stderr, f"required native test {TARGET}::{TEST} failed (exit 101)\n")
 
+    def test_tcp_oci_create_details_are_closed_and_causal(self):
+        base = f"{PREFIX} stage=tcp_read exit=exit_125 stderr=oci_create"
+        for detail in (
+            "stage1_eagain", "stage2_eagain", "stage1_permission", "stage2_permission",
+            "final_pid_pipe_eof", "final_pid_pipe_reset", "init_pipe_eof", "init_pipe_reset",
+            "resource_unavailable", "file_descriptors", "memory", "storage", "permission",
+            "invalid_argument",
+        ):
+            with self.subTest(detail=detail):
+                diagnostic = f"{base} detail={detail}"
+                result = self.run_wrapper([PHASE, diagnostic, PANIC, PRIVATE])
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertEqual(result.stderr.splitlines(),
+                                 [f"required native test {TARGET}::{TEST} failed (exit 101)", PHASE,
+                                  diagnostic, PANIC_SITE, FAILED])
+        valid = f"{base} detail=init_pipe_eof"
+        for lines in (
+            [PHASE, base + " detail=" + PRIVATE, PANIC],
+            [PHASE, valid + " " + PRIVATE, PANIC],
+            [PHASE, base + " detail=stage3_eagain", PANIC],
+            [PHASE, valid.replace("oci_create", "oci_start"), PANIC],
+            [PHASE, valid.replace("tcp_read", "udp_send"), PANIC],
+            [PHASE, valid.replace("exit_125", "exit_124"), PANIC],
+            [PHASE, base, valid, PANIC],
+            [PHASE, valid, NEXT_PHASE, PANIC],
+            [PHASE, PANIC, valid],
+        ):
+            with self.subTest(lines=lines):
+                result = self.run_wrapper([*lines, PRIVATE])
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertNotIn(PREFIX, result.stderr)
+                self.assertNotIn(PRIVATE, result.stderr)
+
     def test_suppresses_wrong_phase_panic_test_and_success(self):
         diagnostic = f"{PREFIX} stage=container_start exit=http_server"
         for lines in (

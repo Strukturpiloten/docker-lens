@@ -31,7 +31,8 @@ from native_supplementary_groups_proof import (
     SCOPE as SUPPLEMENTARY_GROUPS_SCOPE, read_supplementary_groups_proof,
 )
 from native_kernel_settings_proof import (
-    CONTRACT as KERNEL_SETTINGS_CONTRACT, FILENAME as KERNEL_SETTINGS_FILENAME, read_kernel_settings_proof,
+    CASES as KERNEL_SETTINGS_CASES, CONTRACT as KERNEL_SETTINGS_CONTRACT, FILENAME as KERNEL_SETTINGS_FILENAME,
+    SCOPE as KERNEL_SETTINGS_SCOPE, read_kernel_settings_proof,
 )
 from native_nofile_proof import (
     CONTRACT as NOFILE_CONTRACT, FILENAME as NOFILE_FILENAME, read_nofile_proof,
@@ -596,8 +597,11 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         capture_dir / LIFECYCLE_FILENAME, capture_dir, external_context))
     # Both exact producers are mandatory, including when no new capability is
     # admitted. Context remains independently constructed from harness facts.
+    outer_backend = os.environ.get("NATIVE_OUTER_ENGINE")
+    outer_snapshot_cost(outer_backend)
     runtime_filesystem = read_runtime_filesystem_proof(
-        capture_dir / RUNTIME_FILESYSTEM_FILENAME, capture_dir, external_context)
+        capture_dir / RUNTIME_FILESYSTEM_FILENAME, capture_dir, external_context,
+        outer_backend=outer_backend)
     tmpfs_effect = validate_tmpfs_effect_proof(
         read_tmpfs_effect_proof(capture_dir / TMPFS_EFFECT_FILENAME), external_context)
     health_boundary = read_health_start_interval_boundary_proof(
@@ -612,8 +616,6 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     inherited_cmd_outcome = read_command_clear_inherited_cmd_proof(capture_dir, external_context)
 
     # Separately bound canonical selection, never inferred from private proof data.
-    outer_backend = os.environ.get("NATIVE_OUTER_ENGINE")
-    outer_snapshot_cost(outer_backend)
     pids_context = {
         "candidate_sha": candidate_sha, "run_id": run_id, "lane": lane,
         "engine_release": engine, "api_version": maximum, "mode": mode,
@@ -852,11 +854,11 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         },
         "kernel_settings_contract": KERNEL_SETTINGS_CONTRACT,
         "kernel_settings_outcomes": {
-            "admission": "unadmitted", "scope": "diagonal_omitted_false0_true1_only",
+            "admission": "unadmitted", "scope": KERNEL_SETTINGS_SCOPE,
             "outcome": "pid1_and_bound_child_kernel_effects_verified",
         },
         "finite_identity_security_source": {
-            "contract": "finite-identity-security-native-source-v1",
+            "contract": "finite-identity-security-native-source-v2",
             "source_admission": "raw_source_only",
             "catalogue_admission": "unadmitted",
             "hostname": {
@@ -873,8 +875,8 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
             "kernel_settings": {
                 "omitted": "observed_unconfigured_baseline",
                 "authored_cells": [
-                    {"no_new_privileges": False, "net.ipv4.ip_forward": "0"},
-                    {"no_new_privileges": True, "net.ipv4.ip_forward": "1"},
+                    {"no_new_privileges": nnp, "net.ipv4.ip_forward": None if forwarding is None else str(forwarding)}
+                    for _, nnp, forwarding in KERNEL_SETTINGS_CASES[1:]
                 ],
                 "outcome": "pid1_and_bound_exec_child_nnp_and_owned_namespace_forwarding",
             },
@@ -882,7 +884,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         "runtime_filesystem_contract": RUNTIME_FILESYSTEM_CONTRACT,
         "runtime_filesystem_outcomes": {
             **LIFECYCLE_SOURCE_STATUS, "init_effect_scope": "pid1_indirection_only",
-            "rootfs_effect_scope": "diagonal_omitted_false_true_only",
+            "rootfs_effect_scope": "independent_omitted_false_true_matrix",
             "controls": ["omitted", "false", "true"],
         },
         "tmpfs_effect_contract": TMPFS_EFFECT_CONTRACT,
@@ -912,8 +914,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     # The complete private receipt contributes only closed shape names to the raw maps.
     record["capability_outcome"].update(dict.fromkeys(resolver_shapes, "available"))
     record["admitted_shapes"].update(resolver_shapes)
-    # Complete groups from the strict readers above. For kernel settings the
-    # raw outcome binds the two coupled cells, not every combination of shapes.
+    # Complete groups from the strict readers above retain finite case scope.
     finite_shapes = {
         "ShmSize": ["ShmSize"],
         "SupplementaryGroups": ["SupplementaryGroups"],

@@ -324,11 +324,12 @@ impl CommandClearPhase {
     }
 }
 
-// Only ShmSize and GroupAdd use this window. All three phases share the
-// original owner cutoff; unused time from earlier phases never extends it.
+// Borrowed-fixture owners share one cutoff. Planned retirement uses the work
+// time and counters with cleanup-sized captures.
 #[derive(Clone, Copy)]
 enum BorrowedOwnerPhase {
     Work,
+    WorkRetirement,
     Cleanup(Instant),
     Final {
         started: Instant,
@@ -343,7 +344,9 @@ impl BorrowedOwnerPhase {
 
     fn cutoff(self, deadline: Instant, cleanup: bool) -> Instant {
         match (self, cleanup) {
-            (Self::Work, false) => deadline - Self::CLEANUP - Self::FINAL,
+            (Self::Work, false) | (Self::WorkRetirement, true) => {
+                deadline - Self::CLEANUP - Self::FINAL
+            }
             (Self::Cleanup(start), true) => (deadline - Self::FINAL).min(start + Self::CLEANUP),
             (Self::Final { started, .. }, false) => deadline.min(started + Self::FINAL),
             _ => panic!("closed borrowed owner budget phase"),
@@ -353,6 +356,12 @@ impl BorrowedOwnerPhase {
     fn capture_room(self, calls: usize, bytes: usize, cleanup: bool) -> bool {
         match (self, cleanup) {
             (Self::Work, false) | (Self::Cleanup(_), true) => capture_room(calls, bytes, cleanup),
+            (Self::WorkRetirement, true) => {
+                calls < MAX_CALLS - CLEANUP_CALLS
+                    && bytes
+                        .checked_add(8192 + 2048)
+                        .is_some_and(|total| total <= MAX_BYTES - CLEANUP_BYTES)
+            }
             (
                 Self::Final {
                     cleanup_calls,
@@ -1009,6 +1018,16 @@ impl HealthRun {
         before_calls: usize,
         before_bytes: usize,
     ) -> (usize, usize) {
+        self.begin_borrowed_final_with_body_allowance(now, before_calls, before_bytes, 0)
+    }
+
+    fn begin_borrowed_final_with_body_allowance(
+        &mut self,
+        now: Instant,
+        before_calls: usize,
+        before_bytes: usize,
+        body_allowance: usize,
+    ) -> (usize, usize) {
         let Some(phase @ BorrowedOwnerPhase::Cleanup(_)) = self.borrowed_owner_phase else {
             panic!("borrowed owner cleanup phase");
         };
@@ -1027,7 +1046,9 @@ impl HealthRun {
         assert!(
             (1..=CLEANUP_CALLS).contains(&cleanup_calls)
                 && (1..=CLEANUP_BYTES).contains(&cleanup_bytes)
-                && cleanup_bytes <= cleanup_calls * (8192 + 2048)
+                && (cleanup_calls * (8192 + 2048))
+                    .checked_add(body_allowance)
+                    .is_some_and(|allowance| cleanup_bytes <= allowance)
                 && calls <= MAX_CALLS
                 && bytes <= MAX_BYTES,
             "bounded measured borrowed owner cleanup"

@@ -11,6 +11,7 @@ import unittest
 import test_native_nofile_wiring as nofile
 from test_native_nofile_wiring import ORIGINAL27, SUCCESS, HANDOFF
 from test_native_device_mapping_proof import LANES
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "native_device_mapping"
@@ -19,7 +20,7 @@ SELECTED = "native_health_metadata_tests::lifecycle::device_mapping::" + TEST
 SECRET = b"PRIVATE_DEVICE_WIRING_CANARY"
 
 
-class DeviceMappingWiringTests(unittest.TestCase):
+class DeviceMappingWiringTests(OrderedCaseTest):
     tail = nofile.NofileWiringTests.tail
 
     def wrapper(self, output=SUCCESS, status=0, *, listing=None, name=TEST):
@@ -105,18 +106,28 @@ else:
         self.assertIn('export NATIVE_DEVICE_MAPPING_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA', source)
 
     def test_real_reader_dominates_publication_and_failure_for_all_lanes_and_backends(self):
-        for lane in LANES:
-            for backend in ("podman", "docker"):
-                result, events, _ = self.tail(lane, backend)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual([item["event"] for item in events],
-                                 ["prebuild", "pids_child", "pids_reader", "nofile_child", "nofile_reader", "device_child", "device_reader", "memory_child", "memory_reader", "capabilities_child", "capabilities_reader", "logging_child", "logging_reader", "complete", "teardown"])
-                self.assertEqual(events[5]["owner"], "native_conformance_outer_v1")
-                self.assertEqual(events[6]["backend"], backend)
-                result, events, _ = self.tail(lane, backend, device_mutate=lambda p: p["cleanup"].update(uncertain=True))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual([item["event"] for item in events][-2:], ["device_reader", "teardown"])
-                self.assertEqual(result.stderr, b"invalid private device mapping proof\n")
+        def corrupt(proof):
+            proof["cleanup"].update(uncertain=True)
+
+        cases = ((lane, backend, malformed) for lane in LANES for backend in ("podman", "docker")
+                 for malformed in (False, True))
+        with ordered_case_calls(self, cases, lambda case: self.tail(
+                case[0], case[1], device_mutate=corrupt if case[2] else None)) as results:
+            for (_, backend, malformed), take in results:
+                result, events, _ = take()
+                if malformed:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual([item["event"] for item in events][-2:], ["device_reader", "teardown"])
+                    self.assertEqual(result.stderr, b"invalid private device mapping proof\n")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([item["event"] for item in events],
+                                     ["prebuild", "pids_child", "pids_reader", "nofile_child", "nofile_reader",
+                                      "device_child", "device_reader", "memory_child", "memory_reader",
+                                      "capabilities_child", "capabilities_reader", "logging_child", "logging_reader",
+                                      "complete", "teardown"])
+                    self.assertEqual(events[5]["owner"], "native_conformance_outer_v1")
+                    self.assertEqual(events[6]["backend"], backend)
 
     def test_source_has_fixed_read_mapping_liability_and_original_budget_owners(self):
         source = (ROOT / "src/native_device_mapping_tests.rs").read_text()

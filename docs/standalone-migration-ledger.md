@@ -247,6 +247,13 @@ structured loss outcome where authorship cannot be recovered. DockerLens
 #31 must independently exercise every newly rendered branch on each exact
 version and daemon mode before the catalog admits it.
 
+For the bridge option `com.docker.network.bridge.enable_ip_masquerade`, the
+authored inputs are the two explicit boolean values. Check the independently
+authored create, rendered value and Engine inspect on each exact profile.
+This establishes configured retention. Source translation, routing, and
+external reachability require separate runtime evidence. Keep inspected
+`Options` effective unless a separate source establishes authorship.
+
 | Native source → required target decision | Neutral/app contract | Owner and release blocker |
 | --- | --- | --- |
 | `Config.ExposedPorts` versus `HostConfig.PortBindings[*].HostIp/HostPort` and runtime `NetworkSettings.Ports` → exposed-only, loopback, wildcard, IPv4/IPv6 and multiple bindings per port/protocol, with no inferred authored host port | `Service.ports`, including `Port.host_address`; loopback in all six fixture apps | #28 source; #30 target; #343 promotion; #31 native evidence. Missing host IP/multiple bindings blocks full claim. |

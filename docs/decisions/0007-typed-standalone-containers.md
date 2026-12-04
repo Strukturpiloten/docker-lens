@@ -55,7 +55,8 @@ capability-gated. Host user namespace remains closed and unadmitted.
 Only `nofile` ulimits, `NET_BIND_SERVICE` capability additions, `SYS_ADMIN`
 capability drops, `net.ipv4.ip_forward` sysctl values `0`/`1`, and positive
 `k`/`m`/`g` `json-file` `max-size` log options are currently accepted named
-settings. Other names, directions, keys, and values fail intent validation.
+settings. Logging sizes must meet the [decimal byte and precision bounds](../native-logging-contract.md#authored-max-size-validation).
+Other names, directions, keys, and values fail intent validation.
 Each admitted name/key also needs its own exact-profile capability and native
 evidence; a positive fact for one cannot admit another. This finite subset
 does not close the full application migration contract: #30/#31 must extend

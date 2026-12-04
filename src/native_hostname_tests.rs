@@ -13,10 +13,17 @@ const CONTRACT: &str = "hostname-v1";
 const FILENAME: &str = "hostname-v2.json";
 const CASES: [&str; 2] = ["omitted", "explicit"];
 const HOST_PROCESS: &str = "while :; do sleep 1; done";
-const RESOLVER_CASES: [&str; 2] = ["ipv4", "ipv6"];
-const RESOLVER_CONTRACT: &str = "resolver-files-v1";
+const RESOLVER_CASES: [(&str, &[&str]); 4] = [
+    ("ipv4", &["oracle", "rendered"]),
+    ("ipv6", &["oracle", "rendered"]),
+    ("dns_only", &["rendered"]),
+    ("extra_hosts_only", &["rendered"]),
+];
+const RESOLVER_CONTRACT: &str = "resolver-files-v2";
 const RESOLVER_FILE_LIMIT: usize = 4096;
-const OWNER_SLOTS: usize = 8;
+const OWNER_SLOTS: usize = 10;
+const OWNER_CLEANUP_CALLS: usize = OWNER_SLOTS * (5 + 2 * 2);
+const OWNER_CLEANUP_BYTES: usize = OWNER_CLEANUP_CALLS * (8192 + 2048);
 
 fn authored_hostname(run: &str, case: usize) -> Option<String> {
     (case == 1).then(|| format!("dl-hostname-{run}"))
@@ -183,10 +190,45 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
         "running_before":true,"running_after":true,"restart_count":0,"cleanup":"absent"})
 }
 
-fn resolver_values(case: usize) -> (&'static str, &'static str, &'static str) {
+fn resolver_container_settings(case: usize) -> ContainerSettings {
+    let (dns, hosts): (&[&str], &[(&str, &str)]) = match case {
+        0 => (&["192.0.2.53"], &[("fixture-v4.local", "192.0.2.10")]),
+        1 => (
+            &["2001:4860:4860::8888"],
+            &[("fixture-v6.local", "2001:db8::10")],
+        ),
+        2 => (&["2001:db8::53", "192.0.2.53"], &[]),
+        3 => (
+            &[],
+            &[
+                ("fixture-ordered-v6.local", "2001:db8::10"),
+                ("fixture-ordered-v4.local", "192.0.2.10"),
+            ],
+        ),
+        _ => panic!("closed resolver case"),
+    };
+    ContainerSettings {
+        dns: dns.iter().map(|value| value.parse().unwrap()).collect(),
+        extra_hosts: hosts
+            .iter()
+            .map(|(name, address)| ExtraHost {
+                name: ContainerHostname::new(name.as_bytes().to_vec()).unwrap(),
+                address: address.parse().unwrap(),
+            })
+            .collect(),
+        ..ContainerSettings::default()
+    }
+}
+
+// Complete literal requests are independent of the typed planner fixture.
+fn resolver_host_config(case: usize) -> Value {
     match case {
-        0 => ("192.0.2.53", "fixture-v4.local", "192.0.2.10"),
-        1 => ("2001:4860:4860::8888", "fixture-v6.local", "2001:db8::10"),
+        0 => json!({"Dns":["192.0.2.53"],"ExtraHosts":["fixture-v4.local:192.0.2.10"]}),
+        1 => json!({"Dns":["2001:4860:4860::8888"],"ExtraHosts":["fixture-v6.local:2001:db8::10"]}),
+        2 => json!({"Dns":["2001:db8::53","192.0.2.53"]}),
+        3 => {
+            json!({"ExtraHosts":["fixture-ordered-v6.local:2001:db8::10","fixture-ordered-v4.local:192.0.2.10"]})
+        }
         _ => panic!("closed resolver case"),
     }
 }
@@ -194,7 +236,6 @@ fn resolver_values(case: usize) -> (&'static str, &'static str, &'static str) {
 // The actual unlabelled fixture is shared by native and offline paths.
 // Ownership labels remain a separate native bookkeeping overlay.
 fn resolver_container(name: &str, image: &str, case: usize) -> ContainerIntent {
-    let (dns, host, address) = resolver_values(case);
     ContainerIntent {
         reference: ResourceRef::new(1),
         identity: TargetIdentity::new(name.as_bytes().to_vec()).unwrap(),
@@ -211,25 +252,22 @@ fn resolver_container(name: &str, image: &str, case: usize) -> ContainerIntent {
         ),
         healthcheck: None,
         restart: None,
-        settings: ContainerSettings {
-            dns: vec![dns.parse().unwrap()],
-            extra_hosts: vec![ExtraHost {
-                name: ContainerHostname::new(host.as_bytes().to_vec()).unwrap(),
-                address: address.parse().unwrap(),
-            }],
-            ..ContainerSettings::default()
-        },
+        settings: resolver_container_settings(case),
     }
 }
 
-fn resolver_create(run: &mut HealthRun, index: usize) {
+fn resolver_create(run: &mut HealthRun, index: usize, case: usize, role: &str) {
     assert!(
         run.inspect(&run.names[index], false).0 == 404,
         "resolver name initially absent"
     );
-    let case = (index - 4) / 2;
-    let (dns, host, address) = resolver_values(case);
-    if index.is_multiple_of(2) {
+    if role == "oracle" {
+        // Preserve the original independently authored CLI singleton pairs.
+        let (dns, host) = match case {
+            0 => ("192.0.2.53", "fixture-v4.local:192.0.2.10"),
+            1 => ("2001:4860:4860::8888", "fixture-v6.local:2001:db8::10"),
+            _ => panic!("closed resolver CLI scope"),
+        };
         let args = vec![
             "create".into(),
             "--name".into(),
@@ -239,7 +277,7 @@ fn resolver_create(run: &mut HealthRun, index: usize) {
             "--dns".into(),
             dns.into(),
             "--add-host".into(),
-            format!("{host}:{address}"),
+            host.into(),
             run.base.clone(),
             "sh".into(),
             "-c".into(),
@@ -268,18 +306,12 @@ fn resolver_create(run: &mut HealthRun, index: usize) {
         .unwrap();
     let request: Value =
         serde_json::from_slice(DockerApiRenderer.render(&graph).unwrap().bytes()).unwrap();
-    // Complete literal expectations do not come from the typed fixture.
-    let host_config = if case == 0 {
-        json!({"Dns":["192.0.2.53"],"ExtraHosts":["fixture-v4.local:192.0.2.10"]})
-    } else {
-        json!({"Dns":["2001:4860:4860::8888"],"ExtraHosts":["fixture-v6.local:2001:db8::10"]})
-    };
     let path = format!("/v{}/containers/create?name={}", run.api, run.names[index]);
     assert!(
         request
             == json!({"method":"POST","path":path,"body":{
         "Image":run.base,"Cmd":["sh","-c","while :; do sleep 1; done"],
-        "Labels":{(OWNER):run.run},"HostConfig":host_config}}),
+        "Labels":{(OWNER):run.run},"HostConfig":resolver_host_config(case)}}),
         "independently authored resolver request"
     );
     run.attempted[index] = true;
@@ -385,67 +417,170 @@ fn resolver_nameservers(bytes: &[u8]) -> Option<Vec<String>> {
     Some(servers)
 }
 
-fn resolver_host_matches(bytes: &[u8], target: &str) -> Option<Vec<Value>> {
+fn resolver_host_matches(bytes: &[u8], targets: &[&str], own_hostname: &str) -> Option<Vec<Value>> {
     let mut matches = Vec::new();
+    let mut non_fixture = BTreeSet::new();
     for fields in resolver_lines(bytes)? {
         if fields.is_empty() {
             continue;
         }
-        if fields.len() < 2 {
-            return None;
-        }
         let address = fields[0].parse::<IpAddr>().ok()?.to_string();
-        if !fields[1..]
-            .iter()
-            .all(|name| *name != "." && resolver_domain(name))
+        let aliases = &fields[1..];
+        if aliases.is_empty()
+            || !aliases
+                .iter()
+                .all(|name| *name != "." && resolver_domain(name))
         {
             return None;
         }
-        if fields[1..]
+        if let Some(target) = targets
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(target))
+            .find(|target| aliases.iter().any(|name| name.eq_ignore_ascii_case(target)))
         {
-            // Classify case variants as target occurrences before enforcing the
-            // singleton alias and exact fixture spelling.
-            if fields.len() != 2 || fields[1] != target {
+            // Include even a case-equivalent alias when checking for ambiguity.
+            if aliases != [*target] {
                 return None;
             }
-            matches.push(json!({"address":address,"names":[fields[1]]}));
+            matches.push(json!({"address":address,"names":aliases}));
+            continue;
+        }
+        // Only Docker's static rows and this container's generated hostname
+        // may remain outside the checked fixture records.
+        let standard = match (address.as_str(), aliases) {
+            ("127.0.0.1", ["localhost"])
+            | ("::1", ["localhost", "ip6-localhost", "ip6-loopback"])
+            | ("fe00::", ["ip6-localnet"])
+            | ("ff00::", ["ip6-mcastprefix"])
+            | ("ff02::1", ["ip6-allnodes"])
+            | ("ff02::2", ["ip6-allrouters"]) => true,
+            _ => aliases == [own_hostname],
+        };
+        if !standard || !non_fixture.insert(address) {
+            return None;
         }
     }
-    Some(matches)
+    non_fixture.contains("127.0.0.1").then_some(matches)
 }
 
-fn resolver_configured(value: &Value, case: usize) -> bool {
-    let expected = if case == 0 {
-        json!({"Dns":["192.0.2.53"],"ExtraHosts":["fixture-v4.local:192.0.2.10"]})
-    } else {
-        json!({"Dns":["2001:4860:4860::8888"],"ExtraHosts":["fixture-v6.local:2001:db8::10"]})
+fn resolver_configured(value: &Value, case: usize) -> Option<[&[Value]; 2]> {
+    let expected = resolver_host_config(case);
+    let config = value["HostConfig"].as_object()?;
+    let read = |key| {
+        // An unauthored slice can be omitted, nil or empty. Preserve any
+        // authored array only after comparison with the independent literal.
+        let observed = match config.get(key) {
+            None | Some(Value::Null) => &[][..],
+            Some(value) => value.as_array()?.as_slice(),
+        };
+        let authored = match expected.get(key) {
+            None => &[][..],
+            Some(value) => value.as_array()?.as_slice(),
+        };
+        (observed == authored).then_some(observed)
     };
-    value["HostConfig"]["Dns"] == expected["Dns"]
-        && value["HostConfig"]["ExtraHosts"] == expected["ExtraHosts"]
+    Some([read("Dns")?, read("ExtraHosts")?])
 }
 
-fn resolver_observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
-    resolver_create(run, index);
+fn resolver_file_observations(
+    case: usize,
+    resolv: &[u8],
+    hosts: &[u8],
+    own_hostname: &str,
+) -> Option<(Option<Vec<String>>, Vec<Value>)> {
+    let nameservers = resolver_nameservers(resolv)?;
+    let (expected_servers, targets, expected_hosts): (&[&str], &[&str], Value) = match case {
+        0 => (
+            &["192.0.2.53"],
+            &["fixture-v4.local"],
+            json!([{"address":"192.0.2.10","names":["fixture-v4.local"]}]),
+        ),
+        1 => (
+            &["2001:4860:4860::8888"],
+            &["fixture-v6.local"],
+            json!([{"address":"2001:db8::10","names":["fixture-v6.local"]}]),
+        ),
+        2 => (&["2001:db8::53", "192.0.2.53"], &[], json!([])),
+        3 => (
+            &[],
+            &["fixture-ordered-v6.local", "fixture-ordered-v4.local"],
+            json!([{"address":"2001:db8::10","names":["fixture-ordered-v6.local"]},
+                     {"address":"192.0.2.10","names":["fixture-ordered-v4.local"]}]),
+        ),
+        _ => return None,
+    };
+    let host_matches = resolver_host_matches(hosts, targets, own_hostname)?;
+    if host_matches != *expected_hosts.as_array()? {
+        return None;
+    }
+    // Host-only fixtures can have inherited DNS. Parse the bounded file
+    // but retain no inherited addresses or configured-DNS claim.
+    if expected_servers.is_empty() {
+        Some((None, host_matches))
+    } else {
+        (nameservers == expected_servers).then_some((Some(nameservers), host_matches))
+    }
+}
+
+fn resolver_receipt(
+    role: &str,
+    api: &str,
+    inspected: &Value,
+    [dns, extra_hosts]: [&[Value]; 2],
+    (nameservers, host_matches): (Option<Vec<String>>, Vec<Value>),
+) -> Value {
+    let wire = match role {
+        "oracle" => "independent_cli",
+        "rendered" => "literal_rendered",
+        _ => panic!("closed resolver role"),
+    };
+    // These identities belong to the running inspect already checked against
+    // the created ID, expected name, owner and borrowed image.
+    let name = inspected["Name"]
+        .as_str()
+        .and_then(|value| value.strip_prefix('/'))
+        .unwrap_or_else(|| panic!("canonical resolver name"));
+    let started = inspected["State"]["StartedAt"]
+        .as_str()
+        .unwrap_or_else(|| panic!("resolver started timestamp"));
+    assert!(
+        timestamp_ns(started).is_some_and(|value| value > 0),
+        "resolver started clock"
+    );
+    json!({"role":role,"id":inspected["Id"],"name":name,
+        "owner":inspected["Config"]["Labels"][OWNER],"image":inspected["Config"]["Image"],
+        "image_id":inspected["Image"],"wire":wire,"cli_api":api,
+        "configured_dns":dns,"configured_extra_hosts":extra_hosts,
+        "nameservers":nameservers,"host_matches":host_matches,"started_at":started,
+        "running_before":true,"running_after":true,"restart_count":0,"cleanup":"absent"})
+}
+
+fn resolver_observe(
+    run: &mut HealthRun,
+    index: usize,
+    case: usize,
+    role: &str,
+    image: &Value,
+) -> Value {
+    resolver_create(run, index, case, role);
     let id = run.ids[index].clone().unwrap();
-    let case = (index - 4) / 2;
-    let (dns, host, address) = resolver_values(case);
+    let own_hostname = expected_hostname(&id, None);
     let (status, configured) = run.inspect(&id, false);
     assert!(
         status == 200
             && owned(run, &configured, index, Some(&id))
-            && resolver_configured(&configured, case),
+            && resolver_configured(&configured, case).is_some(),
         "resolver configured ownership and values"
     );
     start(run, index);
     let (status, before) = run.inspect(&id, false);
+    let configured = resolver_configured(&before, case);
     assert!(
         status == 200
             && owned(run, &before, index, Some(&id))
             && running(&before)
             && before["Image"] == image["id"]
-            && resolver_configured(&before, case),
+            && before["Config"]["Hostname"] == own_hostname
+            && configured.is_some(),
         "resolver running before file observation"
     );
     // A sentinel byte distinguishes an exact bounded file from truncation.
@@ -472,50 +607,30 @@ fn resolver_observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
             "/etc/hosts".into(),
         ],
     );
-    let nameservers = resolver_nameservers(&resolv)
-        .unwrap_or_else(|| panic!("bounded complete resolver file grammar"));
-    let host_matches = resolver_host_matches(&hosts, host)
-        .unwrap_or_else(|| panic!("bounded complete hosts file grammar"));
-    assert!(
-        nameservers == [dns] && host_matches == vec![json!({"address":address,"names":[host]})],
-        "independently expected resolver file records"
-    );
+    let files = resolver_file_observations(case, &resolv, &hosts, &own_hostname)
+        .unwrap_or_else(|| panic!("independently expected resolver file records"));
     let (status, after) = run.inspect(&id, false);
     assert!(
         status == 200
             && owned(run, &after, index, Some(&id))
             && running(&after)
             && after["Image"] == image["id"]
-            && resolver_configured(&after, case)
+            && resolver_configured(&after, case).is_some()
             && before["State"]["StartedAt"] == after["State"]["StartedAt"],
         "resolver stable running identity and values"
     );
-    let started = before["State"]["StartedAt"]
-        .as_str()
-        .unwrap_or_else(|| panic!("resolver started timestamp"));
-    assert!(
-        timestamp_ns(started).is_some_and(|value| value > 0),
-        "resolver started clock"
-    );
-    json!({"role":if index.is_multiple_of(2) {"oracle"} else {"rendered"},
-        "id":id,"name":run.names[index],"owner":run.run,"image":run.base,"image_id":image["id"],
-        "wire":if index.is_multiple_of(2) {"independent_cli"} else {"literal_rendered"},"cli_api":run.api,
-        "configured_dns":before["HostConfig"]["Dns"],"configured_extra_hosts":before["HostConfig"]["ExtraHosts"],
-        "nameservers":nameservers,"host_matches":host_matches,"started_at":started,
-        "running_before":true,"running_after":true,"restart_count":0,"cleanup":"absent"})
+    resolver_receipt(role, &run.api, &before, configured.unwrap(), files)
 }
 
 fn combined_cleanup_room(backend: SourceOuterBackend, calls: usize, bytes: usize) -> bool {
     // Existing lifecycle cleanup: five known-ID removal calls, then two
     // ID/name absence rounds per slot. The envelope is capture_room's existing
     // cleanup stdout/stderr caps, not an additional allowance.
-    let cleanup_calls = OWNER_SLOTS * (5 + 2 * 2);
-    let cleanup_bytes = cleanup_calls * (8192 + 2048);
-    cleanup_calls <= CLEANUP_CALLS
-        && cleanup_bytes <= CLEANUP_BYTES
+    OWNER_CLEANUP_CALLS <= CLEANUP_CALLS
+        && OWNER_CLEANUP_BYTES <= CLEANUP_BYTES
         && calls
-            .checked_add(cleanup_calls)
-            .zip(bytes.checked_add(cleanup_bytes))
+            .checked_add(OWNER_CLEANUP_CALLS)
+            .zip(bytes.checked_add(OWNER_CLEANUP_BYTES))
             .is_some_and(|(calls, bytes)| backend.final_snapshot_room(calls, bytes, 2))
 }
 
@@ -533,10 +648,14 @@ fn live_hostname_matches_engine() {
             ["oracle", "rendered"].map(|role| format!("dl-host-{}-{case}-{role}", run.run))
         })
         .collect();
+    let run_id = &run.run;
     run.names
-        .extend(RESOLVER_CASES.into_iter().flat_map(|case| {
-            ["oracle", "rendered"].map(|role| format!("dl-resolver-{}-{case}-{role}", run.run))
+        .extend(RESOLVER_CASES.into_iter().flat_map(|(case, roles)| {
+            roles
+                .iter()
+                .map(move |role| format!("dl-resolver-{run_id}-{case}-{role}"))
         }));
+    assert_eq!(run.names.len(), OWNER_SLOTS);
     run.ids = vec![None; OWNER_SLOTS];
     run.attempted = vec![false; OWNER_SLOTS];
     let backend = source_outer_backend();
@@ -578,13 +697,18 @@ fn live_hostname_matches_engine() {
             cases.push(json!({"case":name,"authored_hostname":authored_hostname(&run.run, case),"containers":containers}));
         }
         let mut resolver_cases = Vec::new();
-        for (case, name) in RESOLVER_CASES.into_iter().enumerate() {
+        let mut index = CASES.len() * 2;
+        for (case, (name, roles)) in RESOLVER_CASES.into_iter().enumerate() {
             // Keep the established closed stage-marker vocabulary.
             eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_effects");
-            let containers = [
-                resolver_observe(&mut run, 4 + 2 * case, &image),
-                resolver_observe(&mut run, 5 + 2 * case, &image),
-            ];
+            let containers: Vec<_> = roles
+                .iter()
+                .map(|role| {
+                    let proof = resolver_observe(&mut run, index, case, role, &image);
+                    index += 1;
+                    proof
+                })
+                .collect();
             resolver_cases.push(json!({"case":name,"containers":containers}));
         }
         assert!(
@@ -593,6 +717,7 @@ fn live_hostname_matches_engine() {
         );
         (outer, daemon_uid, image, cases, resolver_cases)
     }));
+    let before_cleanup = (run.calls.get(), run.bytes.get());
     eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_cleanup");
     let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
         .unwrap_or(CleanupDisposition::OuterTeardownRequired);
@@ -600,12 +725,28 @@ fn live_hostname_matches_engine() {
     let (outer, daemon_uid, image, cases, resolver_cases) =
         require_verified_result(result, disposition);
     assert!(
+        run.calls.get().checked_sub(before_cleanup.0) == Some(OWNER_CLEANUP_CALLS)
+            && run
+                .bytes
+                .get()
+                .checked_sub(before_cleanup.1)
+                .is_some_and(|bytes| bytes <= OWNER_CLEANUP_BYTES),
+        "exact closed hostname and resolver cleanup accounting"
+    );
+    assert!(
         !run.image_attempted && run.derived_id.is_none(),
         "borrowed hostname image never owned"
     );
     assert!(
         image_snapshot(&run) == image && outer_context(&run) == outer,
         "hostname borrowed image and outer unchanged"
+    );
+    let ordinary_calls =
+        96 + usize::from(run.lane.starts_with("debian11-")) + 2 * backend.snapshot_extra_calls();
+    assert!(
+        run.calls.get() == ordinary_calls + OWNER_CLEANUP_CALLS
+            && run.bytes.get() <= MAX_BYTES - CLEANUP_BYTES,
+        "bounded hostname and resolver terminal accounting"
     );
     let proof = json!({"schema_version":2,"contract":CONTRACT,"context":{
         "candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":run.engine,
@@ -618,7 +759,7 @@ fn live_hostname_matches_engine() {
         "resolver":{"contract":RESOLVER_CONTRACT,"cases":resolver_cases},
         "cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_evidence");
-    target.publish(&proof);
+    target.publish_before(&proof, run.deadline);
 }
 
 #[test]
@@ -687,67 +828,106 @@ fn resolver_offline_facts(minor: u16, mode: DaemonMode) -> DaemonFacts {
 }
 
 #[test]
-fn unlabelled_ipv6_resolver_fixture_requires_each_fact_in_all_four_profiles() {
+fn unlabelled_resolver_requests_require_only_the_authored_facts_in_all_four_profiles() {
     for minor in [41, 56] {
         for mode in [DaemonMode::Rootful, DaemonMode::Rootless] {
-            let container = resolver_container("resolver-v6", "busybox-fixture", 1);
-            assert!(
-                container.settings.labels.is_empty(),
-                "unlabelled shared fixture"
-            );
-            let intent =
-                TargetIntent::new(vec![TargetResource::Container(Box::new(container))]).unwrap();
-            let facts = resolver_offline_facts(minor, mode);
-            let graph = DockerPlanner
-                .plan(&intent, &ValidatedCapabilities::new(&facts).unwrap())
-                .unwrap();
-            let request: Value =
-                serde_json::from_slice(DockerApiRenderer.render(&graph).unwrap().bytes()).unwrap();
-            assert!(
-                request
-                    == json!({"method":"POST",
-                "path":format!("/v1.{minor}/containers/create?name=resolver-v6"),
-                "body":{"Image":"busybox-fixture","Cmd":["sh","-c","while :; do sleep 1; done"],
-                    "HostConfig":{"Dns":["2001:4860:4860::8888"],
-                        "ExtraHosts":["fixture-v6.local:2001:db8::10"]}}}),
-                "independent unlabelled IPv6 request"
-            );
-            for withheld in [
-                Capability::StandaloneContainer,
-                Capability::Command,
-                Capability::DnsServers,
-                Capability::ExtraHosts,
-            ] {
-                let mut absent = resolver_offline_facts(minor, mode);
-                absent
-                    .capabilities
-                    .retain(|fact| fact.capability != withheld);
+            for case in 0..RESOLVER_CASES.len() {
+                let fixture = resolver_container("resolver-fixture", "busybox-fixture", case);
                 assert!(
-                    DockerPlanner
-                        .plan(&intent, &ValidatedCapabilities::new(&absent).unwrap())
-                        .is_err(),
-                    "each required resolver fact is independent"
+                    fixture.settings.labels.is_empty(),
+                    "unlabelled shared fixture"
                 );
+                let intent =
+                    TargetIntent::new(vec![TargetResource::Container(Box::new(fixture))]).unwrap();
+                for withheld in [
+                    None,
+                    Some(Capability::StandaloneContainer),
+                    Some(Capability::Command),
+                    Some(Capability::DnsServers),
+                    Some(Capability::ExtraHosts),
+                ] {
+                    let mut facts = resolver_offline_facts(minor, mode);
+                    facts
+                        .capabilities
+                        .retain(|fact| Some(fact.capability) != withheld);
+                    let graph =
+                        DockerPlanner.plan(&intent, &ValidatedCapabilities::new(&facts).unwrap());
+                    let allowed = match withheld {
+                        None => true,
+                        Some(Capability::DnsServers) => case == 3,
+                        Some(Capability::ExtraHosts) => case == 2,
+                        _ => false,
+                    };
+                    if allowed {
+                        let request: Value = serde_json::from_slice(
+                            DockerApiRenderer.render(&graph.unwrap()).unwrap().bytes(),
+                        )
+                        .unwrap();
+                        assert!(
+                            request
+                                == json!({"method":"POST",
+                            "path":format!("/v1.{minor}/containers/create?name=resolver-fixture"),
+                            "body":{"Image":"busybox-fixture","Cmd":["sh","-c","while :; do sleep 1; done"],
+                                "HostConfig":resolver_host_config(case)}})
+                        );
+                    } else {
+                        assert!(graph.is_err(), "withheld authored capability must refuse");
+                    }
+                }
             }
         }
     }
 }
 
 #[test]
-fn resolver_file_records_are_complete_bounded_and_unambiguous() {
+fn resolver_extra_hosts_reject_conflicts_but_preserve_legal_spelling_and_order() {
+    let extra_host = |name: &str, address: &str| ExtraHost {
+        name: ContainerHostname::new(name.as_bytes().to_vec()).unwrap(),
+        address: address.parse().unwrap(),
+    };
+    for (first, alias, second) in [
+        ("192.0.2.10", "FiXtUrE.local", "192.0.2.11"),
+        ("2001:db8::10", "FiXtUrE.local", "2001:db8::11"),
+        ("2001:db8::10", "FiXtUrE.local", "192.0.2.10"),
+        ("192.0.2.10", "fixture.local", "192.0.2.10"),
+    ] {
+        let mut fixture = resolver_container("resolver-proof", "busybox-fixture", 0);
+        fixture.settings.dns.clear();
+        fixture.settings.extra_hosts = vec![
+            extra_host("fixture.local", first),
+            extra_host(alias, second),
+        ];
+        assert!(matches!(
+            TargetIntent::new(vec![TargetResource::Container(Box::new(fixture))]),
+            Err(crate::target::IntentError::DuplicateContainerSetting)
+        ));
+    }
+    let mut fixture = resolver_container("resolver-proof", "busybox-fixture", 0);
+    fixture.settings.dns.clear();
+    fixture.settings.extra_hosts = vec![
+        extra_host("FiXtUrE.local", "2001:0DB8:0:0::10"),
+        extra_host("another.local", "192.0.2.10"),
+        extra_host("fixture.local", "2001:db8::10"),
+    ];
+    let intent = TargetIntent::new(vec![TargetResource::Container(Box::new(fixture))]).unwrap();
+    let facts = resolver_offline_facts(56, DaemonMode::Rootful);
+    let graph = DockerPlanner
+        .plan(&intent, &ValidatedCapabilities::new(&facts).unwrap())
+        .unwrap();
+    let request: Value =
+        serde_json::from_slice(DockerApiRenderer.render(&graph).unwrap().bytes()).unwrap();
     assert_eq!(
-        resolver_nameservers(
-            b"# private comment\nnameserver 2001:4860:4860::8888\noptions ndots:0\n"
-        ),
-        Some(vec!["2001:4860:4860::8888".into()])
+        request["body"]["HostConfig"],
+        json!({
+            "ExtraHosts":["FiXtUrE.local:2001:db8::10","another.local:192.0.2.10","fixture.local:2001:db8::10"]
+        })
     );
-    let expected = vec![json!({"address":"2001:db8::10","names":["fixture-v6.local"]})];
-    assert!(
-        resolver_host_matches(
-            b"127.0.0.1 localhost\n2001:db8::10\tfixture-v6.local\n",
-            "fixture-v6.local"
-        ) == Some(expected.clone())
-    );
+}
+
+const FIXTURE_LOCALHOST: &str = "127.0.0.1 localhost\n";
+
+#[test]
+fn resolver_file_records_are_complete_bounded_and_unambiguous() {
     for bad in [
         b"nameserver\n".as_slice(),
         b"nameserver bad\n",
@@ -756,41 +936,54 @@ fn resolver_file_records_are_complete_bounded_and_unambiguous() {
         b"nameserver 192.0.2.53\r\n",
         b"nameserver 192.0.2.53\0",
     ] {
-        assert!(
-            resolver_nameservers(bad).is_none(),
-            "malformed resolver record"
-        );
+        assert!(resolver_nameservers(bad).is_none());
     }
-    for text in [
-        "# nameserver 192.0.2.53\n",
-        "nameserver 192.0.2.54\n",
-        "nameserver 192.0.2.53\nnameserver 192.0.2.53\n",
-    ] {
-        assert_ne!(
-            resolver_nameservers(text.as_bytes()),
-            Some(vec!["192.0.2.53".into()])
-        );
-    }
-    for text in [
-        "2001:db8::11 fixture-v6.local\n",
-        "2001:db8::10 prefix-fixture-v6.local\n",
-        "2001:db8::10 fixture-v6.local\n2001:db8::10 fixture-v6.local\n",
+    let dns = b"# comment\nnameserver 2001:db8::53\nnameserver 192.0.2.53\noptions ndots:0\n";
+    assert!(
+        resolver_file_observations(2, dns, FIXTURE_LOCALHOST.as_bytes(), "0123456789ab").is_some()
+    );
+    for bad in [
+        "nameserver 192.0.2.53\nnameserver 2001:db8::53\n",
+        "nameserver 2001:db8::53\n",
+        "nameserver 2001:db8::53\nnameserver 192.0.2.53\nnameserver 192.0.2.53\n",
+        "nameserver 2001:db8::53\nnameserver 192.0.2.54\n",
     ] {
         assert!(
-            resolver_host_matches(text.as_bytes(), "fixture-v6.local") != Some(expected.clone()),
-            "retain wrong, absent and duplicate target observations"
+            resolver_file_observations(
+                2,
+                bad.as_bytes(),
+                FIXTURE_LOCALHOST.as_bytes(),
+                "0123456789ab"
+            )
+            .is_none()
         );
     }
-    for text in [
-        "bad fixture-v6.local\n",
-        "2001:db8::10 fixture-v6.local alias\n",
-        "2001:db8::10\n",
+    for bad in [
+        "",
+        "192.0.2.10 fixture-ordered-v4.local\n",
+        "192.0.2.10 fixture-ordered-v4.local\n2001:db8::10 fixture-ordered-v6.local\n",
+        "2001:db8::11 fixture-ordered-v6.local\n192.0.2.10 fixture-ordered-v4.local\n",
+        "2001:db8::10 fixture-ordered-v6.local\n192.0.2.10 fixture-ordered-v4.local\n192.0.2.10 fixture-ordered-v4.local\n",
+        "2001:db8::10 fixture-ordered-v6.local\n192.0.2.10 fixture-ordered-v4.local\n192.0.2.11 unrequested.local\n",
     ] {
-        assert!(
-            resolver_host_matches(text.as_bytes(), "fixture-v6.local").is_none(),
-            "malformed or ambiguous hosts record"
-        );
+        let hosts = format!("{FIXTURE_LOCALHOST}{bad}");
+        assert!(resolver_file_observations(3, dns, hosts.as_bytes(), "0123456789ab").is_none());
     }
+    let hosts = format!(
+        "{FIXTURE_LOCALHOST}2001:0DB8:0:0::10 fixture-ordered-v6.local\n192.0.2.10 fixture-ordered-v4.local\n172.17.0.2 0123456789ab\n"
+    );
+    let (observed_servers, observed_hosts) =
+        resolver_file_observations(3, dns, hosts.as_bytes(), "0123456789ab").unwrap();
+    assert!(
+        observed_servers.is_none(),
+        "inherited DNS must not be copied"
+    );
+    assert_eq!(observed_hosts.len(), 2);
+    assert!(resolver_file_observations(2, dns, hosts.as_bytes(), "0123456789ab").is_none());
+    assert!(
+        resolver_file_observations(3, b"nameserver invalid\n", hosts.as_bytes(), "0123456789ab")
+            .is_none()
+    );
     assert!(resolver_lines(&vec![b' '; RESOLVER_FILE_LIMIT]).is_some());
     assert!(resolver_lines(&vec![b' '; RESOLVER_FILE_LIMIT + 1]).is_none());
     assert!(resolver_lines(&[255]).is_none());
@@ -798,6 +991,25 @@ fn resolver_file_records_are_complete_bounded_and_unambiguous() {
     assert!(resolver_lines("x ".repeat(17).as_bytes()).is_none());
     assert!(resolver_lines("x".repeat(256).as_bytes()).is_none());
 }
+
+#[test]
+fn resolver_configured_lists_accept_only_empty_or_omitted_unauthored_fields() {
+    for (case, field) in [(2, "ExtraHosts"), (3, "Dns")] {
+        let mut config = json!({"HostConfig":resolver_host_config(case)});
+        assert!(resolver_configured(&config, case).is_some());
+        for empty in [Value::Null, json!([])] {
+            config["HostConfig"][field] = empty;
+            assert!(resolver_configured(&config, case).is_some());
+        }
+        for unsolicited in [json!(false), json!(""), json!(["unrelated"])] {
+            config["HostConfig"][field] = unsolicited;
+            assert!(resolver_configured(&config, case).is_none());
+        }
+    }
+}
+
+#[path = "native_hostname_producer_tests.rs"]
+mod producer_controls;
 
 #[test]
 fn resolver_hosts_reject_case_variant_targets_in_both_address_families() {
@@ -810,16 +1022,20 @@ fn resolver_hosts_reject_case_variant_targets_in_both_address_families() {
             "2001:db8::11",
         ),
     ] {
+        let parse = |rows: &str| {
+            let file = format!("{FIXTURE_LOCALHOST}{rows}");
+            resolver_host_matches(file.as_bytes(), &[target], "0123456789ab")
+        };
         let variant = target.to_ascii_uppercase();
         let correct = format!("{spelling}\t{target}\n");
         let conflicting_row = format!("{conflicting} {variant}\n");
         let expected = Some(vec![json!({"address": address, "names": [target]})]);
-
-        let valid = format!(
-            "127.0.0.1 LOCALHOST PREFIX-{variant}\n::1 ip6-loopback\n{correct}# {variant}\n"
+        assert_eq!(
+            parse(&format!(
+                "::1 localhost ip6-localhost ip6-loopback\n{correct}# {variant}\n"
+            )),
+            expected
         );
-        assert_eq!(resolver_host_matches(valid.as_bytes(), target), expected);
-
         for ambiguous in [
             format!("{correct}{conflicting_row}"),
             format!("{conflicting_row}{correct}"),
@@ -829,49 +1045,50 @@ fn resolver_hosts_reject_case_variant_targets_in_both_address_families() {
             format!("{spelling} {target} {variant}\n"),
         ] {
             assert!(
-                resolver_host_matches(ambiguous.as_bytes(), target).is_none(),
+                parse(&ambiguous).is_none(),
                 "case-variant target must refuse the file"
             );
         }
-
         for unproved in [
             format!("{correct}{correct}"),
             format!("{conflicting} {target}\n"),
         ] {
-            assert_ne!(resolver_host_matches(unproved.as_bytes(), target), expected);
+            assert_ne!(parse(&unproved), expected);
         }
     }
 }
 
 #[test]
-fn valid_target_host_cannot_hide_malformed_unrelated_aliases() {
-    let expected = Some(vec![
-        json!({"address":"2001:db8::10","names":["fixture-v6.local"]}),
-    ]);
-    let valid = b"127.0.0.1 localhost localhost.localdomain\n::1 ip6-localhost ip6-loopback\n2001:db8::10 fixture-v6.local\n";
-    assert!(
-        resolver_host_matches(valid, "fixture-v6.local") == expected,
-        "valid unrelated multi-alias records retain the complete target observation"
+fn valid_target_host_cannot_hide_malformed_or_unrelated_rows() {
+    let valid = format!(
+        "{FIXTURE_LOCALHOST}::1 localhost ip6-localhost ip6-loopback\n2001:db8::10 fixture-v6.local\n172.17.0.3 0123456789ab\n"
     );
-    for alias in [
-        "/path",
-        "-bad.example",
-        "bad-.example",
-        "bad..example",
-        ".",
-        "bad_name",
+    let parse =
+        |file: &str| resolver_host_matches(file.as_bytes(), &["fixture-v6.local"], "0123456789ab");
+    assert_eq!(
+        parse(&valid),
+        Some(vec![
+            json!({"address":"2001:db8::10","names":["fixture-v6.local"]})
+        ])
+    );
+    for bad in [
+        "bad fixture-v6.local",
+        "2001:db8::10",
+        "2001:db8::10 fixture-v6.local alias",
+        "192.0.2.10 prefix-fixture-v6.local",
+        "192.0.2.10 unrelated.local",
+        "127.0.0.1 /path",
+        "127.0.0.1 -bad.example",
+        "127.0.0.1 bad-.example",
+        "127.0.0.1 bad..example",
+        "127.0.0.1 .",
+        "127.0.0.1 bad_name",
+        "127.0.0.1 localhost /path",
+        "127.0.0.1 localhost extra.local",
+        "172.17.0.3 0123456789ab",
     ] {
-        let file = format!("2001:db8::10 fixture-v6.local\n127.0.0.1 {alias}\n");
-        assert!(
-            resolver_host_matches(file.as_bytes(), "fixture-v6.local").is_none(),
-            "valid target cannot mask a malformed unrelated alias"
-        );
+        assert!(parse(&format!("{valid}{bad}\n")).is_none());
     }
-    let file = b"2001:db8::10 fixture-v6.local\n127.0.0.1 localhost /path\n";
-    assert!(
-        resolver_host_matches(file, "fixture-v6.local").is_none(),
-        "validate every unrelated alias before filtering for the target"
-    );
 }
 
 #[test]
@@ -930,18 +1147,12 @@ fn valid_nameserver_cannot_hide_malformed_or_unsupported_surrounding_directives(
 #[test]
 fn combined_owner_reserves_cleanup_and_final_snapshots_without_new_allowances() {
     let removal_and_absence_calls = OWNER_SLOTS * (5 + 2 * 2);
-    assert_eq!(removal_and_absence_calls, 72);
-    for backend in [SourceOuterBackend::Podman, SourceOuterBackend::Docker] {
-        let calls = MAX_CALLS
-            - CLEANUP_CALLS
-            - removal_and_absence_calls
-            - 2
-            - backend.snapshot_extra_calls();
-        let bytes = MAX_BYTES
-            - CLEANUP_BYTES
-            - removal_and_absence_calls * (8192 + 2048)
-            - 2 * (65_550 + 8192)
-            - backend.snapshot_extra_bytes();
+    assert_eq!(removal_and_absence_calls, 90);
+    assert_eq!(OWNER_CLEANUP_BYTES, 921_600);
+    for (backend, calls, bytes) in [
+        (SourceOuterBackend::Podman, 208, 1_028_068),
+        (SourceOuterBackend::Docker, 207, 962_532),
+    ] {
         assert!(combined_cleanup_room(backend, calls, bytes));
         assert!(!combined_cleanup_room(backend, calls + 1, bytes));
         assert!(!combined_cleanup_room(backend, calls, bytes + 1));
@@ -958,9 +1169,9 @@ fn combined_owner_reserves_cleanup_and_final_snapshots_without_new_allowances() 
             MAX_BYTES - CLEANUP_BYTES
         ));
         // Actual complete success-call accounting includes both context image
-        // inspections, both outer snapshots and all 68 fixture calls.
+        // inspections, both outer snapshots and all 86 fixture calls.
         for package_read in [0, 1] {
-            let ordinary = 78 + package_read + 2 * backend.snapshot_extra_calls();
+            let ordinary = 96 + package_read + 2 * backend.snapshot_extra_calls();
             assert!(ordinary + removal_and_absence_calls < MAX_CALLS - CLEANUP_CALLS);
         }
     }

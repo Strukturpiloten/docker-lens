@@ -103,11 +103,19 @@ sys.exit(int(os.environ["STATUS"]))
         protocol = source[emission:source.index('\n  fi\n}', emission)].replace('\\\n', ' ')
         self.assertEqual(len(shlex.split(protocol)) - 2, 19)
         for prefix, filename in (("LIFECYCLE", "lifecycle-v1.json"),
-                                 ("RUNTIME_FILESYSTEM", "runtime-filesystem-v1.json"),
-                                 ("TMPFS_EFFECT", "tmpfs-effect-v1.json")):
+                                 ("RUNTIME_FILESYSTEM", "runtime-filesystem-v2.json"),
+                                 ("TMPFS_EFFECT", "tmpfs-effect-v2.json")):
             self.assertIn(f'export NATIVE_{prefix}_PROOF_PATH="$run_dir/{filename}"', source)
             self.assertIn(f'export NATIVE_{prefix}_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA', source)
             self.assertNotIn(f'"$NATIVE_{prefix}_PROOF_PATH"', protocol)
+        runtime = source.index('native_runtime_filesystem live_runtime_filesystem_matches_engine\n')
+        immediate_reader = source.index('python3 "$script_dir/native_runtime_filesystem_proof.py"', runtime)
+        self.assertLess(immediate_reader, source.index('native_tmpfs_effect live_tmpfs_effects_match_engine\n', runtime))
+        tmpfs = source.index('native_tmpfs_effect live_tmpfs_effects_match_engine\n', runtime)
+        tmpfs_reader = source.index('python3 "$script_dir/native_tmpfs_effect_proof.py"', tmpfs)
+        next_call = source.index('native_health_start_interval_boundary live_health_start_interval_boundary_matches_engine', tmpfs)
+        self.assertLess(tmpfs, tmpfs_reader)
+        self.assertLess(tmpfs_reader, next_call)
 
     def test_children_execute_once_or_refuse_without_retry(self):
         for child in CHILDREN:
@@ -189,18 +197,20 @@ sys.exit(int(os.environ["STATUS"]))
         self.assertIn('#[path = "native_runtime_filesystem_tests.rs"]\nmod runtime_filesystem;', lifecycle)
         self.assertIn('#[path = "native_tmpfs_effect_tests.rs"]\nmod tmpfs_effect;', lifecycle)
         cleanup = lifecycle.split('fn cleanup(run:', 1)[1].split('fn create(', 1)[0]
-        self.assertEqual(cleanup.count('0..run.names.len()'), 2)
+        self.assertIn('cleanup_range(run, 0..run.names.len())', cleanup)
+        self.assertEqual(cleanup.count('indices.clone()'), 2)
         self.assertIn('for _ in 0..2', cleanup)
         self.assertNotIn('run.cleaned = true', cleanup)
         snapshot = lifecycle.split('fn image_snapshot(', 1)[1].split('fn utc_ns(', 1)[0]
         self.assertIn('false,', snapshot)
         self.assertNotIn('true,', snapshot)
         self.assertEqual(8 * (5 + 2 * 2), 72)
-        for file, slots in (("native_runtime_filesystem_tests.rs", 6), ("native_tmpfs_effect_tests.rs", 8)):
+        for file, slots in (("native_runtime_filesystem_tests.rs", "SLOTS"), ("native_tmpfs_effect_tests.rs", 8)):
             source = (ROOT / "src" / file).read_text()
             self.assertIn(f'run.ids = vec![None; {slots}]', source)
             self.assertIn(f'run.attempted = vec![false; {slots}]', source)
-            facts = source.split('facts.capabilities =', 1)[1].split('.collect()', 1)[0]
+            fact_start = 'fn tmpfs_capabilities(' if slots == 8 else 'facts.capabilities ='
+            facts = source.split(fact_start, 1)[1].split('.collect()', 1)[0]
             self.assertIn('Command', re.findall(r'Capability::(\w+)', facts))
             self.assertIn('ImageCommand::Exec', source)
             self.assertIn('terminal_cleanup(&mut run, &owner, disposition)', source)
@@ -209,6 +219,10 @@ sys.exit(int(os.environ["STATUS"]))
             self.assertNotIn('run.image_for(', source)
             self.assertIn('assert_eq!(image_snapshot(&run),', source)
             self.assertIn('assert_eq!(outer_context(&run), outer)', source)
+        runtime = (ROOT / "src/native_runtime_filesystem_tests.rs").read_text()
+        self.assertIn('cleanup_range(&mut run, 0..RETIRE_SLOTS)', runtime)
+        self.assertIn('run.attempted[..RETIRE_SLOTS].fill(false)', runtime)
+        self.assertIn('if retirement_uncertain', runtime)
 
 
 class RuntimeCohortEvidenceTests(unittest.TestCase):
@@ -222,16 +236,16 @@ class RuntimeCohortEvidenceTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             raw = path.read_text()
             record = json.loads(raw)
-            self.assertEqual(record["runtime_filesystem_contract"], "runtime-filesystem-v1")
+            self.assertEqual(record["runtime_filesystem_contract"], "runtime-filesystem-v2")
             self.assertEqual(record["runtime_filesystem_outcomes"], {
                 "admission": "raw_source_only", "catalogue_admission": "unadmitted",
                 "init_effect_scope": "pid1_indirection_only",
-                "rootfs_effect_scope": "diagonal_omitted_false_true_only", "controls": ["omitted", "false", "true"],
+                "rootfs_effect_scope": "independent_omitted_false_true_matrix", "controls": ["omitted", "false", "true"],
             })
-            self.assertEqual(record["tmpfs_effect_contract"], "tmpfs-effect-v1")
+            self.assertEqual(record["tmpfs_effect_contract"], "tmpfs-effect-v2")
             self.assertEqual(record["tmpfs_effect_outcomes"], {
                 "admission": "raw_source_only", "catalogue_admission": "unadmitted",
-                "coverage": "explicit_1MiB_0700_and_2MiB_0750_rw_ro_only",
+                "coverage": "explicit_1MiB_0700_and_2MiB_0750_plus_omitted_size_only_mode_only_rw_ro",
             })
             external.legacy.assert_canonical_raw_maps(self, record)
             for private in ("worker_pid", "daemon_uid", "capacity_bytes", "dl-runtime-", "dl-tmpfs-", "a" * 64, "f" * 64):
@@ -246,7 +260,7 @@ class RuntimeCohortEvidenceTests(unittest.TestCase):
                 self.assertEqual(result.stderr.strip(), "native evidence rejected")
 
     def test_context_cannot_validate_itself_and_unknown_effect_or_cleanup_refuses(self):
-        for filename in ("runtime-filesystem-v1.json", "tmpfs-effect-v1.json"):
+        for filename in ("runtime-filesystem-v2.json", "tmpfs-effect-v2.json"):
             result, path = self.emit()
             self.assertEqual(result.returncode, 0, result.stderr)
             proof_path = path.parent.parent / filename
@@ -268,11 +282,11 @@ class RuntimeCohortEvidenceTests(unittest.TestCase):
                     value["cases"][2]["containers"][0]["write_effect"] = "written"
                 else:
                     value["cases"][0]["containers"][0]["effect"]["capacity_bytes"] = 1
-                proof_path.write_text(json.dumps(value))
+                proof_path.write_text(json.dumps(value, separators=(",", ":")))
                 self.rerun(result, path)
 
     def test_both_private_readers_refuse_malformed_files_and_custody(self):
-        for filename in ("runtime-filesystem-v1.json", "tmpfs-effect-v1.json"):
+        for filename in ("runtime-filesystem-v2.json", "tmpfs-effect-v2.json"):
             for mutation in ("duplicate", "malformed", "oversize", "mode", "symlink", "hardlink"):
                 result, path = self.emit()
                 self.assertEqual(result.returncode, 0, result.stderr)

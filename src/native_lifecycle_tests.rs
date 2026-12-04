@@ -681,7 +681,7 @@ fn owned(run: &HealthRun, value: &Value, index: usize, id: Option<&str>) -> bool
         && value["Config"]["Labels"][OWNER] == run.run
 }
 
-fn bind(run: &mut HealthRun, index: usize, id: &str) {
+fn bind(run: &mut HealthRun, index: usize, id: &str) -> Value {
     assert!(identifier(id), "canonical created lifecycle ID");
     let (status, value) = run.inspect(&run.names[index], false);
     assert_eq!(status, 200);
@@ -692,6 +692,7 @@ fn bind(run: &mut HealthRun, index: usize, id: &str) {
         "fresh exact lifecycle ownership"
     );
     run.ids[index] = Some(id.to_owned());
+    value
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -796,6 +797,13 @@ fn cleanup(run: &mut HealthRun) -> CleanupDisposition {
 }
 
 fn cleanup_with_phase(run: &mut HealthRun) -> (CleanupDisposition, Option<CleanupPhase>) {
+    cleanup_range(run, 0..run.names.len())
+}
+
+fn cleanup_range(
+    run: &mut HealthRun,
+    indices: std::ops::Range<usize>,
+) -> (CleanupDisposition, Option<CleanupPhase>) {
     let phase = Cell::new(CleanupPhase::LookupName);
     let mut verified = true;
     let mut first_unverified = None;
@@ -814,7 +822,7 @@ fn cleanup_with_phase(run: &mut HealthRun) -> (CleanupDisposition, Option<Cleanu
             first_unverified.get_or_insert(phase.get());
         }
     };
-    for index in 0..run.names.len() {
+    for index in indices.clone() {
         if run.attempted[index] {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 remove_container_with_phase(run, index, &phase)
@@ -824,7 +832,7 @@ fn cleanup_with_phase(run: &mut HealthRun) -> (CleanupDisposition, Option<Cleanu
         }
     }
     for _ in 0..2 {
-        for index in 0..run.names.len() {
+        for index in indices.clone() {
             if run.attempted[index] {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     phase.set(CleanupPhase::ReadbackIdAbsence);

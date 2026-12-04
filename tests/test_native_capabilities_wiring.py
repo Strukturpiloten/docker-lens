@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import test_native_nofile_wiring as previous
 from test_native_capabilities_proof import LANES, rebind
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 ROOT=Path(__file__).resolve().parents[1]
 TARGET="native_capabilities"
@@ -21,7 +22,7 @@ SECRET=b"PRIVATE_CAPABILITIES_WIRING_CANARY"
 ORIGINAL30=previous.ORIGINAL27+[("native_nofile","live_nofile_limits_and_effects_match_engine"),("native_device_mapping","live_device_mapping_matches_engine"),("native_memory","live_memory_limits_and_effects_match_engine")]
 
 
-class CapabilitiesWiringTests(unittest.TestCase):
+class CapabilitiesWiringTests(OrderedCaseTest):
     tail=previous.NofileWiringTests.tail
 
     def wrapper(self,output=SUCCESS,status=0,*,listing=None,name=TEST):
@@ -77,26 +78,36 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
 
     def test_real_capabilities_reader_is_required_without_public_emission(self):
         expected=["prebuild","pids_child","pids_reader","nofile_child","nofile_reader","device_child","device_reader","memory_child","memory_reader","capabilities_child","capabilities_reader", "logging_child", "logging_reader","complete","teardown"]
-        for lane in LANES:
-            for backend in ("podman","docker"):
-                result,events,_=self.tail(lane,backend)
-                self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual([e["event"] for e in events],expected)
-                self.assertEqual(events[9]["owner"],"native_conformance_outer_v1")
-                self.assertEqual(events[10]["backend"],backend)
-                def corrupt(p):
-                    p['containers'][8]['effect']['raw']=p['containers'][8]['effect']['raw'].replace('0000000000000400','0000000000000401');rebind(p)
-                result,events,_=self.tail(lane,backend,capabilities_mutate=corrupt)
-                self.assertNotEqual(result.returncode,0)
-                self.assertEqual([e["event"] for e in events][-2:],["capabilities_reader","teardown"])
-                self.assertEqual(result.stderr,b"invalid private named capabilities proof\n")
+
+        def corrupt(proof):
+            effect = proof["containers"][8]["effect"]
+            effect["raw"] = effect["raw"].replace("0000000000000400", "0000000000000401")
+            rebind(proof)
+
+        cases = ((lane, backend, malformed) for lane in LANES for backend in ("podman", "docker")
+                 for malformed in (False, True))
+        with ordered_case_calls(self, cases, lambda case: self.tail(
+                case[0], case[1], capabilities_mutate=corrupt if case[2] else None)) as results:
+            for (_, backend, malformed), take in results:
+                result, events, _ = take()
+                if malformed:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual([e["event"] for e in events][-2:], ["capabilities_reader", "teardown"])
+                    self.assertEqual(result.stderr, b"invalid private named capabilities proof\n")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([e["event"] for e in events], expected)
+                    self.assertEqual(events[9]["owner"], "native_conformance_outer_v1")
+                    self.assertEqual(events[10]["backend"], backend)
 
     def test_every_prefix_failure_and_capability_failure_retains_exit_teardown(self):
         sequence=["prebuild","pids_child","pids_reader","nofile_child","nofile_reader","device_child","device_reader","memory_child","memory_reader","capabilities_child","capabilities_reader", "logging_child", "logging_reader"]
-        for failure in sequence:
-            result,events,_=self.tail("upstream-rootless","docker",failure=failure,evidence=True)
-            self.assertNotEqual(result.returncode,0)
-            self.assertEqual([e["event"] for e in events],sequence[:sequence.index(failure)+1]+["teardown"])
+        with ordered_case_calls(self, sequence, lambda failure: self.tail(
+                "upstream-rootless", "docker", failure=failure, evidence=True)) as results:
+            for failure, take in results:
+                result, events, _ = take()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([e["event"] for e in events], sequence[:sequence.index(failure)+1]+["teardown"])
 
     def test_exact_small_accounting_and_unknown_id_guard(self):
         source=(ROOT/'src/native_capabilities_tests.rs').read_text()

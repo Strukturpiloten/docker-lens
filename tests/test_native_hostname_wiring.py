@@ -238,20 +238,26 @@ sys.exit(int(os.environ["READER_STATUS"]))
         source = (ROOT / "src/native_hostname_tests.rs").read_text()
         self.assertEqual(source.count("let mut run = HealthRun::new_for("), 1)
         self.assertEqual(source.count("BoundOuterCleanupOwner::bind(&run)"), 1)
-        self.assertIn('const OWNER_SLOTS: usize = 8;', source)
+        self.assertIn('const OWNER_SLOTS: usize = 10;', source)
         self.assertIn('run.ids = vec![None; OWNER_SLOTS]', source)
         self.assertIn('run.attempted = vec![false; OWNER_SLOTS]', source)
         self.assertLess(source.index(".extend(RESOLVER_CASES"),
                         source.index("BoundOuterCleanupOwner::bind(&run)"))
         self.assertLess(source.index("observe(&mut run, 2 * case, &image)"),
-                        source.index("resolver_observe(&mut run, 4 + 2 * case, &image)"))
+                        source.index("resolver_observe(&mut run, index, case, role, &image)"))
         self.assertLess(source.index("combined_cleanup_room(backend, run.calls.get(), run.bytes.get())"),
                         source.index("cleanup(&mut run)"))
         for required in ('"/etc/resolv.conf"', '"/etc/hosts"', 'RESOLVER_FILE_LIMIT + 1',
-                         'resolver_nameservers(&resolv)', 'resolver_host_matches(&hosts, host)',
+                         'resolver_file_observations(case, &resolv, &hosts, &own_hostname)',
+                         'resolver_host_matches(hosts, targets, own_hostname)',
                          'backend.final_snapshot_room(calls, bytes, 2)',
                          '"resolver":{"contract":RESOLVER_CONTRACT,"cases":resolver_cases}'):
             self.assertIn(required, source)
+        for name in ('("ipv4", &["oracle", "rendered"])', '("ipv6", &["oracle", "rendered"])',
+                     '("dns_only", &["rendered"])', '("extra_hosts_only", &["rendered"])'):
+            self.assertIn(name, source)
+        self.assertIn("run.calls.get() == ordinary_calls + OWNER_CLEANUP_CALLS", source)
+        self.assertIn("target.publish_before(&proof, run.deadline)", source)
         self.assertIn('"schema_version":2', source)
         self.assertIn('const FILENAME: &str = "hostname-v2.json";', source)
         self.assertIn('const CONTRACT: &str = "hostname-v1";', source)
@@ -316,7 +322,7 @@ class HostnameEvidenceTests(unittest.TestCase):
             self.assertEqual(record["capability_outcome"]["ContainerHostname"], "available")
             self.assertEqual(record["admitted_shapes"]["ContainerHostname"], ["ContainerHostname"])
             scope = record["finite_identity_security_source"]
-            self.assertEqual(scope["contract"], "finite-identity-security-native-source-v1")
+            self.assertEqual(scope["contract"], "finite-identity-security-native-source-v2")
             self.assertEqual(scope["source_admission"], "raw_source_only")
             self.assertEqual(scope["catalogue_admission"], "unadmitted")
             self.assertEqual(scope["hostname"], {
@@ -326,27 +332,44 @@ class HostnameEvidenceTests(unittest.TestCase):
             for private in ("dl-host-", "dl-hostname-", "configured_hostname", "process_hostname",
                             "daemon_uid", "a" * 64, "f" * 64, "dl-resolver-", "fixture-v4.local", "fixture-v6.local",
                             "nameservers", "host_matches", "configured_dns", "configured_extra_hosts",
-                            "resolver-files-v1", "hostname-v2", "192.0.2.53", "192.0.2.10",
+                            "resolver-files-v2", "hostname-v2", "192.0.2.53", "192.0.2.10",
+                            "2001:db8::53", "fixture-ordered-v6.local", "fixture-ordered-v4.local",
+                            "dns_only", "extra_hosts_only",
                             "2001:4860:4860::8888", "2001:db8::10", SECRET):
                 self.assertNotIn(private, raw)
 
     def test_missing_or_invalid_resolver_never_publishes_on_any_lane(self):
         from test_native_hostname_proof import fixture
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
-            for fault in ("missing", "old_private_version", "missing_family", "wrong_configured_dns",
-                          "wrong_nameserver", "wrong_configured_host", "duplicate_host", "uncertain_cleanup"):
+            for fault in ("missing", "old_private_version", "old_resolver_version", "missing_family",
+                          "wrong_configured_dns", "wrong_nameserver", "wrong_configured_host", "duplicate_host",
+                          "reordered_dns", "reordered_hosts", "inherited_dns_claim", "unrelated_host",
+                          "uncertain_cleanup"):
                 with self.subTest(lane=lane, fault=fault):
                     proof = fixture(lane)
                     if fault == "missing":
                         del proof["resolver"]
                     elif fault == "old_private_version":
                         proof["schema_version"] = 1
+                    elif fault == "old_resolver_version":
+                        proof["resolver"]["contract"] = "resolver-files-v1"
+                        proof["resolver"]["cases"] = proof["resolver"]["cases"][:2]
                     elif fault == "missing_family":
                         proof["resolver"]["cases"].pop()
                     elif fault == "uncertain_cleanup":
                         proof["cleanup"]["uncertain"] = True
                     elif fault == "duplicate_host":
                         proof["resolver"]["cases"][0]["containers"][0]["host_matches"] *= 2
+                    elif fault == "reordered_dns":
+                        proof["resolver"]["cases"][2]["containers"][0]["nameservers"].reverse()
+                    elif fault == "reordered_hosts":
+                        proof["resolver"]["cases"][3]["containers"][0]["host_matches"].reverse()
+                    elif fault == "inherited_dns_claim":
+                        proof["resolver"]["cases"][3]["containers"][0]["nameservers"] = ["192.0.2.53"]
+                    elif fault == "unrelated_host":
+                        proof["resolver"]["cases"][2]["containers"][0]["host_matches"] = [
+                            {"address": "192.0.2.10", "names": [SECRET]},
+                        ]
                     else:
                         field = {"wrong_configured_dns": "configured_dns",
                                  "wrong_nameserver": "nameservers",

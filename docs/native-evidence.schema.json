@@ -206,19 +206,19 @@
         "lifecycle_outcomes": {},
         "lifecycle_default_effect_contract": { "const": "lifecycle-default-effects-v1" },
         "lifecycle_default_effect_outcomes": {},
-        "runtime_filesystem_contract": { "const": "runtime-filesystem-v1" },
+        "runtime_filesystem_contract": { "const": "runtime-filesystem-v2" },
         "runtime_filesystem_outcomes": {
           "const": {
             "admission": "raw_source_only", "catalogue_admission": "unadmitted",
-            "init_effect_scope": "pid1_indirection_only", "rootfs_effect_scope": "diagonal_omitted_false_true_only",
+            "init_effect_scope": "pid1_indirection_only", "rootfs_effect_scope": "independent_omitted_false_true_matrix",
             "controls": ["omitted", "false", "true"]
           }
         },
-        "tmpfs_effect_contract": { "const": "tmpfs-effect-v1" },
+        "tmpfs_effect_contract": { "const": "tmpfs-effect-v2" },
         "tmpfs_effect_outcomes": {
           "const": {
             "admission": "raw_source_only", "catalogue_admission": "unadmitted",
-            "coverage": "explicit_1MiB_0700_and_2MiB_0750_rw_ro_only"
+            "coverage": "explicit_1MiB_0700_and_2MiB_0750_plus_omitted_size_only_mode_only_rw_ro"
           }
         },
         "health_start_interval_boundary_contract": { "const": "health-start-interval-boundary-v1" },
@@ -545,16 +545,16 @@
             "outcome": "kernel_groups_and_dac_verified"
           }
         },
-        "kernel_settings_contract": {"const": "kernel-settings-v1"},
+        "kernel_settings_contract": {"const": "kernel-settings-v2"},
         "kernel_settings_outcomes": {
           "const": {
-            "admission": "unadmitted", "scope": "diagonal_omitted_false0_true1_only",
+            "admission": "unadmitted", "scope": "diagonal_and_independently_authored_fields",
             "outcome": "pid1_and_bound_child_kernel_effects_verified"
           }
         },
         "finite_identity_security_source": {
           "const": {
-            "contract": "finite-identity-security-native-source-v1",
+            "contract": "finite-identity-security-native-source-v2",
             "source_admission": "raw_source_only",
             "catalogue_admission": "unadmitted",
             "hostname": {
@@ -572,7 +572,11 @@
               "omitted": "observed_unconfigured_baseline",
               "authored_cells": [
                 {"no_new_privileges": false, "net.ipv4.ip_forward": "0"},
-                {"no_new_privileges": true, "net.ipv4.ip_forward": "1"}
+                {"no_new_privileges": true, "net.ipv4.ip_forward": "1"},
+                {"no_new_privileges": false, "net.ipv4.ip_forward": null},
+                {"no_new_privileges": true, "net.ipv4.ip_forward": null},
+                {"no_new_privileges": null, "net.ipv4.ip_forward": "0"},
+                {"no_new_privileges": null, "net.ipv4.ip_forward": "1"}
               ],
               "outcome": "pid1_and_bound_exec_child_nnp_and_owned_namespace_forwarding"
             }

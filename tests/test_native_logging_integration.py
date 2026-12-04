@@ -17,6 +17,7 @@ import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
 import test_native_nofile_wiring as previous
 from test_native_logging_proof import LANES, rebind
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "native_logging"
@@ -27,7 +28,7 @@ HANDOFF = b"DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_
 SECRET = b"PRIVATE_LOGGING_INTEGRATION_CANARY"
 
 
-class LoggingIntegrationTests(unittest.TestCase):
+class LoggingIntegrationTests(OrderedCaseTest):
     run_emit = legacy.NativeEvidenceTests.run_emit
     emit = canonical.ExternalNetworkEvidenceTests.emit
     tail = previous.NofileWiringTests.tail
@@ -117,25 +118,33 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
     def test_real_reader_without_emission_all_profiles_backends_and_every_prefix_failure(self):
         sequence = ["prebuild", "pids_child", "pids_reader", "nofile_child", "nofile_reader", "device_child", "device_reader",
                     "memory_child", "memory_reader", "capabilities_child", "capabilities_reader", "logging_child", "logging_reader"]
-        for lane in LANES:
-            for backend in ("podman", "docker"):
-                result, events, _ = self.tail(lane, backend)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual([event["event"] for event in events], sequence + ["complete", "teardown"])
-                self.assertEqual(events[11]["owner"], "native_conformance_outer_v1")
-                self.assertEqual(events[12]["backend"], backend)
-                def corrupt(proof):
-                    value = proof["containers"][4]["read"]
-                    value.update(raw="permission denied\n", frame="permission denied\n\nDOCKERLENS_LOG_EXIT:1\n")
-                    rebind(proof)
-                result, events, _ = self.tail(lane, backend, logging_mutate=corrupt)
+
+        def corrupt(proof):
+            value = proof["containers"][4]["read"]
+            value.update(raw="permission denied\n", frame="permission denied\n\nDOCKERLENS_LOG_EXIT:1\n")
+            rebind(proof)
+
+        cases = ((lane, backend, malformed) for lane in LANES for backend in ("podman", "docker")
+                 for malformed in (False, True))
+        with ordered_case_calls(self, cases, lambda case: self.tail(
+                case[0], case[1], logging_mutate=corrupt if case[2] else None)) as results:
+            for (_, backend, malformed), take in results:
+                result, events, _ = take()
+                if malformed:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual([event["event"] for event in events][-2:], ["logging_reader", "teardown"])
+                    self.assertEqual(result.stderr, b"invalid private logging proof\n")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([event["event"] for event in events], sequence + ["complete", "teardown"])
+                    self.assertEqual(events[11]["owner"], "native_conformance_outer_v1")
+                    self.assertEqual(events[12]["backend"], backend)
+        with ordered_case_calls(self, sequence, lambda failure: self.tail(
+                "upstream-rootless", "docker", failure=failure, evidence=True)) as results:
+            for failure, take in results:
+                result, events, _ = take()
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual([event["event"] for event in events][-2:], ["logging_reader", "teardown"])
-                self.assertEqual(result.stderr, b"invalid private logging proof\n")
-        for failure in sequence:
-            result, events, _ = self.tail("upstream-rootless", "docker", failure=failure, evidence=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual([event["event"] for event in events], sequence[:sequence.index(failure) + 1] + ["teardown"])
+                self.assertEqual([event["event"] for event in events], sequence[:sequence.index(failure) + 1] + ["teardown"])
 
     def rerun(self, result, lane, backend):
         return subprocess.run(result.args, env={**os.environ, "NATIVE_FIXTURE_IMAGE": legacy.HEALTH_FIXTURE_IMAGE,

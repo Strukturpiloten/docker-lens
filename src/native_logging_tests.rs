@@ -827,6 +827,10 @@ fn logging_omitted_empty_and_explicit_requests_have_independent_literals() {
                 (Some("json-file"), Some("64k")),
                 (Some("json-file"), Some("1m")),
                 (Some("json-file"), Some("1g")),
+                (Some("json-file"), Some("00064k")),
+                (Some("json-file"), Some("9223372036854656k")),
+                (Some("json-file"), Some("9223372036848m")),
+                (Some("json-file"), Some("9223372036g")),
                 (Some("local"), None),
                 (Some("none"), None),
             ] {
@@ -919,6 +923,17 @@ fn logging_options_refuse_unknown_driver_keys_and_malformed_sizes() {
         ("json-file", "max-size", "0m"),
         ("json-file", "max-size", "1"),
         ("json-file", "max-size", "1M"),
+        ("json-file", "max-size", "k"),
+        ("json-file", "max-size", "+1m"),
+        ("json-file", "max-size", "-1m"),
+        ("json-file", "max-size", "1.5m"),
+        ("json-file", "max-size", "1e3k"),
+        ("json-file", "max-size", "1 m"),
+        ("json-file", "max-size", " 1m"),
+        ("json-file", "max-size", "1m "),
+        ("json-file", "max-size", "1MiB"),
+        ("json-file", "max-size", "1_000k"),
+        ("json-file", "max-size", "١k"),
         ("json-file", "max-size", "18446744073709551616m"),
     ] {
         let container = target(
@@ -934,13 +949,10 @@ fn logging_options_refuse_unknown_driver_keys_and_malformed_sizes() {
                 ],
             )),
         );
-        assert!(
-            matches!(
-                TargetIntent::new(vec![TargetResource::Container(Box::new(container))]),
-                Err(IntentError::InvalidContainerSetting)
-            ),
-            "finite logging options reject unsupported grammar"
-        );
+        let error = TargetIntent::new(vec![TargetResource::Container(Box::new(container))])
+            .expect_err("finite logging options reject unsupported grammar");
+        assert_eq!(error, IntentError::InvalidContainerSetting);
+        assert_eq!(format!("{error:?}"), "InvalidContainerSetting");
     }
     let container = target(
         "app",
@@ -961,4 +973,35 @@ fn logging_options_refuse_unknown_driver_keys_and_malformed_sizes() {
         ),
         "duplicate logging option never overwrites first value"
     );
+}
+
+#[test]
+fn logging_max_size_rejects_signed_overflow_and_precision_loss() {
+    use crate::target::IntentError;
+    for value in [
+        // The first decimal amount whose scaled byte count exceeds i64::MAX.
+        "9223372036854776k",
+        "9223372036855m",
+        "9223372037g",
+        // In-range amounts whose byte count the Engine rounds.
+        "72057594037929k",
+        "576460752305m",
+        "4611686019g",
+        "9223372036854657k",
+        "9223372036849m",
+    ] {
+        let options =
+            vec![ContainerLabel::new(b"max-size".to_vec(), value.as_bytes().to_vec()).unwrap()];
+        let container = target(
+            "app",
+            "image:1",
+            None,
+            None,
+            Some(typed("json-file", options)),
+        );
+        let error = TargetIntent::new(vec![TargetResource::Container(Box::new(container))])
+            .expect_err("invalid scaled logging limit must fail before planning");
+        assert_eq!(error, IntentError::InvalidContainerSetting);
+        assert_eq!(format!("{error:?}"), "InvalidContainerSetting");
+    }
 }

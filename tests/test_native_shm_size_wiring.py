@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 from test_native_command_clear_wiring import native_calls
+from test_native_lifecycle_wiring import LIFECYCLE_OWNER_BLOCK
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "native_shm_size"
@@ -82,9 +83,8 @@ else:
             ("native_kernel_settings", "live_kernel_settings_match_engine")])
         self.assertEqual(len(calls), 32)
         scope_prefix = '(\n  export NATIVE_LIFECYCLE_CLEANUP_OWNER=native_conformance_outer_v1\n'
-        old_block = scope_prefix + "\n".join(call_prefix + " ".join(call) for call in ORIGINAL_CALLS[16:21]) + '\n)'
         new_block = scope_prefix + call_prefix + f'{TARGET} {TEST}\n)'
-        self.assertEqual(source.count(old_block), 1)
+        self.assertEqual(source.count(LIFECYCLE_OWNER_BLOCK), 1)
         self.assertEqual(source.count(new_block), 1)
         self.assertEqual(source.count("export NATIVE_LIFECYCLE_CLEANUP_OWNER="), 11)
         self.assertEqual([native_calls(block) for block in re.findall(r'^[ \t]*\(\n[ \t]+export NATIVE_LIFECYCLE_CLEANUP_OWNER=native_conformance_outer_v1\n(.*?)^[ \t]*\)', source, re.S | re.M)],

@@ -912,9 +912,11 @@ if [[ $target == native_lifecycle || $target == native_runtime_filesystem || $ta
   fi
 fi
 if [[ $target == native_runtime_filesystem ]]; then
-  runtime_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: runtime_filesystem_(context|omitted|false|true|cleanup|evidence)$' <<<"$result" | tail -n 1 || true)
+  runtime_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: runtime_filesystem_(context|effects|retire|omitted|false|true|cleanup|evidence)$' <<<"$result" | tail -n 1 || true)
   if [[ -n $runtime_marker ]]; then marker=$runtime_marker; fi
-  lifecycle_causal_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: runtime_filesystem_(context|omitted|false|true|cleanup|evidence)$' <<<"$result" | awk '/^DOCKERLENS_NATIVE_CHECK: runtime_filesystem_cleanup$/ { exit } { last=$0 } END { if (last != "") print last }' || true)
+  lifecycle_causal_marker=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: runtime_filesystem_cleanup$/ { exit }
+    /^DOCKERLENS_NATIVE_CHECK: runtime_filesystem_(context|effects|retire|omitted|false|true|evidence)$/ { last=$0 }
+    END { if (last != "") print last }' <<<"$result")
 fi
 if [[ $target == native_health_start_interval_boundary ]]; then
   boundary_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: health_start_interval_boundary_(context|configuration|cleanup|evidence)$' <<<"$result" | tail -n 1 || true)
@@ -1202,7 +1204,8 @@ if (( run_status != 0 )); then
         if (!active || panic_seen) next
         if ($0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(network_create|volume_create|container_create|network_lookup|volume_lookup|container_start) exit=(http_bad_request|http_forbidden|http_not_found|http_conflict|http_server|http_rejected|connect|timeout|curl_nonzero|signal)$/ ||
             $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(tcp_read|udp_send|udp_read) exit=(exit_124|exit_125|exit_126_or_127|exit_137|cli_nonzero|signal)$/ ||
-            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=tcp_read exit=exit_125 stderr=(empty|unavailable|unclassified|inner_socket|oci_create|oci_start|oci_exec|containerd_task|daemon_response)$/)
+            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=tcp_read exit=exit_125 stderr=(empty|unavailable|unclassified|inner_socket|oci_create|oci_start|oci_exec|containerd_task|daemon_response)$/ ||
+            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=tcp_read exit=exit_125 stderr=oci_create detail=(stage[12]_(eagain|permission)|final_pid_pipe_(eof|reset)|init_pipe_(eof|reset)|resource_unavailable|file_descriptors|memory|storage|permission|invalid_argument)$/)
           candidate = $0
       }
       END { if (phase_count == 1 && seen == 1 && causal != "") print causal }

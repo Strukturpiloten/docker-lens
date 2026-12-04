@@ -94,6 +94,7 @@ diagnostic_tokens!(CleanupOperation {
 });
 diagnostic_tokens!(DiagnosticSlot {
     None => "none", PrimaryNetwork => "primary_network", SecondaryNetwork => "secondary_network",
+    OrdinaryNetwork => "ordinary_network",
     Server => "server", PrimaryPeer => "primary_peer", SecondaryPeer => "secondary_peer"
 });
 
@@ -140,6 +141,7 @@ impl DiagnosticSlot {
         match slot {
             "primary_network" => Self::PrimaryNetwork,
             "secondary_network" => Self::SecondaryNetwork,
+            "ordinary_network" => Self::OrdinaryNetwork,
             "server" => Self::Server,
             "primary_peer" => Self::PrimaryPeer,
             "secondary_peer" => Self::SecondaryPeer,
@@ -259,9 +261,10 @@ struct Resource {
     deleted: bool,
 }
 impl Resource {
-    fn new(run: &str, role: &str, slot: &str) -> Self {
+    fn new(run: &str, role: &str, slot: &str, rich: bool) -> Self {
+        let slots = if rich { &rich::SLOTS } else { &SLOTS };
         assert!(
-            matches!(role, "oracle" | "rendered") && SLOTS.contains(&slot),
+            matches!(role, "oracle" | "rendered") && slots.contains(&slot),
             "closed attachment role/slot"
         );
         Self {
@@ -281,6 +284,33 @@ impl Resource {
             "containers"
         }
     }
+}
+
+fn rich_disconnect_allowed(
+    network: &Resource,
+    resources: &[Resource],
+    prefix: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> bool {
+    network.network
+        && network.slot == "secondary_network"
+        && network.live
+        && !network.deleted
+        && network
+            .id
+            .as_ref()
+            .is_some_and(|id| path == format!("{prefix}/networks/{id}/disconnect"))
+        && resources.iter().any(|member| {
+            !member.network
+                && member.role == network.role
+                && member.slot == "server"
+                && member.live
+                && !member.deleted
+                && member.id.as_ref().is_some_and(|id| {
+                    body.is_some_and(|body| *body == json!({"Container":id,"Force":false}))
+                })
+        })
 }
 
 fn cleanup_reserve(history: usize, outstanding: usize) -> Duration {
@@ -687,6 +717,9 @@ impl Run {
             if method != "POST" {
                 return false;
             }
+            if self.rich && rich_disconnect_allowed(r, &self.resources, &prefix, path, body) {
+                return true;
+            }
             if r.network && path == format!("{prefix}/networks/create") {
                 return body.is_some_and(|v| {
                     v["Name"] == r.name && (!self.rich || v["Labels"][OWNER] == self.token)
@@ -705,15 +738,30 @@ impl Run {
             }
             r.network
                 && r.id.is_some()
+                && (!self.rich || (r.live && !r.deleted))
                 && path == format!("{prefix}/networks/{}/connect", r.name)
                 && body.is_some_and(|v| {
+                    if self.rich && v.as_object().is_none_or(|fields| fields.len() != 2) {
+                        return false;
+                    }
                     self.resources.iter().any(|server| {
                         server.role == r.role
                             && (server.slot == "server"
                                 || self.rich && server.slot == "primary_peer")
-                            && (!self.rich || r.slot == "secondary_network")
                             && server.id.is_some()
+                            && (!self.rich || (server.live && !server.deleted))
                             && v["Container"] == server.name
+                            && (!self.rich
+                                || r.slot == "secondary_network"
+                                    && rich::secondary_connect_matches(
+                                        &server.slot,
+                                        &v["EndpointConfig"],
+                                    )
+                                || r.slot == "ordinary_network"
+                                    && rich::ordinary_connect_matches(
+                                        &server.slot,
+                                        &v["EndpointConfig"],
+                                    ))
                     })
                 })
         })
@@ -843,7 +891,7 @@ impl Run {
         value
     }
     fn add(&mut self, role: &str, slot: &str) -> usize {
-        let mut r = Resource::new(&self.token, role, slot);
+        let mut r = Resource::new(&self.token, role, slot, self.rich);
         if self.rich {
             r.name = rich::name(&self.token, role, slot);
         }
@@ -1495,7 +1543,7 @@ impl Run {
         self.work_stage(diagnostic_role, WorkStage::RequestPlan);
         let names: Vec<_> = SLOTS
             .iter()
-            .map(|slot| Resource::new(&self.token, role, slot).name)
+            .map(|slot| Resource::new(&self.token, role, slot, false).name)
             .collect();
         let primary_alias = format!("na-{}-{role}-primary", self.token);
         let secondary_alias = format!("na-{}-{role}-secondary", self.token);
@@ -2344,7 +2392,7 @@ fn attachment_literal_wire_is_independent_and_contains_only_requested_groups() {
         "private/image:1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let names: Vec<_> = SLOTS
         .iter()
-        .map(|slot| Resource::new(token, "rendered", slot).name)
+        .map(|slot| Resource::new(token, "rendered", slot, false).name)
         .collect();
     let primary = vec!["primary-app".into(), "shared".into()];
     let secondary = vec!["secondary-app".into(), "shared".into()];
@@ -2417,7 +2465,7 @@ fn attachment_output_capacity_refuses_before_io_and_preserves_cleanup() {
 fn attachment_cleanup_budget_and_creation_collision_remain_independent() {
     assert_eq!(cleanup_reserve(5, 5), Duration::from_secs(45));
     assert_eq!(cleanup_reserve(10, 5), Duration::from_secs(55));
-    let pending = Resource::new("Ab12Cd34", "oracle", "server");
+    let pending = Resource::new("Ab12Cd34", "oracle", "server", false);
     assert!(!pending.live && pending.id.is_none());
     assert!(canonical(&"a".repeat(64), 64));
     assert!(!canonical(&"A".repeat(64), 64));
@@ -2633,4 +2681,52 @@ fn attachment_diagnostic_write_failure_does_not_reset_first_failure() {
     );
     assert_eq!(first.work, Some(site));
     assert!(first.cleanup.is_none());
+}
+
+#[test]
+fn rich_disconnect_is_limited_to_the_held_same_role_secondary_and_server() {
+    fn held(role: &str, slot: &str, ch: &str) -> Resource {
+        let mut resource = Resource::new("Ab12Cd34", role, slot, true);
+        resource.id = Some(ch.repeat(64));
+        resource.live = true;
+        resource
+    }
+    let network = held("oracle", "secondary_network", "a");
+    let primary = held("oracle", "primary_network", "b");
+    let server = held("oracle", "server", "c");
+    let peer = held("oracle", "primary_peer", "d");
+    let other_server = held("rendered", "server", "e");
+    let mut deleted = held("oracle", "server", "f");
+    deleted.live = false;
+    deleted.deleted = true;
+    let members = [server, peer, other_server, deleted];
+    let path = format!("/v1.41/networks/{}/disconnect", "a".repeat(64));
+    let body = json!({"Container":"c".repeat(64),"Force":false});
+    let allowed = |path: &str, body: Option<&Value>| {
+        rich_disconnect_allowed(&network, &members, "/v1.41", path, body)
+    };
+    assert!(allowed(&path, Some(&body)));
+    assert!(!allowed(&path, None));
+    for wrong in [
+        json!({"Container":"d".repeat(64),"Force":false}),
+        json!({"Container":"e".repeat(64),"Force":false}),
+        json!({"Container":"f".repeat(64),"Force":false}),
+        json!({"Container":"c".repeat(64),"Force":true}),
+        json!({"Container":"c".repeat(64)}),
+        json!({"Container":"c".repeat(64),"Force":false,"Extra":false}),
+    ] {
+        assert!(!allowed(&path, Some(&wrong)));
+    }
+    assert!(!allowed(
+        "/v1.41/networks/dl-nr-Ab12Cd34-oracle-secondary-network/disconnect",
+        Some(&body)
+    ));
+    let primary_path = format!("/v1.41/networks/{}/disconnect", "b".repeat(64));
+    assert!(!rich_disconnect_allowed(
+        &primary,
+        &members,
+        "/v1.41",
+        &primary_path,
+        Some(&body)
+    ));
 }

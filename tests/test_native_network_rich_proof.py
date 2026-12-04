@@ -21,11 +21,11 @@ LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-
 
 def fixture(context):
     return {
-        "schema_version": 2, "contract": CONTRACT, "context": copy.deepcopy(context),
+        "schema_version": 5, "contract": CONTRACT, "context": copy.deepcopy(context),
         "roles": [{
             "role": role, "request_check": request,
             "resources": [
-                {"slot": slot, "id": f"{4 * ri + si + 1:064x}",
+                {"slot": slot, "id": f"{5 * ri + si + 1:064x}",
                  "name": f"dl-nr-{context['run_id']}-{role}-{slot.replace('_', '-')}",
                  "owner": context["run_id"]}
                 for si, slot in enumerate(SLOTS)
@@ -38,6 +38,10 @@ def fixture(context):
                 "range_allocation": "secondary_omitted_v4_in_authored_range",
                 "endpoint_readback": "typed_and_matching_id_addresses_prefixes_on_both_bridges",
                 "secondary_http": "literal_authored_ipv4_and_ipv6",
+                "ordinary_ipv6": "owned_non_internal_bridge_literal_opposite_peer_http",
+                "ipv6_range_allocation": "ordinary_omitted_v6_in_authored_range",
+                "secondary_dual_static": "owned_reconnect_both_configured_runtime_and_opposite_peer_http",
+                "auxiliary_allocation": "primary_v4_v6_reserved_lower_exact_sole_free",
             },
             "cleanup": "absent",
         } for ri, (role, request) in enumerate((
@@ -76,7 +80,25 @@ class RichBridgeProofTests(unittest.TestCase):
             "reused ID": lambda v: v["roles"][1]["resources"][0].update(id=v["roles"][0]["resources"][0]["id"]),
             "outer ID": lambda v: v["roles"][1]["resources"][0].update(id=v["context"]["outer"]["id"]),
             "ownership mismatch": lambda v: v["roles"][0]["resources"][1].update(owner="Foreign1"),
-            "old private proof": lambda v: v.update(schema_version=1, contract=RAW_CONTRACT),
+            "old private proof": lambda v: v.update(schema_version=2, contract="network-rich-bridge-v2"),
+            "prior private proof": lambda v: v.update(schema_version=3, contract="network-rich-bridge-v3"),
+            "missing dual static evidence": lambda v: v["roles"][0]["checks"].pop("secondary_dual_static"),
+            "single-family reconnect": lambda v: v["roles"][1]["checks"].update(
+                secondary_dual_static="owned_reconnect_ipv4_only"
+            ),
+            "missing opposite collection": lambda v: v["roles"][0]["checks"].update(
+                secondary_dual_static="owned_reconnect_both_configured_runtime"
+            ),
+            "earlier reconnect proof": lambda v: v.update(schema_version=4, contract="network-rich-bridge-v4"),
+            "missing ordinary bridge": lambda v: v["roles"][0]["resources"].pop(2),
+            "missing auxiliary allocation": lambda v: v["roles"][0]["checks"].pop("auxiliary_allocation"),
+            "weak auxiliary allocation": lambda v: v["roles"][1]["checks"].update(
+                auxiliary_allocation="different_address"
+            ),
+            "missing IPv6 range evidence": lambda v: v["roles"][0]["checks"].pop("ipv6_range_allocation"),
+            "ordinary scope from internal bridge": lambda v: v["roles"][1]["checks"].update(
+                ordinary_ipv6="owned_internal_bridge_literal_opposite_peer_http"
+            ),
             "missing range proof": lambda v: v["roles"][0]["checks"].pop("range_allocation"),
             "incorrect typed IPAM": lambda v: v["roles"][0]["checks"].update(typed_ipam="unknown"),
             "incorrect endpoint readback": lambda v: v["roles"][1]["checks"].update(endpoint_readback="unknown"),
@@ -119,7 +141,7 @@ class RichBridgeProofTests(unittest.TestCase):
                         proof.symlink_to(alternate)
                     else:
                         proof.write_text({
-                            "duplicate": '{"schema_version":2,' + raw[1:],
+                            "duplicate": '{"schema_version":5,' + raw[1:],
                             "oversize": "x" * (16 * 1024 + 1),
                             "public": raw,
                         }[name])

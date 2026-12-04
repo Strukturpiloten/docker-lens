@@ -1522,7 +1522,7 @@ export NATIVE_BIND_SOURCE=/dockerlens-native/native-bind
 export NATIVE_SHAPES_PATH="$run_dir/target-shapes.json"
 export NATIVE_SOURCE_PROBES_PATH="$run_dir/source-probes.json"
 export NATIVE_NETWORK_PROBES_PATH="$run_dir/network-probes.json"
-export NATIVE_NETWORK_RICH_PROOF_PATH="$run_dir/network-rich-bridge-v2.json"
+export NATIVE_NETWORK_RICH_PROOF_PATH="$run_dir/network-rich-bridge-v5.json"
 export NATIVE_VOLUME_PROBES_PATH="$run_dir/volume-probes.json"
 export NATIVE_VOLUME_LABEL_PROBES_PATH="$run_dir/volume-label-probes.json"
 export NATIVE_IDENTITY_PROBES_PATH="$run_dir/identity-probes.json"
@@ -1533,8 +1533,8 @@ export NATIVE_BIND_RELABEL_PROOF_PATH="$run_dir/bind-relabel-config-v1.json"
 export NATIVE_EXTERNAL_NETWORK_PROOF_PATH="$run_dir/external-network-internal-v1.json"
 export NATIVE_STOP_SIGNAL_PROOF_PATH="$run_dir/stop-signal-v1.json"
 export NATIVE_LIFECYCLE_PROOF_PATH="$run_dir/lifecycle-v1.json"
-export NATIVE_RUNTIME_FILESYSTEM_PROOF_PATH="$run_dir/runtime-filesystem-v1.json"
-export NATIVE_TMPFS_EFFECT_PROOF_PATH="$run_dir/tmpfs-effect-v1.json"
+export NATIVE_RUNTIME_FILESYSTEM_PROOF_PATH="$run_dir/runtime-filesystem-v2.json"
+export NATIVE_TMPFS_EFFECT_PROOF_PATH="$run_dir/tmpfs-effect-v2.json"
 export NATIVE_HEALTH_START_INTERVAL_BOUNDARY_PROOF_PATH="$run_dir/health-start-interval-boundary-v1.json"
 export NATIVE_LIFECYCLE_DEFAULT_EFFECT_PROOF_PATH="$run_dir/lifecycle-default-effects-v1.json"
 export NATIVE_HOSTNAME_PROOF_PATH="$run_dir/hostname-v2.json"
@@ -1544,7 +1544,7 @@ export NATIVE_SHM_SIZE_PROOF_PATH="$run_dir/shm-size-v2.json"
 export NATIVE_SHM_SIZE_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
 export NATIVE_SUPPLEMENTARY_GROUPS_PROOF_PATH="$run_dir/supplementary-groups-v2.json"
 export NATIVE_SUPPLEMENTARY_GROUPS_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
-export NATIVE_KERNEL_SETTINGS_PROOF_PATH="$run_dir/kernel-settings-v1.json"
+export NATIVE_KERNEL_SETTINGS_PROOF_PATH="$run_dir/kernel-settings-v2.json"
 export NATIVE_KERNEL_SETTINGS_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
 export NATIVE_PIDS_PROOF_PATH="$run_dir/pids-v2.json"
 export NATIVE_PIDS_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA
@@ -1843,7 +1843,13 @@ fi
   export NATIVE_LIFECYCLE_CLEANUP_OWNER=native_conformance_outer_v1
 "$(dirname "$0")/run-exact-native-test.sh" native_lifecycle live_lifecycle_matches_engine
 "$(dirname "$0")/run-exact-native-test.sh" native_runtime_filesystem live_runtime_filesystem_matches_engine
+python3 "$script_dir/native_runtime_filesystem_proof.py" "$run_dir" "$NATIVE_RUNTIME_FILESYSTEM_CANDIDATE_SHA" "$run_id" \
+  "$lane" "$server_version" "$api_version" "$expected_mode" "$installed_docker_package" \
+  "$NATIVE_FIXTURE_IMAGE" "$image" "$NATIVE_OUTER_CONTAINER_ID" "$NATIVE_BIND_RELABEL_DAEMON_UID"
 "$(dirname "$0")/run-exact-native-test.sh" native_tmpfs_effect live_tmpfs_effects_match_engine
+python3 "$script_dir/native_tmpfs_effect_proof.py" "$run_dir" "$NATIVE_TMPFS_EFFECT_CANDIDATE_SHA" "$run_id" \
+  "$lane" "$server_version" "$api_version" "$expected_mode" "$installed_docker_package" \
+  "$NATIVE_FIXTURE_IMAGE" "$image" "$NATIVE_OUTER_CONTAINER_ID" "$NATIVE_BIND_RELABEL_DAEMON_UID"
 "$(dirname "$0")/run-exact-native-test.sh" native_health_start_interval_boundary live_health_start_interval_boundary_matches_engine
 "$(dirname "$0")/run-exact-native-test.sh" native_lifecycle_default_effect live_lifecycle_default_effects_match_engine
 )

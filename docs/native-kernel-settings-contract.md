@@ -1,6 +1,59 @@
-# Diagonal no-new-privileges and IPv4 forwarding source proof
+# No-new-privileges and IPv4 forwarding source proof
 
-`kernel-settings-v1` is recovered mandatory invocation 26. It retains
+`kernel-settings-v2` is the current mandatory invocation 26. It retains
+the v1 diagonal controls and adds these separately authored CLI and renderer
+pairs, in order after the original three.
+
+| Case | SecurityOpt | Sysctls |
+| --- | --- | --- |
+| `nnp_false_only` | `no-new-privileges:false` | omitted |
+| `nnp_true_only` | `no-new-privileges:true` | omitted |
+| `forward_zero_only` | omitted | `net.ipv4.ip_forward=0` |
+| `forward_one_only` | omitted | `net.ipv4.ip_forward=1` |
+
+Omission stays observable rather than acquiring a default expectation. Each fixture
+still verifies the exact created fields, actual PID 1 and bound exec child's
+NoNewPrivs, and matching IPv4 forwarding reads in the owned network namespace.
+Only the expressly authored field has a required Boolean or forwarding value.
+The CLI flags, independently authored complete Engine request, and typed intent
+keep each omitted member absent. The guest programs perform the same readbacks
+and executable/argv/namespace checks described below. No broader settings or
+interactions acquire a positive result.
+
+The original six fixture IDs are captured and decoded as one batch. The fixtures
+then retire before starting the eight later slots. Both batches use the original
+pre-delete exact ownership reads, one precise delete, immediate ID/name absence
+and two final ID/name absence rounds. Failed work retirement goes directly to
+the existing authenticated outer owner. Namespace inode identities are unique
+within each simultaneously held batch and distinct from the outer namespaces.
+Container IDs remain distinct across both batches.
+
+Each acquisition has a 16-request reservation and the original response and
+transport bounds. The measured first batch charge leaves only its unused share
+of 512 KiB and ten seconds for the second batch. The six-slot retirement uses
+54 captures during Work; terminal cleanup uses 72, below the original
+100-call reserve. Conservative retirement and terminal byte bounds are
+1,339,392 and 1,785,856, respectively, including two consumed ownership bodies
+per slot. Both retain ordinary 2 MiB, cleanup 2 MiB and aggregate 4 MiB limits.
+The ordinary totals are 196/197 upstream/Debian on Podman and 198/199 on Docker,
+including the work retirement, both acquisition reservations and final reads.
+The one 180-second owner deadline has up to 112 seconds for Work and retirement,
+46 for terminal cleanup and 22 for final reads and proof publication. The held
+reader checks measured phase offsets and the actual acquisition intervals. These
+limits describe resource capacity. Fresh four-lane elapsed, body, cleanup and
+effect evidence remains required.
+
+The fixed private child is `kernel-settings-v2.json`. Both the mandatory child
+reader and emitter require v2. The current raw scope
+`diagonal_and_independently_authored_fields` enumerates six authored cells and
+leaves the baseline separately observed. A `null` in a raw authored-cell
+descriptor denotes an omitted input. Capture, context and live details remain
+private. The compiled catalogue and historical v1 observations retain their
+existing evidence and scope. [ADR 0064](decisions/0064-independent-kernel-settings-source.md)
+
+## Retained v1 diagonal contract and custody history
+
+`kernel-settings-v1` was recovered mandatory invocation 26. It retains
 closed unadmitted source observations and no selected catalogue admission. The kernel-local
 cleanup repair changes no shared transport/helper, private proof protocol,
 registration, unadmitted projection, catalogue, product API, workflow, operational pin,

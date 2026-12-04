@@ -22,6 +22,16 @@
   caller-selected destination capture. Compatible reported metadata leaves
   delegation and enforcement unverified. See the
   [destination contract](docs/destination-pids-prerequisite.md).
+- For callers of the development logging API, `json-file` `max-size` now
+  rejects a leading plus sign and sizes that either Engine would round or
+  overflow. Write `1m` for `+1m`. Use decimal digits followed by `k`, `m`
+  or `g`. After decimal scaling, the byte count must be positive, fit in a
+  signed 64-bit integer, and be exactly representable in binary64. See the
+  [logging size contract](docs/native-logging-contract.md#authored-max-size-validation).
+- In the development container API, an `ExtraHosts` list that assigns different
+  addresses to case variants of the same hostname now returns
+  `IntentError::DuplicateContainerSetting`. Use a distinct hostname for each
+  such mapping.
 - Rust 1.98.1 is the minimum, up from 1.85.0. The exact `serde_json`
   requirement changes from `=1.0.149` to `=1.0.154`. If your manifest excludes
   1.0.154, update its constraint and regenerate the lockfile.

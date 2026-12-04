@@ -14,7 +14,11 @@ OUTPUT_LIMIT = 8192
 TIMEOUT = 7
 REQUEST_LIMIT = 8388608
 DIAGNOSTIC = "invalid native kernel cleanup"
-INSPECT_PATH = re.compile(r"/v(?:1\.41|1\.56)/containers/(?:[0-9a-f]{64}|dl-ks-[A-Za-z0-9]{8}-(?:omitted|false_zero|true_one)-(?:oracle|rendered))/json")
+INSPECT_PATH = re.compile(
+    r"/v(?:1\.41|1\.56)/containers/(?:[0-9a-f]{64}|dl-ks-[A-Za-z0-9]{8}-"
+    r"(?:omitted|false_zero|true_one|nnp_false_only|nnp_true_only|forward_zero_only|forward_one_only)-"
+    r"(?:oracle|rendered))/json"
+)
 SPEC = importlib.util.spec_from_file_location("kernel_cleanup_http", Path(__file__).with_name("native-unix-http.py"))
 HTTP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HTTP)

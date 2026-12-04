@@ -483,8 +483,8 @@ class NativeEvidenceTests(unittest.TestCase):
         external_network_path = root / "external-network-internal-v1.json"
         stop_signal_path = root / "stop-signal-v1.json"
         lifecycle_path = root / "lifecycle-v1.json"
-        runtime_filesystem_path = root / "runtime-filesystem-v1.json"
-        tmpfs_effect_path = root / "tmpfs-effect-v1.json"
+        runtime_filesystem_path = root / "runtime-filesystem-v2.json"
+        tmpfs_effect_path = root / "tmpfs-effect-v2.json"
         health_boundary_path = root / "health-start-interval-boundary-v1.json"
         lifecycle_default_effect_path = root / "lifecycle-default-effects-v1.json"
         hostname_path = root / "hostname-v2.json"
@@ -524,7 +524,7 @@ class NativeEvidenceTests(unittest.TestCase):
             network_attachment_path.write_text(json.dumps(network if network_attachment is None else network_attachment), encoding="utf-8")
             network_attachment_path.chmod(0o600)
         if not rich_bridge_missing:
-            rich_path = root / "network-rich-bridge-v2.json"
+            rich_path = root / "network-rich-bridge-v5.json"
             rich_value = rich_bridge_fixture(network["context"]) if rich_bridge is None else rich_bridge
             rich_path.write_text(json.dumps(rich_value), encoding="utf-8")
             rich_path.chmod(0o600)
@@ -559,13 +559,11 @@ class NativeEvidenceTests(unittest.TestCase):
         if not lifecycle_missing:
             lifecycle_path.write_text(json.dumps(life if lifecycle is None else lifecycle), encoding="utf-8")
             lifecycle_path.chmod(0o600)
-        runtime = runtime_filesystem_fixture(lane)
+        runtime = runtime_filesystem_fixture(lane, outer_backend="docker" if outer_backend == "docker" else "podman")
         runtime["context"].update(external["context"])
-        for case in runtime["cases"]:
-            for role in case["containers"]:
-                role["image"] = HEALTH_FIXTURE_IMAGE
         if not runtime_filesystem_missing:
-            runtime_filesystem_path.write_text(json.dumps(runtime if runtime_filesystem is None else runtime_filesystem), encoding="utf-8")
+            runtime_filesystem_path.write_text(json.dumps(
+                runtime if runtime_filesystem is None else runtime_filesystem, separators=(",", ":")), encoding="utf-8")
             runtime_filesystem_path.chmod(0o600)
         tmpfs, _ = tmpfs_effect_fixture(lane)
         tmpfs["context"].update(external["context"])
@@ -606,13 +604,16 @@ class NativeEvidenceTests(unittest.TestCase):
         for family_fixture, family_name, override, missing in (
             (shm_size_fixture, "shm-size-v2", shm_size, shm_size_missing),
             (supplementary_groups_fixture, "supplementary-groups-v2", supplementary_groups, supplementary_groups_missing),
-            (kernel_settings_fixture, "kernel-settings-v1", kernel_settings, kernel_settings_missing),
+            (kernel_settings_fixture, "kernel-settings-v2", kernel_settings, kernel_settings_missing),
         ):
-            payload = family_fixture(lane)
+            if family_fixture is kernel_settings_fixture:
+                payload = family_fixture(lane, outer_backend=outer_backend)
+            else:
+                payload = family_fixture(lane)
+                if outer_backend == "docker":
+                    payload["accounting"]["ordinary_calls"] += 2
+                    payload["accounting"]["ordinary_bytes"] += 131072
             payload["context"].update(external["context"])
-            if outer_backend == "docker":
-                payload["accounting"]["ordinary_calls"] += 2
-                payload["accounting"]["ordinary_bytes"] += 131072
             if not missing:
                 family_path = root / (family_name + ".json")
                 family_path.write_text(json.dumps(payload if override is None else override), encoding="utf-8")

@@ -71,19 +71,24 @@ class KernelSettingsSourceTests(unittest.TestCase):
             with self.subTest(drifted=drifted):
                 self.assertNotEqual(drifted, expected)
 
-    def test_only_diagonal_intents_and_explicit_false_requires_zero(self):
+    def test_independently_authored_intents_and_explicit_false_requires_zero(self):
         source = self.compact()
-        self.assertIn('[("omitted",None),("false_zero",Some(false)),("true_one",Some(true)),]', source)
-        for needle in ('"--security-opt".into()', '"no-new-privileges:{flag}"', '"--sysctl".into()',
-                       '"net.ipv4.ip_forward={}"', 'SecurityOption::NoNewPrivileges(flag)', 'b"net.ipv4.ip_forward"',
-                       '"SecurityOpt":[format!("no-new-privileges:{flag}")]', '"Sysctls":{"net.ipv4.ip_forward":ifflag{"1"}else{"0"}}',
-                       'nnp==u8::from(flag)', 'forward==u8::from(flag)', '"scope":"diagonal_omitted_false0_true1_only"'):
+        for case in ('("omitted",None,None)', '("false_zero",Some(false),Some(0))',
+                     '("true_one",Some(true),Some(1))', '("nnp_false_only",Some(false),None)',
+                     '("nnp_true_only",Some(true),None)', '("forward_zero_only",None,Some(0))',
+                     '("forward_one_only",None,Some(1))'):
+            self.assertIn(case, source)
+        for needle in ('"nnp_false_only"=>&["--security-opt","no-new-privileges:false"]',
+                       '"forward_one_only"=>&["--sysctl","net.ipv4.ip_forward=1"]',
+                       '"nnp_true_only"=>json!({"SecurityOpt":["no-new-privileges:true"]})',
+                       '"forward_zero_only"=>json!({"Sysctls":{"net.ipv4.ip_forward":"0"}})',
+                       'SecurityOption::NoNewPrivileges(flag)', 'nnp==u8::from(flag)', 'forward==bit',
+                       '"scope":"diagonal_and_independently_authored_fields"'):
             self.assertIn(needle, source)
         self.assertIn('inherited one cannot count as false', self.raw())
         self.assertNotIn('unsupported_inherited', self.raw())
-        self.assertIn('FieldState::Missing', self.raw())
-        self.assertIn('FieldState::Null', self.raw())
-        self.assertIn('FieldState::Empty', self.raw())
+        for state in ('Missing', 'Null', 'Empty'):
+            self.assertIn('FieldState::' + state, self.raw())
 
     def test_private_per_kind_namespaces_are_bound_to_unchanged_outer_without_mutation(self):
         source = self.compact()
@@ -101,39 +106,43 @@ class KernelSettingsSourceTests(unittest.TestCase):
         for forbidden in ('--cap-add', '--cap-drop', 'SYS_ADMIN', '--network=host', '--pid=host'):
             self.assertNotIn(forbidden, self.raw())
 
-    def test_actual_one_batch_decoder_checks_security_sysctl_identity_and_availability(self):
+    def test_actual_decoder_batches_check_security_sysctl_identity_and_availability(self):
         source = self.compact()
-        capture = source.split('fnacquisition(', 1)[1].split('#[test]', 1)[0]
+        capture = source.split('fnacquisition(', 1)[1].split('fnkernel_cleanup_room(', 1)[0]
         self.assertEqual(capture.count('letcapture=acquire('), 1)
         for needle in ('run.calls.set(calls)', 'run.bytes.set(bytes)'):
             self.assertLess(capture.index(needle), capture.index('letcapture=acquire('))
-        for needle in ('checked_add(16)', 'checked_add(BODY_ALLOWANCE)', 'Selector::ContainerIds(ids)',
-                       'max_selected_resources:6', 'max_expansions:8', 'max_response_bytes:131072',
-                       'Duration::from_secs(46)', 'Duration::from_secs(10)', 'capture.selected_roots().len()==6',
-                       'decode_capture(&capture)', 'decoded.containers.len()==6', 'seen.insert(index)',
+        for needle in ('checked_add(ACQUIRE_CALLS)', 'checked_add(body_allowance)', 'Selector::ContainerIds(ids)',
+                       'max_selected_resources:count', 'max_expansions:8', 'max_response_bytes:body_allowance.min(131072)',
+                       'run.acquisition_remaining().min(time_allowance)', 'capture.selected_roots().len()==count',
+                       'decode_capture(&capture)', 'decoded.containers.len()==count', 'seen.insert(offset)',
                        'container.runtime.security_options', 'container.runtime.sysctls', 'Origin::Effective',
-                       'Availability::Present', 'security.availability==states[index].0.availability()',
-                       'sysctls.availability==states[index].1.availability()', 'entry.key.as_bytes()==b"net.ipv4.ip_forward"',
+                       'Availability::Present', 'security.availability==states[offset].0.availability()',
+                       'sysctls.availability==states[offset].1.availability()', 'entry.key.as_bytes()==b"net.ipv4.ip_forward"',
                        '"byte_scope":"decoded_response_bodies_only"', '"actual_wire_bytes":"not_measured"'):
             self.assertIn(needle, capture)
-        self.assertIn('constBODY_ALLOWANCE:usize=512*1024', source)
+        for needle in ('constBODY_ALLOWANCE:usize=512*1024', 'constACQUIRE_CALLS:usize=16',
+                       'constACQUIRE_TIME:Duration=Duration::from_secs(10)', 'forbatchin[0..RETIRE_SLOTS,RETIRE_SLOTS..SLOTS]',
+                       'BODY_ALLOWANCE-prior["actual_body_bytes"]', 'ACQUIRE_TIME-Duration::from_nanos'):
+            self.assertIn(needle, source)
 
-    def test_borrowed_six_slots_one_cleanup_and_private_protocol_keep_all_original_limits(self):
+    def test_kernel_owner_retires_first_batch_and_keeps_shared_budget(self):
         source = self.compact()
-        for needle in ('run.ids=vec![None;6]', 'run.attempted=vec![false;6]', 'BoundOuterCleanupOwner::bind(&run)',
-                       '!run.image_attempted&&run.derived_id.is_none()', 'cleanup_calls==54', 'ordinary_bytes<=MAX_BYTES-CLEANUP_BYTES',
-                       'Duration::from_secs(134)', 'Duration::from_secs(46)', 'Duration::from_secs(180)',
+        for needle in ('run.ids=vec![None;SLOTS]', 'run.attempted=vec![false;SLOTS]', 'BoundOuterCleanupOwner::bind(&run)',
+                       '!run.image_attempted&&run.derived_id.is_none()', 'cleanup_calls==TERMINAL_CALLS', 'ordinary_bytes<=MAX_BYTES-CLEANUP_BYTES',
+                       'BorrowedOwnerPhase::WorkRetirement', 'run.attempted[..RETIRE_SLOTS].fill(false)',
+                       'run.finish_borrowed_work()', 'run.borrowed_final_cutoff()', 'retirement_uncertain{CleanupDisposition::OuterTeardownRequired',
                        '"initial_context_acquisition":{"max_requests":16,"max_body_bytes":2097152,"max_elapsed_seconds":15',
                        '"accounting":"separate_existing_bound"', '"capability_admission":[],"catalogue_admission":false'):
             self.assertIn(needle, source)
-        self.assertEqual(source.count('cleanup_kernel(&run)'), 1)
+        self.assertEqual(source.count('cleanup_kernel(&run)'), 2)
         self.assertLess(source.index('terminal_cleanup(&mutrun,&owner,disposition)'), source.index('require_verified_result(result,disposition)'))
-        self.assertLess(source.index('require_verified_result(result,disposition)'), source.index('target.publish(&proof)'))
+        self.assertLess(source.index('require_verified_result(result,disposition)'), source.index('target.publish_before(&proof,final_cutoff)'))
         for forbidden in ('run.cleanup()', 'implDrop', 'run.calls.set(0)', 'run.bytes.set(0)', 'run.deadline='):
             self.assertNotIn(forbidden, source)
         markers = re.findall(r'eprintln!\(\s*"([^"]*)"\s*\)', self.raw())
         self.assertEqual(set(markers), {'DOCKERLENS_NATIVE_CHECK: kernel_settings_' + item
-                                      for item in ('context', 'effects', 'capture', 'cleanup', 'proof')})
+                                      for item in ('context', 'effects', 'capture', 'retire', 'cleanup', 'proof')})
         self.assertEqual(self.raw().count('eprintln!('), len(markers))
         reader = (ROOT / 'scripts/native_kernel_settings_proof.py').read_text()
         self.assertIn('lambda proof, context: validate_kernel_settings_proof(proof, context, outer_backend=outer_backend)', reader)
@@ -149,17 +158,17 @@ class KernelSettingsSourceTests(unittest.TestCase):
         inspect = source.split('fnkernel_cleanup_inspect(', 1)[1].split('fnkernel_cleanup_with(', 1)[0]
         self.assertIn('run.request_allowed("GET",&path)', inspect)
         self.assertIn('format!("/v{}/containers/{key}/json",run.api)', inspect)
-        self.assertIn('run.timer(true,false)', inspect)
+        self.assertIn('run.command_capture_room(run.calls.get(),reserved,true)', inspect)
         self.assertIn('/scripts/native_kernel_cleanup.py', inspect)
-        self.assertLess(inspect.index('kernel_cleanup_room(run.calls.get(),run.bytes.get())'), inspect.index('run.capture('))
-        self.assertLess(inspect.index('run.bytes.set(reserved)'), inspect.index('run.capture('))
-        self.assertLess(inspect.index('run.capture('), inspect.index('kernel_cleanup_charge(run.bytes.get(),body_bytes)'))
+        self.assertLess(inspect.index('kernel_cleanup_room(run.calls.get(),run.bytes.get())'), inspect.index('run.capture_timed('))
+        self.assertLess(inspect.index('run.bytes.set(reserved)'), inspect.index('run.capture_timed('))
+        self.assertLess(inspect.index('run.capture_timed('), inspect.index('kernel_cleanup_charge(run.bytes.get(),body_bytes)'))
         self.assertIn('constCLEANUP_INSPECT_BODY_BYTES:usize=65536;', source)
         self.assertIn('constCLEANUP_PROJECTION_ENVELOPE:usize=8192+2048;', source)
         charge = source.split('fnkernel_cleanup_charge(', 1)[1].split('fnkernel_cleanup_inspect(', 1)[0]
         self.assertIn('CLEANUP_INSPECT_BODY_BYTES.checked_sub(actual_body)?', charge)
         self.assertIn('counted_with_reservation.checked_sub(unused)', charge)
-        self.assertIn('cleanup_bytes<=54*(8192+2048)', source)
+        self.assertIn('cleanup_bytes<=TERMINAL_SLOTS*CLEANUP_SLOT_BYTES', source)
         self.assertNotIn('docker(', inspect)
 
     def test_cleanup_both_exact_owned_reads_precede_delete_and_two_existing_absence_rounds(self):
@@ -186,7 +195,7 @@ class KernelSettingsSourceTests(unittest.TestCase):
     def test_unknown_created_id_has_no_inner_io_and_first_panic_outer_handoff_stay_authoritative(self):
         source = self.compact()
         guard = source.split('fnkernel_cleanup_with(', 1)[1].split('fnremove_kernel_container(', 1)[0]
-        self.assertIn('attempted.len()!=6||ids.len()!=6', guard)
+        self.assertIn('attempted.len()!=SLOTS||ids.len()!=SLOTS', guard)
         self.assertIn('*attempted&&!id.as_deref().is_some_and(identifier)', guard)
         self.assertLess(guard.index('returnCleanupDisposition::OuterTeardownRequired;'), guard.index('inner()'))
         for forbidden in ('inspect(', 'run.api(', 'kernel_cleanup_inspect('):

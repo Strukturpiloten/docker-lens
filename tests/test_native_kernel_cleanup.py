@@ -22,8 +22,8 @@ SECRET = "PRIVATE_KERNEL_CLEANUP_CANARY"
 PATH = f"/v1.56/containers/{NAME}/json"
 
 
-def native():
-    return {"Id": IDENTIFIER, "Name": "/" + NAME,
+def native(name=NAME):
+    return {"Id": IDENTIFIER, "Name": "/" + name,
             "Config": {"Image": IMAGE, "Labels": {helper.OWNER: OWNER, "private": SECRET},
                        "Cmd": ["sh", "-c", "line1\nline2\n" + "x" * 20000], "ArgsEscaped": False},
             "Args": [SECRET, "y" * 8000], "Other": {"nested": [None, True, 1, 1.25]}}
@@ -33,13 +33,13 @@ def encoded(value):
     return json.dumps(value).encode()
 
 
-def expected_owned(value):
+def expected_owned(value, name=NAME):
     """Independent four-field expected ownership, paired with Rust source controls.
 
     This composes the REAL projection with independently expected ownership.
     It is not a claim that Python executes the Rust owned() implementation.
     """
-    return (type(value) is dict and value.get("Id") == IDENTIFIER and value.get("Name") == "/" + NAME
+    return (type(value) is dict and value.get("Id") == IDENTIFIER and value.get("Name") == "/" + name
             and value.get("Config", {}).get("Image") == IMAGE
             and value.get("Config", {}).get("Labels", {}).get(helper.OWNER) == OWNER)
 
@@ -175,6 +175,90 @@ class KernelCleanupTests(unittest.TestCase):
                 with patch.object(helper.HTTP, "request", return_value=(404, b'{"message":"absent"}')):
                     self.assertEqual(helper.request_projection("/private/engine.sock", f"/v{version}/containers/{key}/json")["status"], 404)
 
+    def test_every_fixed_paired_name_on_both_apis_uses_one_bounded_private_get(self):
+        fixed_stems = ("omitted", "false_zero", "true_one", "nnp_false_only", "nnp_true_only",
+                       "forward_zero_only", "forward_one_only")
+        socket_path = "/private/engine.sock"
+        for version in ("1.41", "1.56"):
+            for stem in fixed_stems:
+                for role in ("oracle", "rendered"):
+                    name = f"dl-ks-Ab12Cd34-{stem}-{role}"
+                    path = f"/v{version}/containers/{name}/json"
+                    for status, value in ((200, native(name)), (404, {"message": SECRET})):
+                        with self.subTest(version=version, stem=stem, role=role, status=status):
+                            body = encoded(value)
+                            output, error = Output(), io.StringIO()
+                            with (patch.object(helper.HTTP, "request", return_value=(status, body)) as request,
+                                  patch.object(helper.sys, "stdout", output),
+                                  contextlib.redirect_stderr(error)):
+                                self.assertEqual(helper.main(["--socket", socket_path, "--path", path]), 0)
+                            request.assert_called_once_with(
+                                socket_path, "GET", path, timeout=7, max_response_bytes=65536,
+                                max_request_bytes=8388608, content_type="application/json",
+                            )
+                            expected = ({"Id": IDENTIFIER, "Name": "/" + name, "Config": {
+                                "Image": IMAGE, "Labels": {helper.OWNER: OWNER}}} if status == 200 else None)
+                            wire = output.buffer.getvalue()
+                            self.assertEqual(json.loads(wire), {
+                                "status": status, "body_bytes": len(body), "object": expected})
+                            self.assertLessEqual(len(wire), 8192)
+                            self.assertNotIn(SECRET.encode(), wire)
+                            self.assertNotIn(socket_path.encode(), wire)
+                            self.assertEqual(error.getvalue(), "")
+
+    def test_paired_near_matches_refuse_before_transport_with_private_stderr(self):
+        for version in ("1.41", "1.56"):
+            path = f"/v{version}/containers/dl-ks-Ab12Cd34-forward_one_only-rendered/json"
+            for candidate in (
+                path.replace("forward_one_only", "forward_one"),
+                path.replace("forward_one_only", "forward_one_only_extra"),
+                path.replace("forward_one_only", "nnp_false_onlyforward_one_only"),
+                path.replace("forward_one_only", "nnp-false-only"),
+                path.replace("forward_one_only", "Nnp_false_only"),
+                path.replace("-rendered", "-oracle-rendered"),
+                path.replace("-rendered", "-other"),
+                path.replace("Ab12Cd34", "Ab12Cd3"),
+                path.replace("Ab12Cd34", "Ab12Cd345"),
+                path.replace("Ab12Cd34", "Ab12Cd3é"),
+                path.replace("dl-ks-", "dl-other-"),
+                path + f"?value={SECRET}",
+                path + "\n",
+            ):
+                with self.subTest(path=candidate):
+                    output, error = Output(), io.StringIO()
+                    with (patch.object(helper.HTTP, "request") as request,
+                          patch.object(helper.sys, "stdout", output),
+                          contextlib.redirect_stderr(error)):
+                        self.assertEqual(helper.main(["--socket", "/private/engine.sock", "--path", candidate]), 1)
+                    request.assert_not_called()
+                    self.assertEqual(output.buffer.getvalue(), b"")
+                    self.assertEqual(error.getvalue(), "invalid native kernel cleanup\n")
+
+    def test_paired_paths_do_not_replace_actual_owner_with_name_token(self):
+        for version in ("1.41", "1.56"):
+            for role in ("oracle", "rendered"):
+                name = f"dl-ks-Ab12Cd34-nnp_false_only-{role}"
+                paths = [f"/v{version}/containers/{key}/json" for key in (name, IDENTIFIER)]
+                established = native(name)
+                foreign = native(name)
+                foreign["Config"]["Labels"][helper.OWNER] = "Other123"
+                for wrong_slot in (0, 1):
+                    values = [established, established]
+                    values[wrong_slot] = foreign
+                    with (self.subTest(version=version, role=role, wrong_slot=wrong_slot),
+                          patch.object(helper.HTTP, "request",
+                                       side_effect=[(200, encoded(value)) for value in values]) as request):
+                        owned = []
+                        for slot, path in enumerate(paths):
+                            projection = helper.request_projection("/private/engine.sock", path)
+                            self.assertEqual(projection["object"]["Config"]["Labels"][helper.OWNER],
+                                             "Other123" if slot == wrong_slot else OWNER)
+                            self.assertNotIn(SECRET.encode(), helper.encode(projection))
+                            owned.append(expected_owned(projection["object"], name))
+                        self.assertEqual(owned, [slot != wrong_slot for slot in (0, 1)])
+                        self.assertFalse(all(owned))
+                        self.assertEqual(request.call_count, 2)
+
     def test_malformed_return_frame_transport_errors_and_bad_cli_have_constant_private_refusal(self):
         cases = [(200,), [200, encoded(native())], (200, encoded(native()), 0),
                  (200, "not bytes"), (200, bytearray(b"{}")), (500, encoded({"message": SECRET}))]
@@ -234,8 +318,8 @@ class KernelCleanupTests(unittest.TestCase):
         raw = encoded(native())
         full = raw + b" " * (65536 - len(raw))
         projected = helper.encode(helper.project(200, full))
-        value["accounting"]["cleanup_bytes"] = 12 * (len(full) + len(projected))
-        self.assertGreater(value["accounting"]["cleanup_bytes"], 552960)
+        value["accounting"]["cleanup_bytes"] = 16 * (len(full) + len(projected)) + 72 * 10240
+        self.assertGreater(value["accounting"]["cleanup_bytes"], 1785856)
         with self.assertRaisesRegex(ValueError, "^invalid private kernel settings proof$"):
             reader.validate_kernel_settings_proof(value, value["context"], outer_backend="podman")
 

@@ -6,7 +6,7 @@ from native_network_attachment_proof import (
     canonical, keys, read_private_proof, validate_context,
 )
 
-CONTRACT = "network-rich-bridge-v2"
+CONTRACT = "network-rich-bridge-v5"
 FILENAME = CONTRACT + ".json"
 RAW_CONTRACT = "network-rich-bridge-v1"
 CHECKS = {
@@ -14,15 +14,19 @@ CHECKS = {
     "range_allocation": "secondary_omitted_v4_in_authored_range",
     "endpoint_readback": "typed_and_matching_id_addresses_prefixes_on_both_bridges",
     "secondary_http": "literal_authored_ipv4_and_ipv6",
+    "ordinary_ipv6": "owned_non_internal_bridge_literal_opposite_peer_http",
+    "ipv6_range_allocation": "ordinary_omitted_v6_in_authored_range",
+    "secondary_dual_static": "owned_reconnect_both_configured_runtime_and_opposite_peer_http",
+    "auxiliary_allocation": "primary_v4_v6_reserved_lower_exact_sole_free",
 }
-SLOTS = ("primary_network", "secondary_network", "server", "primary_peer")
+SLOTS = ("primary_network", "secondary_network", "ordinary_network", "server", "primary_peer")
 
 
 def validate_rich_bridge(proof, expected_context):
     validate_context(expected_context)
     keys(proof, ("schema_version", "contract", "context", "roles", "cleanup"))
     validate_context(proof["context"])
-    if (type(proof["schema_version"]) is not int or proof["schema_version"] != 2
+    if (type(proof["schema_version"]) is not int or proof["schema_version"] != 5
             or proof["contract"] != CONTRACT or proof["context"] != expected_context):
         raise ValueError("rich bridge contract or context")
     cleanup = proof["cleanup"]

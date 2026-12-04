@@ -1,5 +1,7 @@
 # Architecture decisions
 
+- [0064: Independently authored kernel settings](0064-independent-kernel-settings-source.md)
+- [0063: Independent init and read-only rootfs source matrix](0063-independent-init-rootfs-source-matrix.md)
 - [0062: Finite identity and security raw-source projection](0062-finite-identity-security-raw-source-projection.md)
   records the exact hostname and named capability scopes and the two coupled
   no-new-privileges and IPv4 forwarding cells without catalogue admission.

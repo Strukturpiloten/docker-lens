@@ -56,9 +56,9 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                         })
                         self.assertEqual(record["capability_outcome"][shape], "available")
                         self.assertEqual(record["admitted_shapes"][shape], [shape])
-                    self.assertEqual(record["kernel_settings_contract"], "kernel-settings-v1")
+                    self.assertEqual(record["kernel_settings_contract"], "kernel-settings-v2")
                     self.assertEqual(record["kernel_settings_outcomes"], {
-                        "admission": "unadmitted", "scope": "diagonal_omitted_false0_true1_only",
+                        "admission": "unadmitted", "scope": "diagonal_and_independently_authored_fields",
                         "outcome": "pid1_and_bound_child_kernel_effects_verified",
                     })
                     self.assertEqual(record["pids_contract"], "pids-v2")
@@ -68,6 +68,10 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                         "authored_cells": [
                             {"no_new_privileges": False, "net.ipv4.ip_forward": "0"},
                             {"no_new_privileges": True, "net.ipv4.ip_forward": "1"},
+                            {"no_new_privileges": False, "net.ipv4.ip_forward": None},
+                            {"no_new_privileges": True, "net.ipv4.ip_forward": None},
+                            {"no_new_privileges": None, "net.ipv4.ip_forward": "0"},
+                            {"no_new_privileges": None, "net.ipv4.ip_forward": "1"},
                         ],
                         "outcome": "pid1_and_bound_exec_child_nnp_and_owned_namespace_forwarding",
                     })
@@ -103,7 +107,7 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                        "NATIVE_OUTER_ENGINE": "podman"}
         state = legacy.emitter_main().__globals__["emit"].__globals__
         for family, contract in (("shm_size", "shm-size-v2"), ("supplementary_groups", "supplementary-groups-v2"),
-                                 ("kernel_settings", "kernel-settings-v1")):
+                                 ("kernel_settings", "kernel-settings-v2")):
             closed = {"contract": contract, "capability_admission": [], "catalogue_admission": False}
             for value in (None, {**closed, "contract": "foreign"}, {**closed, "catalogue_admission": 0},
                           {**closed, "capability_admission": [SECRET]}, {**closed, "extra": SECRET}):
@@ -126,7 +130,7 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
         for family in FAMILIES:
             result, destination = self.emit()
             self.assertEqual(result.returncode, 0, result.stderr)
-            path = destination.parent.parent / (family.replace("_", "-") + ("-v1.json" if family == "kernel_settings" else "-v2.json"))
+            path = destination.parent.parent / (family.replace("_", "-") + "-v2.json")
             original = json.loads(path.read_text())
             destination.unlink()
             for mutation in ("scope", "partial", "calls", "byte_floor", "cleanup", "private",
@@ -145,9 +149,9 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                 elif mutation == "private":
                     proof[SECRET] = SECRET
                 elif mutation == "contract":
-                    proof["contract"] = family.replace("_", "-") + ("-v2" if family == "kernel_settings" else "-v1")
+                    proof["contract"] = family.replace("_", "-") + "-v1"
                 else:
-                    proof["schema_version"] = 2 if family == "kernel_settings" else 1
+                    proof["schema_version"] = 1
                 path.write_text(json.dumps(proof))
                 rejected = self.rerun(result, destination, "podman")
                 self.assertNotEqual(rejected.returncode, 0)
@@ -160,7 +164,7 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
             with self.subTest(case=case_index):
                 result, destination = self.emit()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                path = destination.parent.parent / "kernel-settings-v1.json"
+                path = destination.parent.parent / "kernel-settings-v2.json"
                 proof = json.loads(path.read_text())
                 case = proof["cases"][case_index]
                 case["authored_forwarding"] = forwarding

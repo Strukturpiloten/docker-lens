@@ -1311,7 +1311,7 @@ impl<'de> serde::Deserialize<'de> for UniqueValue {
     }
 }
 
-fn unique_json(bytes: &[u8]) -> PidsResult<Value> {
+pub(super) fn unique_json(bytes: &[u8]) -> PidsResult<Value> {
     serde_json::from_slice::<UniqueValue>(bytes)
         .map(|value| value.0)
         .map_err(|_| "pids-json")

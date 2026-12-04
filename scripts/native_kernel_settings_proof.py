@@ -1,4 +1,4 @@
-"""Closed diagonal kernel-settings-v1 private proof; no runtime or admission."""
+"""Closed kernel-settings-v2 private proof of diagonal and independent settings."""
 
 from pathlib import Path
 import re
@@ -9,10 +9,15 @@ from native_source_accounting import outer_snapshot_cost
 from native_external_network_proof import validate_context
 from native_network_attachment_proof import canonical, keys, read_private_proof
 
-CONTRACT = "kernel-settings-v1"
-FILENAME = "kernel-settings-v1.json"
-CASES = (("omitted", None), ("false_zero", False), ("true_one", True))
+CONTRACT = "kernel-settings-v2"
+FILENAME = "kernel-settings-v2.json"
+SCOPE = "diagonal_and_independently_authored_fields"
+CASES = (("omitted", None, None), ("false_zero", False, 0), ("true_one", True, 1),
+         ("nnp_false_only", False, None), ("nnp_true_only", True, None),
+         ("forward_zero_only", None, 0), ("forward_one_only", None, 1))
 SECOND = 1_000_000_000
+BODY_ALLOWANCE = 524288
+CLEANUP_SLOT_BYTES = 2 * 65536 + 9 * (8192 + 2048)
 
 
 def fail():
@@ -41,6 +46,71 @@ def integer(value, lower, upper):
     return value
 
 
+def verify_accounting(proof, expected_context, extra_calls, extra_bytes):
+    budget = proof["accounting"]
+    keys(budget, ("ordinary_calls", "ordinary_bytes", "before_cleanup_calls", "before_cleanup_bytes",
+                  "cleanup_calls", "cleanup_bytes", "final_calls", "final_bytes", "work_ns", "cleanup_ns",
+                  "final_ns", "elapsed_ns", "deadline_ns", "cleanup_reserve_seconds",
+                  "final_reserve_seconds", "initial_context_acquisition"))
+    ordinary_calls = (197 if expected_context["lane"].startswith("debian11-") else 196) + 2 * extra_calls
+    final_calls = 3 + extra_calls
+    for key, value in (("ordinary_calls", ordinary_calls), ("before_cleanup_calls", ordinary_calls - final_calls),
+                       ("cleanup_calls", 72), ("final_calls", final_calls),
+                       ("cleanup_reserve_seconds", 46), ("final_reserve_seconds", 22)):
+        exact(budget[key], value)
+    ordinary_bytes = integer(budget["ordinary_bytes"], BODY_ALLOWANCE + 1 + 2 * extra_bytes, 2097152)
+    final_bytes = integer(budget["final_bytes"], extra_bytes + 1, extra_bytes + 3 * 73742)
+    before_bytes = integer(budget["before_cleanup_bytes"], BODY_ALLOWANCE + extra_bytes, 2097152 - 3 * 73742 - extra_bytes)
+    exact(before_bytes + final_bytes, ordinary_bytes)
+    integer(budget["cleanup_bytes"], 1, 8 * CLEANUP_SLOT_BYTES)
+    deadline = integer(budget["deadline_ns"], 68 * SECOND + 1, 180 * SECOND)
+    work = integer(budget["work_ns"], 1, deadline - 68 * SECOND)
+    cleanup = integer(budget["cleanup_ns"], 1, 46 * SECOND)
+    final = integer(budget["final_ns"], 1, 22 * SECOND)
+    total = integer(budget["elapsed_ns"], 1, deadline - 1)
+    exact(work + cleanup + final, total)
+    exact(budget["initial_context_acquisition"], {"max_requests": 16, "max_body_bytes": 2097152,
+          "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})
+    retirement = proof["retirement"]
+    keys(retirement, ("calls", "bytes", "started_ns", "finished_ns"))
+    exact(retirement["calls"], 54)
+    integer(retirement["bytes"], 1, min(6 * CLEANUP_SLOT_BYTES, before_bytes - BODY_ALLOWANCE - extra_bytes))
+    start = integer(retirement["started_ns"], 1, work)
+    end = integer(retirement["finished_ns"], start + 1, work)
+    return work, start, end, deadline - 68 * SECOND
+
+
+def verify_acquisitions(acquisitions, context, work_ns, work_cutoff_ns):
+    if type(acquisitions) is not list or len(acquisitions) != 2:
+        fail()
+    body, time = BODY_ALLOWANCE, 10 * SECOND
+    windows = []
+    for acquired, count in zip(acquisitions, (6, 8)):
+        keys(acquired, ("selected_ids", "route", "api", "daemon_mode_evidence", "reserved_calls", "reserved_body_bytes",
+                        "actual_requests", "actual_body_bytes", "started_ns", "elapsed_ns", "elapsed_limit_ns",
+                        "decoded", "byte_scope", "limits", "separate_transport_bounds"))
+        for key, value in (("selected_ids", count), ("route", "explicit_unix_socket"), ("api", context["acquisition_api"]),
+                           ("reserved_calls", 16), ("reserved_body_bytes", body), ("decoded", "effective_security_and_sysctls_agree"),
+                           ("byte_scope", "decoded_response_bodies_only")):
+            exact(acquired[key], value)
+        modes = ("rootless_observed",) if context["mode"] == "rootless" else (
+            "rootful_observed", "unknown_with_independent_rootful_context")
+        if acquired["daemon_mode_evidence"] not in modes:
+            fail()
+        integer(acquired["actual_requests"], count + 2, 16)
+        started = integer(acquired["started_ns"], 1, work_ns)
+        limit = integer(acquired["elapsed_limit_ns"], 1, min(time, work_cutoff_ns - started - SECOND))
+        elapsed = integer(acquired["elapsed_ns"], 1, min(limit, work_ns - started))
+        exact(acquired["limits"], {"max_requests": 16, "max_selected_resources": count, "max_expansions": 8,
+              "max_response_bytes": min(131072, body), "max_total_body_bytes": body})
+        exact(acquired["separate_transport_bounds"], {"response_header_bytes": 16384, "chunk_line_bytes": 64,
+              "chunk_payload_crlf_bytes": 2, "final_trailer_line_bytes": 16384, "actual_wire_bytes": "not_measured"})
+        body -= integer(acquired["actual_body_bytes"], 1, body)
+        time -= elapsed
+        windows.append((started, started + elapsed))
+    return windows
+
+
 def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
     try:
         extra_calls, extra_bytes = outer_snapshot_cost(outer_backend)
@@ -48,8 +118,8 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
         if not expected_context["fixture_image"].startswith("docker.io/library/busybox:"):
             fail()
         keys(proof, ("schema_version", "contract", "scope", "capability_admission", "catalogue_admission", "context",
-                     "borrowed_image", "outer_namespaces", "cases", "acquisition", "accounting", "cleanup"))
-        for key, value in (("schema_version", 1), ("contract", CONTRACT), ("scope", "diagonal_omitted_false0_true1_only"),
+                     "borrowed_image", "outer_namespaces", "cases", "acquisition", "accounting", "retirement", "cleanup"))
+        for key, value in (("schema_version", 2), ("contract", CONTRACT), ("scope", SCOPE),
                            ("capability_admission", []), ("catalogue_admission", False), ("context", expected_context)):
             exact(proof[key], value)
         validate_context(proof["context"])
@@ -63,54 +133,31 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
         outer = proof["outer_namespaces"]
         keys(outer, ("net", "pid", "unchanged"))
         exact(outer["unchanged"], True)
-        nets = {integer(outer["net"], 1, 2**64 - 1)}
-        pids = {integer(outer["pid"], 1, 2**64 - 1)}
-        acquired = proof["acquisition"]
-        keys(acquired, ("selected_ids", "route", "api", "daemon_mode_evidence", "reserved_calls", "reserved_body_bytes",
-                        "actual_requests", "actual_body_bytes", "decoded", "byte_scope", "limits", "separate_transport_bounds"))
-        for key, value in (("selected_ids", 6), ("route", "explicit_unix_socket"), ("api", expected_context["acquisition_api"]),
-                           ("reserved_calls", 16), ("reserved_body_bytes", 524288), ("decoded", "effective_security_and_sysctls_agree"),
-                           ("byte_scope", "decoded_response_bodies_only")):
-            exact(acquired[key], value)
-        modes = ("rootless_observed",) if expected_context["mode"] == "rootless" else (
-            "rootful_observed", "unknown_with_independent_rootful_context")
-        if acquired["daemon_mode_evidence"] not in modes:
+        outer_net = integer(outer["net"], 1, 2**64 - 1)
+        outer_pid = integer(outer["pid"], 1, 2**64 - 1)
+        work, retirement_start, retirement_end, work_cutoff = verify_accounting(proof, expected_context, extra_calls, extra_bytes)
+        first, second = verify_acquisitions(proof["acquisition"], expected_context, work, work_cutoff)
+        if not first[1] <= retirement_start < retirement_end < second[0]:
             fail()
-        integer(acquired["actual_requests"], 8, 16)
-        integer(acquired["actual_body_bytes"], 1, 524288)
-        exact(acquired["limits"], {"max_requests": 16, "max_selected_resources": 6, "max_expansions": 8,
-              "max_response_bytes": 131072, "max_total_body_bytes": 524288, "max_elapsed_seconds": 10})
-        exact(acquired["separate_transport_bounds"], {"response_header_bytes": 16384, "chunk_line_bytes": 64,
-              "chunk_payload_crlf_bytes": 2, "final_trailer_line_bytes": 16384, "actual_wire_bytes": "not_measured"})
-        budget = proof["accounting"]
-        keys(budget, ("ordinary_calls", "ordinary_bytes", "cleanup_calls", "cleanup_bytes", "ordinary_elapsed_ns", "cleanup_elapsed_ns",
-                      "elapsed_ns", "deadline_seconds", "cleanup_reserve_seconds", "initial_context_acquisition"))
-        exact(budget["ordinary_calls"], (71 if expected_context["lane"].startswith("debian11-") else 70) + 2 * extra_calls)
-        integer(budget["ordinary_bytes"], 524289 + 2 * extra_bytes, 2097152)
-        exact(budget["cleanup_calls"], 54)
-        integer(budget["cleanup_bytes"], 1, 552960)
-        ordinary = integer(budget["ordinary_elapsed_ns"], 1, 134 * SECOND)
-        cleanup = integer(budget["cleanup_elapsed_ns"], 1, 46 * SECOND)
-        total = integer(budget["elapsed_ns"], 1, 180 * SECOND)
-        if ordinary + cleanup > total:
-            fail()
-        exact(budget["deadline_seconds"], 180)
-        exact(budget["cleanup_reserve_seconds"], 46)
-        exact(budget["initial_context_acquisition"], {"max_requests": 16, "max_body_bytes": 2097152,
-              "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})
-        if type(proof["cases"]) is not list or len(proof["cases"]) != 3:
+        if type(proof["cases"]) is not list or len(proof["cases"]) != len(CASES):
             fail()
         ids = {expected_context["outer"]["id"]}
-        for case, (name, flag) in zip(proof["cases"], CASES):
+        previous_effect = 0
+        for index, (case, (name, flag, authored_forwarding)) in enumerate(zip(proof["cases"], CASES)):
+            if index in (0, 3):
+                nets, pids = {outer_net}, {outer_pid}
             keys(case, ("case", "authored_nnp", "authored_forwarding", "containers"))
             exact(case["case"], name)
             exact(case["authored_nnp"], flag)
-            exact(case["authored_forwarding"], None if flag is None else int(flag))
+            exact(case["authored_forwarding"], authored_forwarding)
             if type(case["containers"]) is not list or len(case["containers"]) != 2:
                 fail()
             for item, role in zip(case["containers"], ("oracle", "rendered")):
                 keys(item, ("role", "id", "name", "owner", "image_id", "wire", "security_availability", "sysctls_availability",
-                            "effect", "running_after", "restart_count", "oom_killed", "cleanup"))
+                            "effect", "effect_complete_ns", "running_after", "restart_count", "oom_killed", "cleanup"))
+                floor = 0 if index < 3 else retirement_end
+                ceiling = first[0] if index < 3 else second[0]
+                previous_effect = integer(item["effect_complete_ns"], max(previous_effect, floor) + 1, ceiling)
                 if not canonical(item["id"]) or item["id"] in ids:
                     fail()
                 ids.add(item["id"])
@@ -119,9 +166,9 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
                                    ("wire", "independent_cli" if role == "oracle" else "literal_rendered"),
                                    ("running_after", True), ("restart_count", 0), ("oom_killed", False), ("cleanup", "absent")):
                     exact(item[key], value)
-                available = ("present",) if flag is not None else ("missing", "null", "empty")
-                if item["security_availability"] not in available or item["sysctls_availability"] not in available:
-                    fail()
+                for key, authored in (("security_availability", flag), ("sysctls_availability", authored_forwarding)):
+                    if item[key] not in (("present",) if authored is not None else ("missing", "null", "empty")):
+                        fail()
                 effect = item["effect"]
                 keys(effect, ("parent_pid", "parent_ppid", "child_pid", "child_ppid", "parent_nnp", "child_nnp", "forwarding",
                               "net_namespace", "pid_namespace", "parent_pre_post_agree", "exec_binding", "root_corroboration"))
@@ -136,7 +183,8 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
                     # An inherited one is never successful explicit false or a
                     # manufactured unsupported outcome. The whole proof refuses.
                     exact(nnp, int(flag))
-                    exact(forwarding, int(flag))
+                if authored_forwarding is not None:
+                    exact(forwarding, authored_forwarding)
                 net = integer(effect["net_namespace"], 1, 2**64 - 1)
                 pid = integer(effect["pid_namespace"], 1, 2**64 - 1)
                 if net in nets or pid in pids:

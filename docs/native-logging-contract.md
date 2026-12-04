@@ -50,6 +50,21 @@ and modes, independent LogConfig/LogOptionMaxSize capability gates, and existing
 finite option grammar. The registered Rust controls use authored offline
 expectations.
 
+## Authored max-size validation
+
+DockerLens accepts unsigned decimal digits followed by a single lowercase
+`k`, `m` or `g` for `json-file` `max-size`. The decimal scales are 1,000,
+1,000,000 and 1,000,000,000 bytes. The exact product must be positive,
+fit in a signed 64-bit byte count and be exactly representable in binary64.
+Both reviewed Engine parsers scale in binary64 before converting to a
+signed byte count, so signed range alone can still allow rounding.
+
+Accepted values retain their authored spelling, including leading zeros.
+Invalid values fail intent construction with the existing value-free
+`InvalidContainerSetting` diagnostic. Omitted logging and explicit empty
+options retain their existing request semantics. Both logging capability
+gates remain independent of numeric validation.
+
 ## Exact read and private evidence
 
 After wait, execute once `docker logs --tail 1 --timestamps=false <owned-ID>`

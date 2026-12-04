@@ -73,9 +73,10 @@ four-lane evidence and measured cleanup remain pending.
 
 The current [hostname/resolver contract](native-hostname-contract.md) and
 [ADR 0046](decisions/0046-hostname-resolver-source-proof-v2.md) expand
-invocation 22 under its existing HealthRun/owner with four fresh resolver fixtures,
-while preserving all four hostname controls. Private schema 2/hostname-v2.json
-requires both sections. [ADR 0059](decisions/0059-resolver-raw-source-projection.md)
+invocation 22 under its existing owner. The four hostname controls and four
+paired resolver fixtures retain their coverage. Two additional rendered fixtures
+test independently authored, ordered DNS-only and ExtraHosts-only lists. Private
+schema 2/hostname-v2.json requires both sections and the resolver-files-v2 contract. [ADR 0059](decisions/0059-resolver-raw-source-projection.md)
 projects the two complete resolver groups into current raw evidence after full
 proof validation. Hostname-v1, the 19-argument emitter interface and the reviewed
 catalogue keep their existing contracts. [ADR 0060](decisions/0060-shm-size-supplementary-groups-raw-source-projection.md)
@@ -302,6 +303,12 @@ body accounting, two exact owned reads before deletion, unknown-ID refusal and
 the strict successful cleanup ceiling. These are synthetic controls, not native
 qualification or proof of real timing/body-size fit. Main owns final integrated
 complete gates and fresh exact-candidate four-lane native qualification.
+
+Current invocation 26 uses `kernel-settings-v2` and its same mandatory immediate
+reader. The three historical diagonal cases precede the four singly authored
+cases. First-batch retirement, second-batch acquisition, final readback and
+strict phase/counter accounting retain the same owner and the 32-call roster.
+See the [current kernel settings contract](native-kernel-settings-contract.md).
 
 PIDs27/nofile28, extra authority/broker machinery and new capability admission
 remain outside this recovery. The preceding 23-call checkpoint descriptions
@@ -688,30 +695,48 @@ explicit candidate SHA and fixed private proof path, with its own original
 once-created 180-second invocation deadline. No retry or counter/deadline reset
 is added; the outer watchdog and existing command/resource limits remain.
 
-The six-container `runtime-filesystem-v1` proof pairs independent CLI and literal
-rendered requests for both Init/ReadonlyRootfs omitted, both false and both true.
+The eighteen-container `runtime-filesystem-v2` proof pairs independent CLI and
+literal rendered requests for all nine Init/ReadonlyRootfs omitted/false/true
+cells. Each option retains its own authored omission or literal boolean.
 Its init claim is only actual PID1 indirection: the authored worker is PID1/PPID0
 without init, and PID>1/PPID1 with init. It proves neither zombie reaping nor
 general signal behavior. Actual rootfs writes outside mounts must roundtrip a
 fixed canary for omitted/false; true requires native C-locale EROFS and no file.
-Cross-combinations of the flags and arbitrary images remain unproved. The
-producer's explicit exec intent uses the existing test-local Command fact,
-alongside the independently observed context; no product capability is added.
+The producer's explicit exec intent uses the existing test-local Command fact
+alongside the independently observed context. The fixture establishes no
+behavior for arbitrary images and grants no compiled capability.
 
-The eight-container `tmpfs-effect-v1` proof covers only explicit 1 MiB/0700 and
-2 MiB/0750 tuples, each rw and ro, with independent CLI/rendered roles. Configured
-and active mount type/options/access are inspected, while BusyBox statfs, inode
-mode/owner, /proc/mounts and actual writes independently check effects. Writable
-controls require exact canary readback, exact-size saturation and native ENOSPC;
-read-only controls require native EROFS and no file. Defaults/omitted options,
-size-only/mode-only, other numeric values, special permission bits, mixed pairs,
-alternate paths and broader permission/interactions remain unproved.
-The same bounded inspect is replayed through
-`decode_capture_with_mount_details` to check the effective numeric
-`HostConfig.Mounts[].TmpfsOptions.Mode`. The opt-in view pairs each mode with
-its container and configured mount in one shared decoder pass. Missing, null
-and redacted mode inputs retain their own availability. Legacy tmpfs strings
-and active mount modes supply separate observations.
+The historical eight-container `tmpfs-effect-v1` proof covers explicit
+1 MiB/0700 and 2 MiB/0750 tuples with independent ordinary CLI and literal-checked
+rendered requests, both writable and read-only. The prospective
+`tmpfs-effect-v2` call keeps those tuples and eight cleanup slots. Separate
+owned destinations in those same containers cover both options omitted,
+1 MiB size only and 0750 mode only, each with matching writable and read-only
+partners. Each destination is inspected as a separate tmpfs mount. The exact
+producer decodes the same request-bound inspections before and after the
+guest probes. For authored fields the typed size and mode must be present
+with effective origin and equal the original literal values. For omitted
+fields both native JSON and typed availability must preserve omission.
+Legacy tmpfs strings and active mount modes are separate observations.
+
+BusyBox statfs, inode ownership and mode, a single matching mount-table
+row and a C-locale write check establish each effective observation.
+An authored size must match configured and guest capacity, with exact-size
+saturation and native ENOSPC for writable mounts. With size omitted the
+writable check roundtrips only a short canary. Read-only mounts require native
+EROFS and the file to remain absent. When either option is omitted, its actual
+guest value is recorded separately and must match between paired roles.
+The proof carries no platform default size or mode forward as authored intent.
+
+Both hosted Docker and the supported local Podman wrapper use the same
+exact test and immediate read-only proof validation before another native
+selector runs. Cleanup keeps the original eight owner slots, per-command
+caps and two absence rounds. Work, cleanup and authenticated readback use the
+existing 112/46/22-second reservations under the original 180-second cutoff.
+The raw source coverage grants no new catalogue or numeric option domain.
+Native qualification of this increment still requires fresh evidence for
+all four exact lanes. Zero/special modes, unaligned sizes, arbitrary path
+interactions and kernel-selected default numbers remain outside the claim.
 
 Configured `HostConfig.Mounts[].ReadOnly` accepts a missing key only for an
 expected false value, matching Moby v20.10.5's `api/types/mount/mount.go`
@@ -723,8 +748,27 @@ filesystem/write/cleanup assertion. The failed run's fixed panic marker alone
 does not establish which value was returned; fresh native lanes remain required.
 
 Both borrow only the unchanged harness-pinned BusyBox image and the lifecycle
-owner/cleanup ledger. The six- and eight-slot ledgers use dynamic exact-name/ID
-allowlists and borrowed-image ownership, not historical derived-image slots.
+owner/cleanup ledger. The ledgers use dynamic exact-name/ID allowlists and
+borrowed-image ownership.
+Runtime filesystem retires the first seven observed slots within ordinary
+work, using 63 calls with cleanup-sized captures. Terminal cleanup of the
+other eleven slots uses 99 calls. Both use the same two independent ID/name
+readback rounds after immediate removal verification. Retired IDs and names
+remain bound and cannot be reused. An uncertain retirement requires outer
+teardown before any further inner work. The invocation leaves 46 seconds for
+terminal cleanup and 22 seconds for final identity authentication within one
+180-second cutoff. The ordinary bound is 289–292 captures across the lane
+and backend combinations, including final reads, and 2 MiB. Terminal cleanup
+uses the original 100-call and 2 MiB reserve. Native elapsed time and captured
+bytes must be verified on each actual lane.
+The held runtime filesystem reader requires monotonic start and end offsets
+for every slot, including the last post-write recheck. Retirement must fall
+between slots seven and eight on the same Work clock. Work ends at the
+terminal cleanup transition. Cleanup and the final identity reads share the
+remaining absolute deadline, with their original separate reserves.
+The retained Engine UTC span must fit within measured Work. It remains a
+separate observation from the local monotonic offsets. Proof publication
+checks the real final cutoff after the recorded authentication.
 Eight-container terminal cleanup uses at most 72 reserved calls (40 owner/removal
 operations and 32 reads across two ID/name absence rounds), below the unchanged
 100-call reserve. Actual completion within the 46-second cleanup reserve is not
@@ -734,7 +778,9 @@ Final borrowed-image and outer snapshots are ordinary proof work, not cleanup
 reads or renewed budgets. Genuine lanes must retain room for those reads.
 
 All three fixed owner-private proofs are mandatory before any manifest can be
-written. The emitter keeps its nineteen-positional-argument protocol, derives
+written. The harness also reads the runtime filesystem proof before starting
+invocation 19, even without public evidence output. The emitter keeps its
+nineteen-positional-argument protocol, derives
 fixed filenames from the existing private capture directory and supplies context
 independently from trusted canonical harness facts and observed daemon UID; a
 proof never supplies its own oracle. New raw-only fields are closed
@@ -742,8 +788,10 @@ proof never supplies its own oracle. New raw-only fields are closed
 `tmpfs_effect_contract`/`tmpfs_effect_outcomes`. Under
 [ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) these carry
 `admission: raw_source_only` and `catalogue_admission: unadmitted`.
-Only literal omitted/false/true labels, PID1/diagonal scope and the fixed tmpfs
-coverage string are projected, never IDs, native bytes, timestamps or payloads.
+The raw runtime projection exposes only the omitted/false/true vocabulary,
+the independent matrix and PID 1 scope. It contains no IDs, native bytes,
+timestamps or payloads. [ADR 0063](decisions/0063-independent-init-rootfs-source-matrix.md)
+records the current contract and its verified-cleanup requirements.
 The exact three filesystem groups enter the current raw maps after the
 mandatory readers. Historical evidence and sealed catalogues remain unchanged.
 Missing, failed or ambiguous proof refuses publication. Definitions and

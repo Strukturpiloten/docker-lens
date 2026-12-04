@@ -54,24 +54,32 @@ def fixture(lane="upstream-rootful"):
                             "running_after": True, "restart_count": 0, "cleanup": "absent"})
         proof["cases"].append({"case": case, "authored_hostname": authored, "containers": records})
     # Independent expected resolver fixtures, never constructed by the reader.
-    proof["resolver"] = {"contract": "resolver-files-v1", "cases": []}
-    for case_index, (family, dns, host, address) in enumerate((
-        ("ipv4", "192.0.2.53", "fixture-v4.local", "192.0.2.10"),
-        ("ipv6", "2001:4860:4860::8888", "fixture-v6.local", "2001:db8::10"),
-    )):
+    proof["resolver"] = {"contract": "resolver-files-v2", "cases": []}
+    next_id = 5
+    for name, roles, dns, hosts in (
+        ("ipv4", ("oracle", "rendered"), ["192.0.2.53"], [("fixture-v4.local", "192.0.2.10")]),
+        ("ipv6", ("oracle", "rendered"), ["2001:4860:4860::8888"], [("fixture-v6.local", "2001:db8::10")]),
+        ("dns_only", ("rendered",), ["2001:db8::53", "192.0.2.53"], []),
+        ("extra_hosts_only", ("rendered",), [], [
+            ("fixture-ordered-v6.local", "2001:db8::10"), ("fixture-ordered-v4.local", "192.0.2.10"),
+        ]),
+    ):
         records = []
-        for offset, role in enumerate(("oracle", "rendered")):
-            records.append({"role": role, "id": str(5 + 2 * case_index + offset) * 64,
-                            "name": f"dl-resolver-{run}-{family}-{role}",
+        for role in roles:
+            records.append({"role": role, "id": f"{next_id:064x}",
+                            "name": f"dl-resolver-{run}-{name}-{role}",
                             "owner": run, "image": context["fixture_image"],
                             "image_id": proof["borrowed_image"]["id"],
                             "wire": "independent_cli" if role == "oracle" else "literal_rendered",
                             "cli_api": context["rendering_api"],
-                            "configured_dns": [dns], "configured_extra_hosts": [f"{host}:{address}"],
-                            "nameservers": [dns], "host_matches": [{"address": address, "names": [host]}],
-                            "started_at": "2026-10-18T10:00:00.000000001Z", "running_before": True,
-                            "running_after": True, "restart_count": 0, "cleanup": "absent"})
-        proof["resolver"]["cases"].append({"case": family, "containers": records})
+                            "configured_dns": list(dns),
+                            "configured_extra_hosts": [f"{host}:{address}" for host, address in hosts],
+                            "nameservers": list(dns) if dns else None,
+                            "host_matches": [{"address": address, "names": [host]} for host, address in hosts],
+                            "started_at": "2026-10-18T10:00:00.000000001Z",
+                            "running_before": True, "running_after": True, "restart_count": 0, "cleanup": "absent"})
+            next_id += 1
+        proof["resolver"]["cases"].append({"case": name, "containers": records})
     return proof
 
 
@@ -145,7 +153,7 @@ class HostnameProofTests(unittest.TestCase):
             changed[key] = bad
             self.reject(changed, original["context"])
 
-    def test_private_v2_requires_both_resolver_families_and_all_eight_distinct_ids(self):
+    def test_private_v2_requires_all_resolver_cases_and_all_ten_distinct_ids(self):
         original = fixture()
         self.assertEqual(FILENAME, "hostname-v2.json")
         changed = copy.deepcopy(original)
@@ -155,11 +163,11 @@ class HostnameProofTests(unittest.TestCase):
             changed = copy.deepcopy(original)
             del changed["resolver"][key]
             self.reject(changed, original["context"])
-        for case in range(2):
+        for case, value in enumerate(original["resolver"]["cases"]):
             changed = copy.deepcopy(original)
             changed["resolver"]["cases"].pop(case)
             self.reject(changed, original["context"])
-            for role in range(2):
+            for role in range(len(value["containers"])):
                 changed = copy.deepcopy(original)
                 changed["resolver"]["cases"][case]["containers"].pop(role)
                 self.reject(changed, original["context"])
@@ -209,6 +217,32 @@ class HostnameProofTests(unittest.TestCase):
         changed = copy.deepcopy(original)
         changed["resolver"]["cases"][0]["case"] = "ipv6"
         self.reject(changed, original["context"])
+
+    def test_mixed_lists_require_order_and_do_not_authenticate_inherited_input(self):
+        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+            original = fixture(lane)
+            self.assertFalse(validate_hostname_proof(original, original["context"])["catalogue_admission"])
+            for index, field, alternate in (
+                (2, "configured_dns", ["192.0.2.53", "2001:db8::53"]),
+                (2, "nameservers", ["192.0.2.53", "2001:db8::53"]),
+                (2, "nameservers", ["2001:db8::53", "192.0.2.53", "192.0.2.54"]),
+                (2, "configured_extra_hosts", ["unrelated.local:192.0.2.10"]),
+                (2, "host_matches", [{"address": "192.0.2.10", "names": ["unrelated.local"]}]),
+                (3, "configured_extra_hosts", list(reversed(original["resolver"]["cases"][3]["containers"][0]["configured_extra_hosts"]))),
+                (3, "host_matches", list(reversed(original["resolver"]["cases"][3]["containers"][0]["host_matches"]))),
+                (3, "configured_dns", ["192.0.2.53"]),
+                (3, "nameservers", []),
+                (3, "nameservers", ["192.0.2.53"]),
+                (3, "role", "oracle"),
+            ):
+                with self.subTest(lane=lane, case=index, field=field):
+                    modified = copy.deepcopy(original)
+                    modified["resolver"]["cases"][index]["containers"][0][field] = alternate
+                    self.reject(modified, original["context"])
+            obsolete = copy.deepcopy(original)
+            obsolete["resolver"]["contract"] = "resolver-files-v1"
+            obsolete["resolver"]["cases"] = obsolete["resolver"]["cases"][:2]
+            self.reject(obsolete, original["context"])
 
     def test_complete_private_v2_fits_default_limit_and_old_filename_is_never_a_fallback(self):
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
@@ -337,6 +371,71 @@ class HostnameProofTests(unittest.TestCase):
             context = copy.deepcopy(original["context"])
             context[key] = bad
             self.reject(original, context)
+
+
+def check_producer_records(stream):
+    """Read the real Rust record bytes within an independently authored envelope."""
+    samples = [json.loads(line) for line in stream]
+    if len(samples) != 6:
+        raise AssertionError("expected all six API and inspection omission combinations")
+    checks = HostnameProofTests()
+    lanes = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+    for lane in lanes:
+        for records in samples[:3] if lane.startswith("debian11-") else samples[3:]:
+            proof = fixture(lane)
+            checks.assertEqual(records, proof["resolver"]["cases"])
+            proof["resolver"]["cases"] = records
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                proof["context"]["outer"]["socket_source"] = str(root / "socket")
+                context = copy.deepcopy(proof["context"])
+                path = root / FILENAME
+
+                def write(value):
+                    raw = json.dumps(value, separators=(",", ":")).encode()
+                    checks.assertLessEqual(len(raw), 16 * 1024)
+                    path.write_bytes(raw)
+                    path.chmod(0o600)
+
+                arguments = [
+                    str(root), context["candidate_sha"], context["run_id"], lane,
+                    context["engine_release"], context["rendering_api"], context["mode"],
+                    context["docker_package"], context["fixture_image"], context["outer"]["image"],
+                    context["outer"]["id"], str(context["daemon_uid"]),
+                ]
+                write(proof)
+                main(arguments)
+                checks.assertEqual(read_hostname_proof(path, root, context)["contract"], CONTRACT)
+                with checks.assertRaisesRegex(ValueError, "^" + ERROR + "$"):
+                    main([*arguments[:-2], "e" * 64, arguments[-1]])
+
+                dns, hosts = [case["containers"][0] for case in records[2:]]
+                for case, field, alternate in (
+                    (2, "role", "oracle"),
+                    (2, "wire", "independent_cli"),
+                    (2, "configured_extra_hosts", None),
+                    (2, "configured_extra_hosts", ["unrelated.local:192.0.2.10"]),
+                    (2, "configured_dns", dns["configured_dns"][::-1]),
+                    (2, "nameservers", dns["nameservers"][::-1]),
+                    (2, "id", hosts["id"]),
+                    (2, "id", context["outer"]["id"]),
+                    (2, "owner", "unrelated"),
+                    (3, "id", dns["id"]),
+                    (3, "id", context["outer"]["id"]),
+                    (3, "image_id", "sha256:" + "e" * 64),
+                    (3, "configured_dns", None),
+                    (3, "configured_dns", ["192.0.2.54"]),
+                    (3, "nameservers", []),
+                    (3, "nameservers", ["192.0.2.54"]),
+                    (3, "configured_extra_hosts", hosts["configured_extra_hosts"][::-1]),
+                    (3, "host_matches", hosts["host_matches"][::-1]),
+                ):
+                    with checks.subTest(lane=lane, case=case, field=field):
+                        changed = copy.deepcopy(proof)
+                        changed["resolver"]["cases"][case]["containers"][0][field] = alternate
+                        write(changed)
+                        with checks.assertRaisesRegex(ValueError, "^" + ERROR + "$"):
+                            main(arguments)
 
 
 if __name__ == "__main__":

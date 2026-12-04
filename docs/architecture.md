@@ -67,9 +67,10 @@ qualification, measured fit and verified cleanup remain pending.
 
 The current [hostname/resolver contract](native-hostname-contract.md) and
 [ADR 0046](decisions/0046-hostname-resolver-source-proof-v2.md) expand
-invocation 22 under its existing HealthRun/owner with four fresh resolver fixtures,
-while preserving all four hostname controls. Private schema 2/hostname-v2.json
-requires both sections. [ADR 0059](decisions/0059-resolver-raw-source-projection.md)
+invocation 22 under its existing owner. The four hostname controls and four
+paired resolver fixtures retain their coverage. Two additional rendered fixtures
+test independently authored, ordered DNS-only and ExtraHosts-only lists. Private
+schema 2/hostname-v2.json requires both sections and the resolver-files-v2 contract. [ADR 0059](decisions/0059-resolver-raw-source-projection.md)
 projects the two complete resolver groups into current raw evidence after full
 proof validation. Hostname-v1, the 19-argument emitter interface and the reviewed
 catalogue keep their existing contracts. The original 29 invocation names and readers retain their order; memory30 now

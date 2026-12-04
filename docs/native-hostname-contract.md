@@ -32,51 +32,57 @@ Later inspect retains StartedAt, hostname/image/owner, running state, positive P
 zero restarts and no paused/dead/restarting/OOM/error state. No arbitrary hostname
 syntax, application identity or generated-hostname promotion is certified.
 
-## Four fresh resolver fixtures
+## Six fresh resolver fixtures
 
-Four additional containers cover IPv4/IPv6 times independent CLI/rendered roles.
-They are separate from the hostname controls; no DNS settings are added to the
-original four. All eight names, ID slots and attempted flags are registered before
-mutation under one original HealthRun, deadline, counters and bound outer owner.
+The two original singleton pairs still use independent CLI and rendered roles.
+Two rendered controls author only one list each, with independently authored
+complete expected requests. The four hostname controls keep their original
+requests. All ten names, ID slots and attempted flags are registered before
+mutation under one HealthRun, deadline, counter and bound outer owner.
 
-| Family | Authored DNS server | Authored extra-host mapping |
-| --- | --- | --- |
-| IPv4 | `192.0.2.53` | `fixture-v4.local` to `192.0.2.10` |
-| IPv6 | `2001:4860:4860::8888` | `fixture-v6.local` to `2001:db8::10` |
+| Case | Roles | Authored DNS servers in order | Authored extra hosts in order |
+| --- | --- | --- | --- |
+| IPv4 singleton | CLI and rendered | `192.0.2.53` | `fixture-v4.local` to `192.0.2.10` |
+| IPv6 singleton | CLI and rendered | `2001:4860:4860::8888` | `fixture-v6.local` to `2001:db8::10` |
+| DNS only | Rendered | `2001:db8::53`, `192.0.2.53` | Omitted |
+| Extra hosts only | Rendered | Omitted | `fixture-ordered-v6.local` to `2001:db8::10`, then `fixture-ordered-v4.local` to `192.0.2.10` |
 
-CLI `--dns`/`--add-host` and complete rendered request literals are independently
-authored. The actual unlabelled IPv6 typed fixture is also used by the offline
-API 1.41/Debian 20.10.5+dfsg1 and API 1.56/upstream 29.8.1, rootful/rootless matrix.
-Each of StandaloneContainer, Command, DnsServers and ExtraHosts is independently
-withheld. Native owner labels and their separate capability are bookkeeping,
-not a hidden dependency of the unlabelled regression. Scoped test facts are not
-fabricated reviewed profiles or public catalogue grants.
+The actual unlabelled typed fixtures also run through the offline API 1.41 and
+1.56 planner/renderer in both modes. StandaloneContainer and Command are
+required on all cases. Withholding the capability for the omitted field still
+permits the separate input. Case-equivalent names mapped to different addresses
+are ambiguous and rejected before rendering. Different spellings of a
+case-equivalent name mapped to the same IP retain their original spelling and
+order. Identically authored duplicate names remain invalid.
 
-Before start and around observation, inspect must retain exact HostConfig.Dns
-and ExtraHosts, canonical ownership, image and stable running process identity.
-Two API-pinned execs read `/etc/resolv.conf` and `/etc/hosts` through a fixed
-4097-byte sentinel read. More than 4096 bytes, non-ASCII/NUL/control content,
-more than 64 lines or 16 tokens per line, over 255-byte tokens or malformed records
-refuse. Parse complete records, never substring matches. Retain the complete
-ordered nameserver array and every exact target-alias hosts row as finite
-observations. Missing, duplicate, wrong-address or ambiguous target rows refuse;
-unrelated hosts rows require valid IPs and bounded DNS-style names for every alias,
-but never supply an inferred target mapping. Root-only names are not host aliases.
-ASCII case-insensitive target occurrences enter the target check. The matching
-row must use the exact fixture spelling and carry only that alias. A case
-variant refuses the file even when another row has the expected address.
-Comments cannot supply records. Public diagnostics never include file contents.
-The accepted surrounding grammar is deliberately finite: one bounded DNS-style
-`domain`, bounded DNS-style `search` names (also root/trailing-dot forms), and
-unique options `ndots:0..15`, `timeout:1..30`, `attempts:1..5`, `edns0`, `trust-ad`
-and `rotate`. Numeric spellings are canonical decimal. Other directives/options,
-including sortlist, refuse even when the required nameserver is present.
-This proves finite configured-file retention only: no DNS lookup, external DNS
-reachability, connectivity or IPv6 network support is claimed.
+Inspect binds exact configured lists, canonical ownership, image and stable
+running process identity before and after the guest readbacks. An independently
+unauthored setting must be missing, null or an empty list in inspection.
+The private proof projects these three accepted observations to an empty
+configured array. It retains the exact validated authored array and binds both
+the private role and wire value to the scheduled creation path.
+Two API-pinned execs still read `/etc/resolv.conf` and `/etc/hosts` through a
+4097-byte sentinel. The existing 4096-byte, 64-line, 16-token and 255-byte token
+bounds and ASCII grammar apply. DNS readback for an authored list compares the
+entire ordered nameserver array. An ExtraHosts-only fixture may inherit daemon
+DNS. Its resolver file is syntax-checked, and its private result retains an
+explicit null in place of inherited nameservers.
 
-Missing hostname/head applets, permission/runtime/transport failures, unsupported
-behavior or unexpected content refuse the cell and lane. No fallback, skip,
-retry or successful-unsupported reclassification is provided.
+Each exact authored /etc/hosts alias must have its expected address at its
+expected position relative to the other authored aliases. The only other rows
+allowed are Docker's fixed local records and rows for the fixture's owned
+short-ID hostname. A foreign alias, malformed record, missing or duplicate
+authored row, or case-variant fixture alias refuses. An IPv6 mapping removed
+by the runner's Engine fails that cell. The fixture makes no assumption that
+an IPv6 network path is available. The resolver grammar still accepts bounded
+DNS-style `domain` and `search` records and the existing closed options
+`ndots:0..15`, `timeout:1..30`, `attempts:1..5`, `edns0`, `trust-ad` and
+`rotate`. This is a finite configured-file check. DNS lookup, reachability,
+search/option effects and `host-gateway` remain outside the scope.
+
+Missing applets, permission/runtime/transport failures, unsupported behavior or
+unexpected content refuse the lane. The original source reports and timings do
+not establish fresh native fit for the additional two slots.
 
 ## Complete accounting and cleanup
 
@@ -92,58 +98,56 @@ Native command output/error caps and4096-byte request input cap do not change.
 | Debian package read, Debian only | 1 / 1 |
 | Independent borrowed-image snapshot | 1 / 1 |
 | Four original hostname containers, eight calls each | 32 / 32 |
-| Four resolver containers, nine calls each | 36 / 36 |
-| Eight known-ID removals, five calls each | 40 / 40 |
-| Two full ID/name absence rounds | 32 / 32 |
+| Six resolver containers, nine calls each | 54 / 54 |
+| Ten known-ID removals, five calls each | 50 / 50 |
+| Two full ID/name absence rounds | 40 / 40 |
 | Final borrowed-image snapshot | 1 / 1 |
 | Final authenticated outer snapshot | 1 / 2 |
-| Total upstream / Debian | 150/151 / 152/153 |
+| Total upstream / Debian | 186/187 / 188/189 |
 
-Ordinary calls total 78/79 Podman or 80/81 Docker; cleanup totals 72. Each selected
-Docker outer snapshot additionally charges 65536 bytes; both snapshots are charged
-by existing I/O, never an estimate substituted for actual charges. Cleanup's
-whole capture envelope is 72 *(8192+2048)=737280 bytes. A pre-cleanup admission
-check reserves those existing envelopes plus the two final ordinary envelopes
-and pending backend extra, using existing checked final-snapshot accounting.
-Before-cleanup calls must be <= 226 Podman or 225 Docker, and bytes <= 1212388
-Podman or 1146852 Docker. These are derived restrictions within existing limits,
-not extra allowances. Refusal remains inside the original caught work and still
-runs original cleanup/terminal handoff; no proof publishes after refusal.
+Ordinary calls total 96/97 on outer Podman or 98/99 on outer Docker.
+Cleanup totals 90 calls and reserves 921,600 bytes. Each Docker outer
+snapshot also charges 65,536 bytes through existing I/O accounting. A
+pre-cleanup check reserves the cleanup envelope and the two final ordinary
+reads, including the pending outer surcharge. Those two reads require
+147,484 bytes on outer Podman or 213,020 on outer Docker. The combined
+guard allows at most 208 calls and 1,028,068 bytes before cleanup on outer
+Podman, or 207 calls and 962,532 bytes on outer Docker. A refused work
+phase still runs the original cleanup and terminal handoff.
 
-Each ordinary capture admits at most 65550 stdout plus 8192 stderr bytes, but
-all calls cannot each consume that maximum within the aggregate. The preceding
-four-container path already had this conditional aggregate behavior. Actual
-bytes are counted and excess refuses. Eight bounded file payloads add <= 32768
-bytes; original hostname exec output totals 68 bytes. Engine context/inspect
-sizes and actual timing require genuine measurements. No universal maximum-size
-or wall-clock success is claimed, and 72 cleanup calls cannot each spend 8 seconds
-inside the 46-second margin.
+Each ordinary capture admits at most 65,550 stdout plus 8,192 stderr bytes.
+The aggregate guard counts actual bytes. Twelve bounded resolver file payloads
+can contribute at most 49,152 successful bytes. Engine context/inspect sizes and
+timing require genuine measurements. The original timer allows ordinary and
+post-cleanup authentication captures only while the 46-second margin remains.
+The ten-slot calculation does not establish that the work, cleanup and final
+authentication complete in that window. Publication also stays inside the
+original absolute deadline.
 
-Existing context acquisition is separately bounded: <= 16 requests,256 KiB per
-response,2 MiB total bodies,2 selected resources,8 expansions and 15 seconds clipped
-to the original remaining deadline. These direct acquisition reads are not
-HealthRun captures/bytes. No limit or counter is reset or increased.
+The initial context acquisition remains separately bounded by 16 requests,
+256 KiB per response, 2 MiB total bodies, two selected resources, eight
+expansions and 15 seconds clipped to the original remaining deadline. These
+direct reads do not charge the HealthRun capture ledger.
 
-Eight globally distinct IDs also differ from the authenticated outer ID. Exact
-names are `dl-host-<run>-{omitted,explicit}-{oracle,rendered}` and
-`dl-resolver-<run>-{ipv4,ipv6}-{oracle,rendered}`. The borrowed image is neither
-created nor removed. Before once-only removal, recheck ID/name/image/owner.
-Two complete ID/name absence rounds precede publication. Unknown ownership or
-cleanup uncertainty preserves failure and requests the bound outer teardown;
-the marker is not proof of completed outer teardown. Final image/outer snapshots
-must match. The existing five-child lifecycle block and all other owner scopes
-retain their authority and obligations.
+All ten distinct IDs differ from the authenticated outer ID. Names use
+`dl-host-<run>-{omitted,explicit}-{oracle,rendered}` and
+`dl-resolver-<run>-<case>-<role>`. The borrowed image is never owned.
+Before once-only removal, recheck ID, name, image and owner. Two complete
+ID/name absence rounds precede publication. Unknown ownership or cleanup
+uncertainty preserves failure and requests the bound outer teardown. The
+final image and outer snapshots must match the initial reads.
 
 ## Exclusive private v2 and raw resolver projection
 
 Only `hostname-v2.json`, private schema_version 2, is accepted for the new
 candidate. Its semantic contract remains `hostname-v1`; a mandatory closed
-`resolver` subsection has contract `resolver-files-v1`, exactly both families
-and both roles, finite configured/file observations and stable identity/state.
-One independently supplied context and global ID set cover all eight records.
-Old filename/schema, missing/mixed/extra/partial/stale/malformed resolver data,
-wrong context and uncertain cleanup refuse. No old-proof fallback exists.
-Historical v1 evidence retains its original meaning.
+`resolver` subsection has contract `resolver-files-v2` and the four cases
+and roles above. One independently supplied context and global ID set bind
+all ten finite configured/file and stable identity/state records. The
+predecessor `resolver-files-v1` contract and historical hostname evidence
+retain their original meanings. This candidate requires the new subsection
+and refuses stale formats, missing/mixed/extra/partial data, wrong context
+and uncertain cleanup.
 
 Existing ProofTarget publication remains exclusive 0600, single-link and held-
 directory bound. Both publisher and stable direct-child reader enforce the

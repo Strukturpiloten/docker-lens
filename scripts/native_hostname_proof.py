@@ -12,7 +12,7 @@ from native_network_attachment_proof import canonical, keys, read_private_proof
 CONTRACT = "hostname-v1"
 PRIVATE_SCHEMA_VERSION = 2
 FILENAME = "hostname-v2.json"
-RESOLVER_CONTRACT = "resolver-files-v1"
+RESOLVER_CONTRACT = "resolver-files-v2"
 ERROR = "invalid private hostname proof"
 CASES = ("omitted", "explicit")
 FIELDS = ("role", "id", "name", "owner", "image", "image_id", "wire", "cli_api",
@@ -24,8 +24,12 @@ RESOLVER_FIELDS = ("role", "id", "name", "owner", "image", "image_id", "wire", "
                    "configured_dns", "configured_extra_hosts", "nameservers", "host_matches",
                    "started_at", "running_before", "running_after", "restart_count", "cleanup")
 RESOLVER_CASES = (
-    ("ipv4", "192.0.2.53", "fixture-v4.local", "192.0.2.10"),
-    ("ipv6", "2001:4860:4860::8888", "fixture-v6.local", "2001:db8::10"),
+    ("ipv4", ("oracle", "rendered"), ["192.0.2.53"], [("fixture-v4.local", "192.0.2.10")]),
+    ("ipv6", ("oracle", "rendered"), ["2001:4860:4860::8888"], [("fixture-v6.local", "2001:db8::10")]),
+    ("dns_only", ("rendered",), ["2001:db8::53", "192.0.2.53"], []),
+    ("extra_hosts_only", ("rendered",), [], [
+        ("fixture-ordered-v6.local", "2001:db8::10"), ("fixture-ordered-v4.local", "192.0.2.10"),
+    ]),
 )
 
 
@@ -42,26 +46,27 @@ def validate_resolver(section, context, image, seen):
     """Finite observed records with independently authored expected values."""
     keys(section, ("contract", "cases"))
     exact(section["contract"], RESOLVER_CONTRACT)
-    if type(section["cases"]) is not list or len(section["cases"]) != 2:
+    if type(section["cases"]) is not list or len(section["cases"]) != len(RESOLVER_CASES):
         fail()
-    for case, (family, dns, host, address) in zip(section["cases"], RESOLVER_CASES):
+    for case, (name, roles, dns, hosts) in zip(section["cases"], RESOLVER_CASES):
         keys(case, ("case", "containers"))
-        exact(case["case"], family)
-        if type(case["containers"]) is not list or len(case["containers"]) != 2:
+        exact(case["case"], name)
+        if type(case["containers"]) is not list or len(case["containers"]) != len(roles):
             fail()
-        for record, role in zip(case["containers"], ("oracle", "rendered")):
+        for record, role in zip(case["containers"], roles):
             keys(record, RESOLVER_FIELDS)
             if not canonical(record["id"]) or record["id"] in seen:
                 fail()
             seen.add(record["id"])
             for key, value in (
-                ("role", role), ("name", f'dl-resolver-{context["run_id"]}-{family}-{role}'),
+                ("role", role), ("name", f'dl-resolver-{context["run_id"]}-{name}-{role}'),
                 ("owner", context["run_id"]), ("image", context["fixture_image"]),
                 ("image_id", image["id"]),
                 ("wire", "independent_cli" if role == "oracle" else "literal_rendered"),
                 ("cli_api", context["rendering_api"]),
-                ("configured_dns", [dns]), ("configured_extra_hosts", [f"{host}:{address}"]),
-                ("nameservers", [dns]), ("host_matches", [{"address": address, "names": [host]}]),
+                ("configured_dns", dns), ("configured_extra_hosts", [f"{host}:{address}" for host, address in hosts]),
+                ("nameservers", dns or None),
+                ("host_matches", [{"address": address, "names": [host]} for host, address in hosts]),
                 ("running_before", True), ("running_after", True),
                 ("restart_count", 0), ("cleanup", "absent"),
             ):
@@ -71,7 +76,7 @@ def validate_resolver(section, context, image, seen):
 
 
 def validate_hostname_proof(proof, expected_context):
-    """Bind independently supplied harness facts and all eight finite fixtures.
+    """Bind independently supplied harness facts and all ten finite fixtures.
 
     The omitted request retains no authored hostname. Its generated short-ID
     hostname is checked as a daemon default, never portable configured intent.
