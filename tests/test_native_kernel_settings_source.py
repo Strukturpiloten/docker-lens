@@ -113,16 +113,16 @@ class KernelSettingsSourceTests(unittest.TestCase):
         for needle in ('run.calls.set(calls)', 'run.bytes.set(bytes)'):
             self.assertLess(capture.index(needle), capture.index('letcapture=acquire('))
         for needle in ('checked_add(ACQUIRE_CALLS)', 'checked_add(body_allowance)', 'Selector::ContainerIds(ids)',
-                       'max_selected_resources:count', 'max_expansions:8', 'max_response_bytes:body_allowance.min(131072)',
-                       'run.acquisition_remaining().min(time_allowance)', 'capture.selected_roots().len()==count',
+                       'max_selected_resources:count', 'max_expansions:ACQUIRE_EXPANSIONS', 'max_response_bytes:body_allowance.min(131072)',
+                       'run.acquisition_remaining().min(time_allowance)', 'validate_acquired_fixtures(run,start_index,states,&capture,api)',
                        'decode_capture(&capture)', 'decoded.containers.len()==count', 'seen.insert(offset)',
                        'container.runtime.security_options', 'container.runtime.sysctls', 'Origin::Effective',
-                       'Availability::Present', 'security.availability==states[offset].0.availability()',
-                       'sysctls.availability==states[offset].1.availability()', 'entry.key.as_bytes()==b"net.ipv4.ip_forward"',
+                       'Availability::Present', 'security.availability==states[offset].security.availability()',
+                       'sysctls.availability==states[offset].sysctls.availability()', 'entry.key.as_bytes()==b"net.ipv4.ip_forward"',
                        '"byte_scope":"decoded_response_bodies_only"', '"actual_wire_bytes":"not_measured"'):
             self.assertIn(needle, capture)
-        for needle in ('constBODY_ALLOWANCE:usize=512*1024', 'constACQUIRE_CALLS:usize=16',
-                       'constACQUIRE_TIME:Duration=Duration::from_secs(10)', 'forbatchin[0..RETIRE_SLOTS,RETIRE_SLOTS..SLOTS]',
+        for needle in ('constBODY_ALLOWANCE:usize=512*1024', 'constACQUIRE_CALLS:usize=16', 'constACQUIRE_EXPANSIONS:usize=8',
+                       'constACQUIRE_TIME:Duration=Duration::from_secs(10)', 'forbatchin[0..CAPTURE_SLOTS,CAPTURE_SLOTS..SLOTS]',
                        'BODY_ALLOWANCE-prior["actual_body_bytes"]', 'ACQUIRE_TIME-Duration::from_nanos'):
             self.assertIn(needle, source)
 
@@ -135,7 +135,12 @@ class KernelSettingsSourceTests(unittest.TestCase):
                        '"initial_context_acquisition":{"max_requests":16,"max_body_bytes":2097152,"max_elapsed_seconds":15',
                        '"accounting":"separate_existing_bound"', '"capability_admission":[],"catalogue_admission":false'):
             self.assertIn(needle, source)
-        self.assertEqual(source.count('cleanup_kernel(&run)'), 2)
+        self.assertEqual(source.count('cleanup_kernel(&run,'), 2)
+        self.assertIn('cleanup_kernel(&run,0..RETIRE_SLOTS)', source)
+        self.assertIn('cleanup_kernel(&run,0..SLOTS)', source)
+        self.assertIn('letcarried=&slots[RETIRE_SLOTS]["effect"]', source)
+        self.assertIn('nets=BTreeSet::from([outer_ns.0,carried["net_namespace"].as_u64().unwrap()])', source)
+        self.assertIn('pids=BTreeSet::from([outer_ns.1,carried["pid_namespace"].as_u64().unwrap()])', source)
         self.assertLess(source.index('terminal_cleanup(&mutrun,&owner,disposition)'), source.index('require_verified_result(result,disposition)'))
         self.assertLess(source.index('require_verified_result(result,disposition)'), source.index('target.publish_before(&proof,final_cutoff)'))
         for forbidden in ('run.cleanup()', 'implDrop', 'run.calls.set(0)', 'run.bytes.set(0)', 'run.deadline='):
@@ -188,6 +193,7 @@ class KernelSettingsSourceTests(unittest.TestCase):
         self.assertNotIn('run.ids[index]=', remove)
         cleanup = source.split('fncleanup_kernel(', 1)[1].split('#[test]', 1)[0]
         self.assertIn('kernel_cleanup_with(&run.attempted,&run.ids,||', cleanup)
+        self.assertEqual(cleanup.count('forindexinrange.clone()'), 2)
         self.assertIn('for_in0..2', cleanup)
         self.assertIn('run.inspect(id,true).0==404', cleanup)
         self.assertIn('run.inspect(&run.names[index],true).0==404', cleanup)
@@ -202,7 +208,7 @@ class KernelSettingsSourceTests(unittest.TestCase):
             self.assertNotIn(forbidden, guard)
         self.assertIn('fnkernel_cleanup_guard_and_body_accounting_controls_are_nonpositive_on_unknowns()', source)
         terminal = source.index('terminal_cleanup(&mutrun,&owner,disposition)')
-        self.assertLess(source.index('cleanup_kernel(&run)'), terminal)
+        self.assertLess(source.index('cleanup_kernel(&run,0..SLOTS)'), terminal)
         self.assertLess(terminal, source.index('require_verified_result(result,disposition)'))
         lifecycle = (ROOT / 'src/native_lifecycle_tests.rs').read_text()
         self.assertIn('Err(error) => std::panic::resume_unwind(error)', lifecycle)

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::acquisition::{Endpoint, Limits, NativeId, ReadRequest, Selector, acquire};
 use crate::decoder::decode_capture;
 use crate::evidence::CaptureRoute;
+use crate::native_network_tests::UniqueDiagnosticJson;
 use crate::observation::ResourceRef;
 use crate::target::{
     Argument, ContainerIntent, ContainerSettings, DockerApiRenderer, DockerPlanner,
@@ -922,15 +923,31 @@ fn argument(value: &str) -> Argument {
     Argument::new(value.as_bytes().to_vec()).unwrap()
 }
 
+enum TargetVariant<'a> {
+    BindReadWrite,
+    ExistingVolume(&'a str),
+    Restart(RestartPolicy),
+}
+
+fn report_unexpected_target_status(stage: Option<&str>, status: u16, expected: u16) {
+    if let Some(stage) = stage.filter(|_| status != expected) {
+        eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit=unexpected_status");
+    }
+}
+
 fn render_and_inspect_variant(
     name: &str,
     image: &str,
     api_version: &str,
     capabilities: &TargetCapabilities<'_>,
     mounts: Vec<Mount>,
-    existing_volume: Option<&str>,
-    restart: Option<RestartPolicy>,
+    variant: TargetVariant<'_>,
 ) -> (String, Value) {
+    let (bind_rw, existing_volume, restart) = match variant {
+        TargetVariant::BindReadWrite => (true, None, None),
+        TargetVariant::ExistingVolume(volume) => (false, Some(volume), None),
+        TargetVariant::Restart(policy) => (false, None, Some(policy)),
+    };
     let mut resources = Vec::new();
     if let Some(volume) = existing_volume {
         resources.push(TargetResource::Volume {
@@ -978,20 +995,279 @@ fn render_and_inspect_variant(
     assert_eq!(container["method"], "POST");
     assert_eq!(container["path"], expected_path);
     assert_eq!(container["body"]["Image"], image);
-    let (status, response) = api("POST", &expected_path, Some(&container["body"]));
+    let stage = bind_rw.then_some("bind_rw_create");
+    let (status, response) = target_api(stage, "POST", &expected_path, Some(&container["body"]));
+    report_unexpected_target_status(stage, status, 201);
     assert_eq!(status, 201, "Engine accepts rendered variant");
     let created: Value = serde_json::from_slice(&response).unwrap();
     let id = created["Id"]
         .as_str()
         .expect("variant container ID")
         .to_owned();
-    let (status, response) = api(
+    let stage = bind_rw.then_some("bind_rw_inspect");
+    let (status, response) = target_api(
+        stage,
         "GET",
         &format!("/v{api_version}/containers/{id}/json"),
         None,
     );
+    report_unexpected_target_status(stage, status, 200);
     assert_eq!(status, 200);
     (id, serde_json::from_slice(&response).unwrap())
+}
+
+const TARGET_HEALTH_OWNER: &str = "io.dockerlens.native-run";
+const HEALTH_RETIRE_RESERVE: Duration = Duration::from_secs(14);
+
+fn canonical_target_health_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_target_health_owner(owner: &str) -> bool {
+    owner.len() == 8 && owner.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn target_health_created_id(raw: &[u8]) -> Option<String> {
+    let UniqueDiagnosticJson(created) = serde_json::from_slice(raw).ok()?;
+    let id = created["Id"].as_str()?;
+    canonical_target_health_id(id).then(|| id.to_owned())
+}
+
+struct TargetHealthWitness<'a> {
+    id: &'a str,
+    name: &'a str,
+    owner: &'a str,
+    image: &'a str,
+    image_id: &'a str,
+}
+
+impl TargetHealthWitness<'_> {
+    fn inspect(&self, raw: &[u8]) -> Option<Value> {
+        let UniqueDiagnosticJson(inspected) = serde_json::from_slice(raw).ok()?;
+        (inspected["Id"] == self.id
+            && inspected["Name"] == format!("/{}", self.name)
+            && inspected["Image"] == self.image_id
+            && inspected["Config"]["Image"] == self.image
+            && inspected["Config"]["Labels"][TARGET_HEALTH_OWNER] == self.owner)
+            .then_some(inspected)
+    }
+
+    fn retire(
+        &self,
+        api_version: &str,
+        completed: &[u8],
+        mut status: impl FnMut(&str, &str) -> Option<[u8; 3]>,
+    ) -> bool {
+        if !matches!(api_version, "1.41" | "1.56")
+            || !canonical_target_health_id(self.id)
+            || !valid_target_health_owner(self.owner)
+            || self.name != format!("dl-native-cmd-probe-{}", self.owner)
+            || !self
+                .inspect(completed)
+                .is_some_and(|row| row["State"]["Health"]["Status"] == "healthy")
+        {
+            return false;
+        }
+        let base = format!("/v{api_version}/containers");
+        status("DELETE", &format!("{base}/{}?force=1", self.id)) == Some(*b"204")
+            && status("GET", &format!("{base}/{}/json", self.id)) == Some(*b"404")
+            && status("GET", &format!("{base}/{}/json", self.name)) == Some(*b"404")
+    }
+}
+
+fn target_health_time_left(deadline: Duration, now: Duration, reserve: Duration) -> bool {
+    deadline
+        .checked_sub(now)
+        .is_some_and(|remaining| remaining >= reserve)
+}
+
+fn target_health_cleanup_status(
+    deadline: Duration,
+    socket: &str,
+    method: &str,
+    path: &str,
+) -> Option<[u8; 3]> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    if !target_health_time_left(deadline, now, Duration::from_secs(5)) {
+        return None;
+    }
+    // Same exact status-only absence semantics as the other owned fixtures.
+    // HTTP 404 is a successful transport result, and no response body is used.
+    let output = Command::new(crate::native_outer_test_command::timeout_program())
+        .args([
+            "--kill-after=1",
+            "3",
+            "curl",
+            "-q",
+            "--noproxy",
+            "*",
+            "-sS",
+            "--max-time",
+            "2",
+            "--unix-socket",
+            socket,
+            "-X",
+            method,
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            &format!("http://localhost{path}"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    output.stdout.try_into().ok()
+}
+
+fn inert_target_health_witness() -> TargetHealthWitness<'static> {
+    TargetHealthWitness {
+        id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        name: "dl-native-cmd-probe-Ab12Cd34",
+        owner: "Ab12Cd34",
+        image: "docker.io/library/busybox:synthetic@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        image_id: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    }
+}
+
+fn inert_target_health_inspect(witness: &TargetHealthWitness<'_>) -> Value {
+    json!({
+        "Id":witness.id,"Name":format!("/{}", witness.name),"Image":witness.image_id,
+        "Config":{"Image":witness.image,"Labels":{(TARGET_HEALTH_OWNER):witness.owner}},
+        "State":{"Health":{"Status":"healthy"}}
+    })
+}
+
+#[test]
+fn target_health_retirement_authenticates_the_completed_witness_before_mutation() {
+    let witness = inert_target_health_witness();
+    for malformed in [
+        witness.id[..63].to_owned(),
+        "A".repeat(64),
+        "a/../json".to_owned(),
+    ] {
+        assert!(
+            target_health_created_id(&serde_json::to_vec(&json!({"Id":malformed})).unwrap())
+                .is_none()
+        );
+    }
+    assert_eq!(
+        target_health_created_id(
+            &serde_json::to_vec(&json!({"Id":witness.id,"Warnings":[]})).unwrap()
+        ),
+        Some(witness.id.to_owned())
+    );
+    let duplicate_create = format!(r#"{{"Id":"{}","Id":"{}"}}"#, witness.id, witness.id);
+    assert!(target_health_created_id(duplicate_create.as_bytes()).is_none());
+
+    let owned = inert_target_health_inspect(&witness);
+    for changed in [
+        ("Id", json!("b".repeat(64))),
+        ("Name", json!("/other")),
+        ("Image", json!("sha256:different")),
+        (
+            "Config",
+            json!({"Image":witness.image,"Labels":{(TARGET_HEALTH_OWNER):"Other123"}}),
+        ),
+        (
+            "Config",
+            json!({"Image":"another:tag","Labels":{(TARGET_HEALTH_OWNER):witness.owner}}),
+        ),
+        ("State", json!({"Health":{"Status":"starting"}})),
+        ("State", json!({"Health":null})),
+    ] {
+        let mut inspect = owned.clone();
+        inspect[changed.0] = changed.1;
+        assert!(!witness.retire(
+            "1.56",
+            &serde_json::to_vec(&inspect).unwrap(),
+            |_, _| panic!("mutation on a foreign or incomplete witness")
+        ));
+    }
+    let raw = owned.to_string();
+    let ambiguous = raw.replace(
+        r#""io.dockerlens.native-run":"Ab12Cd34""#,
+        r#""io.dockerlens.native-run":"Other123","io.dockerlens.native-run":"Ab12Cd34""#,
+    );
+    assert_ne!(raw, ambiguous);
+    assert!(!witness.retire("1.56", ambiguous.as_bytes(), |_, _| panic!(
+        "mutation on an ambiguous witness"
+    )));
+    assert!(!witness.retire("1.99", raw.as_bytes(), |_, _| panic!(
+        "mutation on a foreign API"
+    )));
+    assert!(
+        !TargetHealthWitness {
+            name: "dl-native-cmd-probe-Other123",
+            ..witness
+        }
+        .retire("1.56", raw.as_bytes(), |_, _| panic!(
+            "mutation on a foreign name"
+        ))
+    );
+}
+
+#[test]
+fn target_health_retirement_is_one_id_delete_and_two_exact_absence_reads() {
+    let witness = inert_target_health_witness();
+    let inspected = serde_json::to_vec(&inert_target_health_inspect(&witness)).unwrap();
+    for api in ["1.41", "1.56"] {
+        let requests = [
+            (
+                "DELETE",
+                format!("/v{api}/containers/{}?force=1", witness.id),
+            ),
+            ("GET", format!("/v{api}/containers/{}/json", witness.id)),
+            ("GET", format!("/v{api}/containers/{}/json", witness.name)),
+        ];
+        for (answers, accepted, count) in [
+            ([Some(*b"204"), Some(*b"404"), Some(*b"404")], true, 3),
+            ([None, Some(*b"404"), Some(*b"404")], false, 1),
+            ([Some(*b"404"), Some(*b"404"), Some(*b"404")], false, 1),
+            ([Some(*b"204"), Some(*b"200"), Some(*b"404")], false, 2),
+            ([Some(*b"204"), Some(*b"404"), Some(*b"200")], false, 3),
+            ([Some(*b"204"), Some(*b"404"), None], false, 3),
+        ] {
+            let mut observed = 0;
+            assert_eq!(
+                witness.retire(api, &inspected, |method, path| {
+                    assert_eq!(
+                        (method, path),
+                        (requests[observed].0, requests[observed].1.as_str())
+                    );
+                    observed += 1;
+                    answers[observed - 1]
+                }),
+                accepted
+            );
+            assert_eq!(observed, count);
+        }
+    }
+    let expiry = Duration::from_secs(30);
+    assert!(target_health_time_left(
+        expiry,
+        Duration::from_secs(16),
+        HEALTH_RETIRE_RESERVE
+    ));
+    assert!(!target_health_time_left(
+        expiry,
+        Duration::from_millis(16_001),
+        HEALTH_RETIRE_RESERVE
+    ));
+    assert!(!target_health_time_left(
+        expiry,
+        Duration::from_secs(31),
+        HEALTH_RETIRE_RESERVE
+    ));
 }
 
 #[test]
@@ -1070,14 +1346,33 @@ fn live_target_render_matches_engine() {
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_traffic_probe");
     probe_traffic(&source_id, 18080, 18081, false);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_health_create");
-    let run_id = required("NATIVE_OUTER_CONTAINER")
-        .trim_start_matches("dl-native-")
-        .to_owned();
+    let outer_name = required("NATIVE_OUTER_CONTAINER");
+    let run_id = outer_name
+        .strip_prefix("dl-native-")
+        .filter(|token| valid_target_health_owner(token))
+        .expect("exact health probe owner token");
     let image = required("NATIVE_FIXTURE_IMAGE");
+    assert!(
+        image
+            .rsplit_once("@sha256:")
+            .is_some_and(
+                |(name, digest)| name.starts_with("docker.io/library/busybox:")
+                    && canonical_target_health_id(digest)
+            ),
+        "pinned health probe fixture image"
+    );
+    let image_id = source["Image"]
+        .as_str()
+        .filter(|id| {
+            id.strip_prefix("sha256:")
+                .is_some_and(canonical_target_health_id)
+        })
+        .expect("canonical independently inspected source image ID");
     let cmd_probe_name = format!("dl-native-cmd-probe-{run_id}");
     let cmd_probe = json!({
         "Image": image.clone(),
         "Cmd": ["sh", "-c", "sleep 30"],
+        "Labels": {(TARGET_HEALTH_OWNER): run_id},
         "Healthcheck": {"Test": ["CMD", "/bin/true"], "Interval": 1_000_000_000_i64,
                         "Timeout": 1_000_000_000_i64, "Retries": 2}
     });
@@ -1087,15 +1382,28 @@ fn live_target_render_matches_engine() {
         Some(&cmd_probe),
     );
     assert_eq!(status, 201);
-    let created: Value = serde_json::from_slice(&created).unwrap();
-    let cmd_probe_id = created["Id"].as_str().expect("independent health probe ID");
+    let cmd_probe_id =
+        target_health_created_id(&created).expect("canonical independent health probe ID");
+    assert!(
+        cmd_probe_id != source_id && cmd_probe_id != required("NATIVE_OUTER_CONTAINER_ID"),
+        "independent health witness ID distinct from retained fixtures"
+    );
+    let witness = TargetHealthWitness {
+        id: &cmd_probe_id,
+        name: &cmd_probe_name,
+        owner: run_id,
+        image: &image,
+        image_id,
+    };
     let (status, inspected) = api(
         "GET",
         &format!("/v{api_version}/containers/{cmd_probe_id}/json"),
         None,
     );
     assert_eq!(status, 200);
-    let inspected: Value = serde_json::from_slice(&inspected).unwrap();
+    let inspected = witness
+        .inspect(&inspected)
+        .expect("exact health probe ownership before start");
     assert_eq!(
         inspected["Config"]["Healthcheck"]["Test"],
         json!(["CMD", "/bin/true"])
@@ -1108,7 +1416,7 @@ fn live_target_render_matches_engine() {
     );
     assert_eq!(status, 204);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_health_wait");
-    let mut probe_healthy = false;
+    let mut completed_health_inspect = None;
     for _ in 0..10 {
         let (status, body) = api(
             "GET",
@@ -1116,16 +1424,37 @@ fn live_target_render_matches_engine() {
             None,
         );
         assert_eq!(status, 200);
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        if body["State"]["Health"]["Status"] == "healthy" {
-            probe_healthy = true;
+        let inspected = witness
+            .inspect(&body)
+            .expect("exact health probe ownership while waiting");
+        if inspected["State"]["Health"]["Status"] == "healthy" {
+            completed_health_inspect = Some(body);
             break;
         }
         thread::sleep(Duration::from_secs(1));
     }
+    let completed =
+        completed_health_inspect.expect("independent exec-form health probe did not pass");
+    let deadline = Duration::from_secs(
+        required("NATIVE_TARGET_HEALTH_DEADLINE_EPOCH")
+            .parse()
+            .expect("original target invocation deadline"),
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("native health retirement time");
     assert!(
-        probe_healthy,
-        "independent exec-form health probe did not pass"
+        target_health_time_left(deadline, now, HEALTH_RETIRE_RESERVE),
+        "native health retirement requires bounded time inside the original invocation"
+    );
+    let engine_socket = required("NATIVE_ENGINE_SOCKET");
+    // This is the last consumer of the independent healthy witness. A failed
+    // retirement unwinds to the original outer owner without an inner retry.
+    assert!(
+        witness.retire(&api_version, &completed, |method, path| {
+            target_health_cleanup_status(deadline, &engine_socket, method, path)
+        }),
+        "independent health witness retirement could not be verified"
     );
 
     eprintln!("DOCKERLENS_NATIVE_CHECK: read_only_acquire");
@@ -1521,15 +1850,17 @@ fn live_target_render_matches_engine() {
             )
             .unwrap(),
         ],
-        None,
-        None,
+        TargetVariant::BindReadWrite,
     );
     assert_mount(&bind_rw, "bind", "/writable", None, true);
-    let (status, _) = api(
+    let stage = Some("bind_rw_start");
+    let (status, _) = target_api(
+        stage,
         "POST",
         &format!("/v{api_version}/containers/{bind_rw_id}/start"),
         None,
     );
+    report_unexpected_target_status(stage, status, 204);
     assert_eq!(status, 204);
     inner_docker(&[
         "exec",
@@ -1554,8 +1885,7 @@ fn live_target_render_matches_engine() {
         &api_version,
         &admitted,
         vec![Mount::volume(ResourceRef::new(2), b"/readonly-volume".to_vec(), true).unwrap()],
-        Some(&target_volume),
-        None,
+        TargetVariant::ExistingVolume(&target_volume),
     );
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_volume_ro_created");
     assert_mount(
@@ -1626,8 +1956,7 @@ fn live_target_render_matches_engine() {
             &api_version,
             &admitted,
             vec![],
-            None,
-            Some(policy),
+            TargetVariant::Restart(policy),
         );
         assert_eq!(
             inspected["HostConfig"]["RestartPolicy"]["Name"],

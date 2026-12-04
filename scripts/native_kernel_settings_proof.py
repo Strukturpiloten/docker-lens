@@ -1,5 +1,6 @@
 """Closed kernel-settings-v2 private proof of diagonal and independent settings."""
 
+from hashlib import sha256
 from pathlib import Path
 import re
 import sys
@@ -80,24 +81,30 @@ def verify_accounting(proof, expected_context, extra_calls, extra_bytes):
     return work, start, end, deadline - 68 * SECOND
 
 
-def verify_acquisitions(acquisitions, context, work_ns, work_cutoff_ns):
+def verify_acquisitions(acquisitions, context, bridge_id, work_ns, work_cutoff_ns):
     if type(acquisitions) is not list or len(acquisitions) != 2:
         fail()
     body, time = BODY_ALLOWANCE, 10 * SECOND
     windows = []
-    for acquired, count in zip(acquisitions, (6, 8)):
+    if not canonical(bridge_id):
+        fail()
+    count = len(CASES)
+    for acquired in acquisitions:
         keys(acquired, ("selected_ids", "route", "api", "daemon_mode_evidence", "reserved_calls", "reserved_body_bytes",
                         "actual_requests", "actual_body_bytes", "started_ns", "elapsed_ns", "elapsed_limit_ns",
-                        "decoded", "byte_scope", "limits", "separate_transport_bounds"))
+                        "decoded", "byte_scope", "limits", "separate_transport_bounds",
+                        "joined_ids_sha256", "bridge_id"))
         for key, value in (("selected_ids", count), ("route", "explicit_unix_socket"), ("api", context["acquisition_api"]),
                            ("reserved_calls", 16), ("reserved_body_bytes", body), ("decoded", "effective_security_and_sysctls_agree"),
-                           ("byte_scope", "decoded_response_bodies_only")):
+                           ("byte_scope", "decoded_response_bodies_only"), ("bridge_id", bridge_id),
+                           ("actual_requests", count + 3)):
             exact(acquired[key], value)
         modes = ("rootless_observed",) if context["mode"] == "rootless" else (
             "rootful_observed", "unknown_with_independent_rootful_context")
         if acquired["daemon_mode_evidence"] not in modes:
             fail()
-        integer(acquired["actual_requests"], count + 2, 16)
+        if not canonical(acquired["joined_ids_sha256"]):
+            fail()
         started = integer(acquired["started_ns"], 1, work_ns)
         limit = integer(acquired["elapsed_limit_ns"], 1, min(time, work_cutoff_ns - started - SECOND))
         elapsed = integer(acquired["elapsed_ns"], 1, min(limit, work_ns - started))
@@ -118,7 +125,8 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
         if not expected_context["fixture_image"].startswith("docker.io/library/busybox:"):
             fail()
         keys(proof, ("schema_version", "contract", "scope", "capability_admission", "catalogue_admission", "context",
-                     "borrowed_image", "outer_namespaces", "cases", "acquisition", "accounting", "retirement", "cleanup"))
+                     "borrowed_image", "outer_namespaces", "default_bridge_id", "cases", "acquisition",
+                     "accounting", "retirement", "cleanup"))
         for key, value in (("schema_version", 2), ("contract", CONTRACT), ("scope", SCOPE),
                            ("capability_admission", []), ("catalogue_admission", False), ("context", expected_context)):
             exact(proof[key], value)
@@ -136,31 +144,33 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
         outer_net = integer(outer["net"], 1, 2**64 - 1)
         outer_pid = integer(outer["pid"], 1, 2**64 - 1)
         work, retirement_start, retirement_end, work_cutoff = verify_accounting(proof, expected_context, extra_calls, extra_bytes)
-        first, second = verify_acquisitions(proof["acquisition"], expected_context, work, work_cutoff)
+        first, second = verify_acquisitions(proof["acquisition"], expected_context, proof["default_bridge_id"], work, work_cutoff)
         if not first[1] <= retirement_start < retirement_end < second[0]:
             fail()
         if type(proof["cases"]) is not list or len(proof["cases"]) != len(CASES):
             fail()
         ids = {expected_context["outer"]["id"]}
+        joined = [sha256(), sha256()]
+        nets, pids = {outer_net}, {outer_pid}
         previous_effect = 0
         for index, (case, (name, flag, authored_forwarding)) in enumerate(zip(proof["cases"], CASES)):
-            if index in (0, 3):
-                nets, pids = {outer_net}, {outer_pid}
             keys(case, ("case", "authored_nnp", "authored_forwarding", "containers"))
             exact(case["case"], name)
             exact(case["authored_nnp"], flag)
             exact(case["authored_forwarding"], authored_forwarding)
             if type(case["containers"]) is not list or len(case["containers"]) != 2:
                 fail()
-            for item, role in zip(case["containers"], ("oracle", "rendered")):
+            for offset, (item, role) in enumerate(zip(case["containers"], ("oracle", "rendered"))):
+                slot = index * 2 + offset
                 keys(item, ("role", "id", "name", "owner", "image_id", "wire", "security_availability", "sysctls_availability",
                             "effect", "effect_complete_ns", "running_after", "restart_count", "oom_killed", "cleanup"))
-                floor = 0 if index < 3 else retirement_end
-                ceiling = first[0] if index < 3 else second[0]
+                floor = 0 if slot < len(CASES) else retirement_end
+                ceiling = first[0] if slot < len(CASES) else second[0]
                 previous_effect = integer(item["effect_complete_ns"], max(previous_effect, floor) + 1, ceiling)
                 if not canonical(item["id"]) or item["id"] in ids:
                     fail()
                 ids.add(item["id"])
+                joined[slot // len(CASES)].update((item["id"] + "\n").encode("ascii"))
                 for key, value in (("role", role), ("name", f"dl-ks-{expected_context['run_id']}-{name}-{role}"),
                                    ("owner", expected_context["run_id"]), ("image_id", image["id"]),
                                    ("wire", "independent_cli" if role == "oracle" else "literal_rendered"),
@@ -191,6 +201,11 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
                     fail()
                 nets.add(net)
                 pids.add(pid)
+                if slot + 1 == len(CASES):
+                    # The last fixture in the first acquisition stays live.
+                    nets, pids = {outer_net, net}, {outer_pid, pid}
+        for digest, acquired in zip(joined, proof["acquisition"]):
+            exact(acquired["joined_ids_sha256"], digest.hexdigest())
         return {"contract": CONTRACT, "capability_admission": [], "catalogue_admission": False}
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, IndexError):
         fail()

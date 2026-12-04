@@ -27,3 +27,13 @@ budgets. The per-batch and whole-owner limits are documented in the
 The new closed receipt and public raw projection cannot be read as a
 historical diagonal-only outcome. Historical catalogue and evidence remain
 unchanged. Current finite raw groups still carry no compiled admission.
+
+## Capture partition correction
+
+The eight-expansion limit includes container and related-network inspections.
+The current proof captures seven IDs on each side of the original six-fixture
+retirement. The first independent CLI fixture stays live across retirement and
+its namespace identities remain reserved in the second phase. The cleanup
+ranges, total calls, bytes, deadlines and private transport limits retain their
+original bounds. This supersedes the earlier capture scheduling sentence and
+preserves the cases, effect checks and raw outcome scope.

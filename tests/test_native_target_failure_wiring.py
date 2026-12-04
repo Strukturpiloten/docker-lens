@@ -14,6 +14,8 @@ TARGET = "native_target"
 TEST = "live_target_render_matches_engine"
 PHASE = "DOCKERLENS_NATIVE_CHECK: read_only_api"
 NEXT_PHASE = "DOCKERLENS_NATIVE_CHECK: target_shape_network_attach"
+BIND_PHASE = "DOCKERLENS_NATIVE_CHECK: target_shape_bind_rw"
+AFTER_BIND_PHASE = "DOCKERLENS_NATIVE_CHECK: target_shape_volume_ro"
 PANIC = f"thread '{TARGET}_tests::{TEST}' (123) panicked at src/native_target_tests.rs:157:5:"
 PANIC_SITE = "DOCKERLENS_NATIVE_PANIC: source=native_target_tests line=157 column=5"
 FAILED = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 461 filtered out;"
@@ -113,6 +115,47 @@ class TargetFailureWiringTests(unittest.TestCase):
                 self.assertNotIn(PREFIX, result.stderr)
                 self.assertNotIn(PRIVATE, result.stderr)
                 self.assertIn(PANIC_SITE, result.stderr)
+
+    def test_writable_bind_projects_only_its_causal_http_operation(self):
+        for operation, status in (
+            ("create", "http_conflict"),
+            ("inspect", "http_not_found"),
+            ("start", "timeout"),
+            ("start", "unexpected_status"),
+        ):
+            with self.subTest(operation=operation, status=status):
+                diagnostic = f"{PREFIX} stage=bind_rw_{operation} exit={status}"
+                result = self.run_wrapper([PHASE, NEXT_PHASE, BIND_PHASE, diagnostic, PANIC, PRIVATE])
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertEqual(
+                    result.stderr.splitlines(),
+                    [f"required native test {TARGET}::{TEST} failed (exit 101)", BIND_PHASE,
+                     diagnostic, PANIC_SITE, FAILED],
+                )
+
+    def test_writable_bind_suppresses_wrong_phase_duplicate_and_private_rows(self):
+        valid = f"{PREFIX} stage=bind_rw_inspect exit=http_not_found"
+        render = f"{PREFIX} stage=container_start exit=http_server"
+        for lines in (
+            [BIND_PHASE, valid, PANIC],
+            [PHASE, valid, PANIC],
+            [PHASE, render, BIND_PHASE, PANIC],
+            [PHASE, BIND_PHASE, render, PANIC],
+            [PHASE, BIND_PHASE, BIND_PHASE, valid, PANIC],
+            [PHASE, BIND_PHASE, valid, AFTER_BIND_PHASE, PANIC],
+            [PHASE, BIND_PHASE, valid, PANIC, valid],
+            [PHASE, BIND_PHASE, valid, PANIC.replace(TEST, "other_test")],
+            [PHASE, BIND_PHASE, valid.replace("http_not_found", "exit_125"), PANIC],
+            [PHASE, BIND_PHASE, valid + " " + PRIVATE, PANIC],
+        ):
+            with self.subTest(lines=lines):
+                result = self.run_wrapper([*lines, PRIVATE])
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertNotIn(PREFIX, result.stderr)
+                self.assertNotIn(PRIVATE, result.stderr)
+        result = self.run_wrapper([PHASE, BIND_PHASE, valid], status=0, summary=PASSED)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, f"required native test passed: {TARGET}::{TEST}\n")
 
     def test_tcp_125_projects_only_closed_stderr_categories(self):
         prefix = f"{PREFIX} stage=tcp_read exit=exit_125 stderr="

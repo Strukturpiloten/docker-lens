@@ -2898,7 +2898,7 @@ fn default_bridge_context(
 
 // Test-only JSON wrapper: every object, including ignored nested metadata, has
 // unique decoded keys. Serde supplies JSON parsing, recursion and end checks.
-struct UniqueDiagnosticJson(Value);
+pub(super) struct UniqueDiagnosticJson(pub(super) Value);
 
 impl<'de> serde::Deserialize<'de> for UniqueDiagnosticJson {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

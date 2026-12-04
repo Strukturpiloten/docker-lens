@@ -1,6 +1,7 @@
 """Synthetic protocol controls, never real kernel or platform qualification."""
 
 from copy import deepcopy
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -41,7 +42,7 @@ def fixture(lane="upstream-rootful", *, outer_backend="podman"):
                            "forwarding": 0 if forwarding is None else forwarding, "net_namespace": 1000 + number, "pid_namespace": 2000 + number,
                            "parent_pre_post_agree": True, "exec_binding": "background_pid_argv_exe_inode_and_proc",
                            "root_corroboration": "same_live_pids_and_namespaces"},
-                "effect_complete_ns": number * 100_000_000 + (1_500_000_000 if case_index >= 3 else 0),
+                "effect_complete_ns": number * 100_000_000 + (1_500_000_000 if number >= 8 else 0),
                 "running_after": True, "restart_count": 0, "oom_killed": False, "cleanup": "absent",
             })
         cases.append({"case": name, "authored_nnp": flag, "authored_forwarding": forwarding, "containers": containers})
@@ -51,18 +52,22 @@ def fixture(lane="upstream-rootful", *, outer_backend="podman"):
         "schema_version": 2, "contract": "kernel-settings-v2", "scope": "diagonal_and_independently_authored_fields",
         "capability_admission": [], "catalogue_admission": False, "context": context,
         "borrowed_image": {"id": image, "identity": "unchanged", "removal": "not_owned"},
+        "default_bridge_id": "a" * 64,
         "outer_namespaces": {"net": 1000, "pid": 2000, "unchanged": True}, "cases": cases,
         "acquisition": [{"selected_ids": count, "route": "explicit_unix_socket", "api": context["acquisition_api"],
                          "daemon_mode_evidence": "rootless_observed" if lane.endswith("rootless") else "unknown_with_independent_rootful_context",
                          "reserved_calls": 16, "reserved_body_bytes": body, "actual_requests": count + 3, "actual_body_bytes": 32768,
+                         "joined_ids_sha256": sha256("".join(
+                             f"{number:064x}\n" for number in range(first, first + count)).encode()).hexdigest(),
+                         "bridge_id": "a" * 64,
                          "started_ns": started, "elapsed_ns": 200_000_000, "elapsed_limit_ns": time_limit,
                          "decoded": "effective_security_and_sysctls_agree", "byte_scope": "decoded_response_bodies_only",
                          "limits": {"max_requests": 16, "max_selected_resources": count, "max_expansions": 8, "max_response_bytes": 131072,
                                     "max_total_body_bytes": body},
                          "separate_transport_bounds": {"response_header_bytes": 16384, "chunk_line_bytes": 64,
                                                        "chunk_payload_crlf_bytes": 2, "final_trailer_line_bytes": 16384, "actual_wire_bytes": "not_measured"}}
-                        for count, body, started, time_limit in ((6, 524288, 1_000_000_000, 10_000_000_000),
-                                                                 (8, 491520, 3_000_000_000, 9_800_000_000))],
+                        for first, count, body, started, time_limit in ((1, 7, 524288, 1_000_000_000, 10_000_000_000),
+                                                                        (8, 7, 491520, 3_000_000_000, 9_800_000_000))],
         "accounting": {"ordinary_calls": ordinary, "ordinary_bytes": 600000 + 131072 * extra, "cleanup_calls": 72,
                        "before_cleanup_calls": ordinary - 3 - extra, "before_cleanup_bytes": 597000 + 65536 * extra,
                        "final_calls": 3 + extra, "final_bytes": 3000 + 65536 * extra,
@@ -153,7 +158,7 @@ class KernelSettingsProofTests(unittest.TestCase):
                 ("accounting", "final_ns", 22_000_000_001),
                 ("retirement", "bytes", 1_339_393),
                 ("retirement", "started_ns", 1_199_999_999),
-                ("retirement", "finished_ns", 2_200_000_000)):
+                ("retirement", "finished_ns", 2_300_000_000)):
             bad = deepcopy(complete)
             bad[section][key] = wrong
             if key == "work_ns":
@@ -167,6 +172,66 @@ class KernelSettingsProofTests(unittest.TestCase):
             self.reject(bad)
         bad = deepcopy(complete)
         bad["cases"][-1]["containers"][-1]["effect_complete_ns"] = 3_000_000_001
+        self.reject(bad)
+
+    def test_partition_carries_one_live_fixture_across_retirement(self):
+        complete = fixture()
+        carry, next_fixture = complete["cases"][3]["containers"]
+        retired = complete["cases"][0]["containers"][0]
+        for field in ("net_namespace", "pid_namespace"):
+            initial = carry["effect"][field]
+            carry["effect"][field] = retired["effect"][field]
+            self.reject(complete)
+            carry["effect"][field] = initial
+            current = next_fixture["effect"][field]
+            next_fixture["effect"][field] = initial
+            self.reject(complete)
+            next_fixture["effect"][field] = retired["effect"][field]
+            reader.validate_kernel_settings_proof(complete, complete["context"], outer_backend="podman")
+            next_fixture["effect"][field] = current
+        carry["effect_complete_ns"] = 1_000_000_001
+        self.reject(complete)
+        carry["effect_complete_ns"] = 700_000_000
+        next_fixture["effect_complete_ns"] = complete["retirement"]["finished_ns"]
+        self.reject(complete)
+
+    def test_saturated_old_partition_and_unreachable_request_counts_refuse(self):
+        for first_count, second_count in ((6, 8), (8, 6), (7, 8)):
+            bad = fixture()
+            for row, count in zip(bad["acquisition"], (first_count, second_count)):
+                row["selected_ids"] = row["limits"]["max_selected_resources"] = count
+                row["actual_requests"] = count + 2
+            self.reject(bad)
+        for requests in (8, 9, 11, 16):
+            bad = fixture()
+            bad["acquisition"][1]["actual_requests"] = requests
+            self.reject(bad)
+
+    def test_acquired_ids_and_bridge_bind_the_exact_ordered_fixtures(self):
+        for index in (0, 1):
+            for operation in ("missing", "extra", "duplicate", "moved", "substituted"):
+                bad = fixture()
+                numbers = list(range(1 + index * 7, 8 + index * 7))
+                if operation == "missing":
+                    numbers.pop()
+                elif operation == "extra":
+                    numbers.append(99)
+                elif operation == "duplicate":
+                    numbers[-1] = numbers[0]
+                elif operation == "moved":
+                    numbers.reverse()
+                else:
+                    numbers[0] = 8 if index == 0 else 1
+                wrong = "".join(f"{number:064x}\n" for number in numbers).encode()
+                bad["acquisition"][index]["joined_ids_sha256"] = sha256(wrong).hexdigest()
+                self.reject(bad)
+        for bridge_id in (None, "bridge", "A" * 64, "b" * 64):
+            bad = fixture()
+            bad["acquisition"][1]["bridge_id"] = bridge_id
+            self.reject(bad)
+        bad = fixture()
+        for acquired in bad["acquisition"]:
+            acquired["bridge_id"] = "b" * 64
         self.reject(bad)
 
     def test_explicit_false_cannot_accept_inherited_one_or_unsupported_disposition(self):
@@ -209,7 +274,7 @@ class KernelSettingsProofTests(unittest.TestCase):
         # Namespace kinds are separate identities, not one global integer set.
         value = fixture()
         value["cases"][0]["containers"][0]["effect"]["net_namespace"] = value["outer_namespaces"]["pid"]
-        value["cases"][3]["containers"][0]["effect"]["pid_namespace"] = value["cases"][0]["containers"][0]["effect"]["pid_namespace"]
+        value["cases"][3]["containers"][1]["effect"]["pid_namespace"] = value["cases"][0]["containers"][0]["effect"]["pid_namespace"]
         reader.validate_kernel_settings_proof(value, value["context"], outer_backend="podman")
         for value in (False, 1, "true"):
             bad = fixture()

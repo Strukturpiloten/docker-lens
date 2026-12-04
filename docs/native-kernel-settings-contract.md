@@ -20,17 +20,37 @@ keep each omitted member absent. The guest programs perform the same readbacks
 and executable/argv/namespace checks described below. No broader settings or
 interactions acquire a positive result.
 
-The original six fixture IDs are captured and decoded as one batch. The fixtures
-then retire before starting the eight later slots. Both batches use the original
-pre-delete exact ownership reads, one precise delete, immediate ID/name absence
-and two final ID/name absence rounds. Failed work retirement goes directly to
-the existing authenticated outer owner. Namespace inode identities are unique
-within each simultaneously held batch and distinct from the outer namespaces.
-Container IDs remain distinct across both batches.
+Each acquisition captures and decodes seven exact fixture IDs. A selected
+container inspect consumes one expansion and its related default bridge
+consumes one more, so eight selected containers with a bridge cannot fit the
+unchanged eight-expansion limit. The first acquisition includes the original
+six controls and the first independently authored CLI fixture. Retire only
+the original six, keep the seventh fixture live, then create the other seven
+for the second acquisition. All seven CLI/rendered pairs and their effect
+checks remain intact across the two acquisitions.
+
+Work retirement and terminal cleanup use the original pre-delete exact
+ownership reads, one precise delete, immediate ID/name absence and two final
+ID/name absence rounds. Failed work retirement goes directly to the existing
+authenticated outer owner. The holder's namespace identities stay reserved
+across retirement. Only verified-retired namespaces can become reusable.
+Container IDs remain distinct across both acquisitions.
 
 Each acquisition has a 16-request reservation and the original response and
-transport bounds. The measured first batch charge leaves only its unused share
-of 512 KiB and ten seconds for the second batch. The six-slot retirement uses
+transport bounds. Seven container requests, version, info and the joined
+default bridge require exactly ten exchanges under the eight-expansion limit.
+Each acquired container body must match its exact read request and the two
+earlier owned and running inspections, including the borrowed image, stable
+PID, configured command and settings, absence of mounts and canonical bridge
+attachment. The capture requires one bridge inspect with that exact ID,
+name and driver. Duplicate JSON members, duplicate or omitted resources, and
+other relations refuse the proof. The private reader recomputes each ordered
+ID digest from the fixture slots and matches both captured bridge IDs to the
+default bridge from the preceding direct inspections. Each digest hashes the
+concatenated 64-character lowercase IDs with a line feed after each ID.
+The measured first batch
+charge leaves only its unused share of 512 KiB and ten seconds for the second
+batch. The six-slot retirement uses
 54 captures during Work; terminal cleanup uses 72, below the original
 100-call reserve. Conservative retirement and terminal byte bounds are
 1,339,392 and 1,785,856, respectively, including two consumed ownership bodies

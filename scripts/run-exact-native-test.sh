@@ -226,6 +226,9 @@ run_status=0
 # The native test reserves its own cleanup and reporting margin before this time.
 run_deadline_epoch=$(( $(date +%s) + 180 ))
 run_exact_native() {
+  if [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
+    export NATIVE_TARGET_HEALTH_DEADLINE_EPOCH=$run_deadline_epoch
+  fi
   if (( exact_pids )); then
     # Keep libtest markers, panic hooks and direct owner writes in order in the
     # same bounded private capture. Libtest otherwise buffers only some writes.
@@ -1192,23 +1195,31 @@ if (( run_status != 0 )); then
     # Repeated, out-of-stage or malformed diagnostics have no public result.
     awk '
       /^thread .* panicked at / {
-        if (!panic_seen && active &&
+        if (!panic_seen && phase != "" &&
             $0 ~ /^thread \047native_target_tests::live_target_render_matches_engine\047( \([0-9]{1,10}\))? panicked at src\/native_target_tests\.rs:[0-9]{1,6}:[0-9]{1,4}:$/)
           causal = candidate
         panic_seen = 1
       }
-      $0 == "DOCKERLENS_NATIVE_CHECK: read_only_api" { active = 1; phase_count++; next }
-      /^DOCKERLENS_NATIVE_CHECK: / { active = 0; next }
+      $0 == "DOCKERLENS_NATIVE_CHECK: read_only_api" { phase = "render"; candidate = ""; render_count++; next }
+      $0 == "DOCKERLENS_NATIVE_CHECK: target_shape_bind_rw" {
+        phase = render_count == 1 ? "bind" : ""
+        candidate = ""
+        bind_count++
+        next
+      }
+      /^DOCKERLENS_NATIVE_CHECK: / { phase = ""; next }
       /^[[:space:]]*DOCKERLENS_NATIVE_TARGET_RENDER/ {
         seen++
-        if (!active || panic_seen) next
-        if ($0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(network_create|volume_create|container_create|network_lookup|volume_lookup|container_start) exit=(http_bad_request|http_forbidden|http_not_found|http_conflict|http_server|http_rejected|connect|timeout|curl_nonzero|signal)$/ ||
+        if (panic_seen) next
+        if (phase == "bind" && $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=bind_rw_(create|inspect|start) exit=(http_bad_request|http_forbidden|http_not_found|http_conflict|http_server|http_rejected|connect|timeout|curl_nonzero|signal|unexpected_status)$/)
+          candidate = $0
+        if (phase == "render" && ($0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(network_create|volume_create|container_create|network_lookup|volume_lookup|container_start) exit=(http_bad_request|http_forbidden|http_not_found|http_conflict|http_server|http_rejected|connect|timeout|curl_nonzero|signal)$/ ||
             $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=(tcp_read|udp_send|udp_read) exit=(exit_124|exit_125|exit_126_or_127|exit_137|cli_nonzero|signal)$/ ||
             $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=tcp_read exit=exit_125 stderr=(empty|unavailable|unclassified|inner_socket|oci_create|oci_start|oci_exec|containerd_task|daemon_response)$/ ||
-            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=tcp_read exit=exit_125 stderr=oci_create detail=(stage[12]_(eagain|permission)|final_pid_pipe_(eof|reset)|init_pipe_(eof|reset)|resource_unavailable|file_descriptors|memory|storage|permission|invalid_argument)$/)
+            $0 ~ /^DOCKERLENS_NATIVE_TARGET_RENDER: stage=tcp_read exit=exit_125 stderr=oci_create detail=(stage[12]_(eagain|permission)|final_pid_pipe_(eof|reset)|init_pipe_(eof|reset)|resource_unavailable|file_descriptors|memory|storage|permission|invalid_argument)$/))
           candidate = $0
       }
-      END { if (phase_count == 1 && seen == 1 && causal != "") print causal }
+      END { if (render_count == 1 && bind_count <= 1 && seen == 1 && causal != "") print causal }
     ' <<<"$result" >&2
   fi
   if [[ -n $lifecycle_causal_marker && $lifecycle_causal_marker != "$marker" ]]; then echo "$lifecycle_causal_marker" >&2; fi

@@ -1,9 +1,13 @@
 //! Independent kernel settings and retained diagonal controls in invocation 26.
 
 use super::*;
+use crate::acquisition::{ReadRequest, RootKind, SelectionReason};
+use crate::evidence::{Capture, CapturedExchange};
+use crate::native_network_tests::UniqueDiagnosticJson;
 use crate::observation::{Availability, Origin};
 use crate::target::SecurityOption;
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 
 const CONTRACT: &str = "kernel-settings-v2";
 const FILENAME: &str = "kernel-settings-v2.json";
@@ -18,8 +22,10 @@ const CASES: [(&str, Option<bool>, Option<u8>); 7] = [
 ];
 const SLOTS: usize = CASES.len() * 2;
 const RETIRE_SLOTS: usize = 6;
+const CAPTURE_SLOTS: usize = SLOTS / 2;
 const OBSERVE_CALLS: usize = 7;
 const ACQUIRE_CALLS: usize = 16;
+const ACQUIRE_EXPANSIONS: usize = 8;
 const ACQUIRE_TIME: Duration = Duration::from_secs(10);
 const BODY_ALLOWANCE: usize = 512 * 1024;
 const CLEANUP_INSPECT_BODY_BYTES: usize = 65536;
@@ -318,14 +324,19 @@ fn field_state(value: Option<&Value>, expected: Option<Value>, object: bool) -> 
     }
 }
 
-fn configured(run: &HealthRun, index: usize, image: &Value) -> (FieldState, FieldState) {
+#[derive(Eq, PartialEq)]
+struct FixtureSample {
+    security: FieldState,
+    sysctls: FieldState,
+    image: String,
+    pid: u64,
+    bridge: String,
+}
+
+fn fixture_sample(run: &HealthRun, index: usize, value: &Value) -> FixtureSample {
     let id = run.ids[index].as_deref().unwrap();
-    let (status, value) = run.inspect(id, false);
     assert!(
-        status == 200
-            && owned(run, &value, index, Some(id))
-            && value["Image"] == image["id"]
-            && running(&value),
+        owned(run, value, index, Some(id)) && running(value),
         "owned live kernel fixture"
     );
     assert!(
@@ -346,19 +357,47 @@ fn configured(run: &HealthRun, index: usize, image: &Value) -> (FieldState, Fiel
             ),
         "private container network without authored mounts"
     );
+    let networks = value["NetworkSettings"]["Networks"]
+        .as_object()
+        .filter(|networks| networks.len() == 1)
+        .unwrap_or_else(|| panic!("one expected kernel bridge attachment"));
+    let bridge = networks
+        .get("bridge")
+        .and_then(|endpoint| endpoint["NetworkID"].as_str())
+        .filter(|id| identifier(id))
+        .unwrap_or_else(|| panic!("canonical attached kernel bridge ID"));
     let (_, nnp, forwarding) = CASES[index / 2];
-    (
-        field_state(
+    FixtureSample {
+        security: field_state(
             value["HostConfig"].get("SecurityOpt"),
             nnp.map(|flag| json!([format!("no-new-privileges:{flag}")])),
             false,
         ),
-        field_state(
+        sysctls: field_state(
             value["HostConfig"].get("Sysctls"),
             forwarding.map(|bit| json!({"net.ipv4.ip_forward":bit.to_string()})),
             true,
         ),
-    )
+        image: value["Image"]
+            .as_str()
+            .filter(|id| id.strip_prefix("sha256:").is_some_and(identifier))
+            .unwrap_or_else(|| panic!("canonical borrowed kernel image ID"))
+            .to_owned(),
+        pid: value["State"]["Pid"].as_u64().unwrap(),
+        bridge: bridge.to_owned(),
+    }
+}
+
+fn configured(run: &HealthRun, index: usize, image: &Value) -> FixtureSample {
+    let id = run.ids[index].as_deref().unwrap();
+    let (status, value) = run.inspect(id, false);
+    assert!(status == 200, "exact kernel fixture inspect status");
+    let observed = fixture_sample(run, index, &value);
+    assert!(
+        image["id"] == observed.image,
+        "unchanged borrowed kernel image"
+    );
+    observed
 }
 
 fn receipt(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
@@ -480,10 +519,97 @@ fn effect(run: &HealthRun, index: usize) -> Value {
         "exec_binding":"background_pid_argv_exe_inode_and_proc","root_corroboration":"same_live_pids_and_namespaces"})
 }
 
+fn acquired_body(exchange: &CapturedExchange) -> Value {
+    serde_json::from_slice::<UniqueDiagnosticJson>(exchange.body().as_bytes())
+        .unwrap_or_else(|_| panic!("unique bounded kernel capture JSON"))
+        .0
+}
+
+fn validate_acquired_fixtures(
+    run: &HealthRun,
+    start_index: usize,
+    states: &[FixtureSample],
+    capture: &Capture,
+    api: ApiVersion,
+) -> String {
+    let [version, info, containers @ .., bridge] = capture.exchanges() else {
+        panic!("complete kernel capture request roster");
+    };
+    assert!(
+        states.len() == CAPTURE_SLOTS
+            && containers.len() == states.len()
+            && capture.selected_roots().len() == states.len()
+            && capture.bounds().expansions == states.len() + 1
+            && capture.route() == CaptureRoute::ExplicitUnixSocket
+            && capture
+                .exchanges()
+                .iter()
+                .all(|exchange| exchange.status().code() == 200)
+            && matches!(version.request(), ReadRequest::DaemonVersion)
+            && version.api_version().is_none()
+            && version.resource().is_none()
+            && matches!(info.request(), ReadRequest::DaemonInfo)
+            && info.api_version() == Some(api)
+            && info.resource().is_none(),
+        "complete kernel capture request roster"
+    );
+    assert!(
+        acquired_body(version).is_object() && acquired_body(info).is_object(),
+        "closed kernel daemon context bodies"
+    );
+    let bridge_id = &states[0].bridge;
+    let mut references = HashSet::new();
+    let mut inspected_ids = BTreeSet::new();
+    let mut joined_ids = Sha256::new();
+    for (offset, ((exchange, state), root)) in containers
+        .iter()
+        .zip(states)
+        .zip(capture.selected_roots())
+        .enumerate()
+    {
+        let index = start_index + offset;
+        let id = run.ids[index].as_deref().unwrap();
+        assert!(
+            matches!(exchange.request(), ReadRequest::InspectContainer(request_id) if request_id.as_str() == id)
+                && exchange.api_version() == Some(api)
+                && exchange.resource() == Some(root.resource)
+                && root.kind == RootKind::Container
+                && root.reason == SelectionReason::ExactId
+                && references.insert(root.resource)
+                && inspected_ids.insert(id)
+                && state.bridge == *bridge_id,
+            "exact owned kernel capture request and reference"
+        );
+        assert!(
+            fixture_sample(run, index, &acquired_body(exchange)) == *state,
+            "kernel capture drift from the observed live fixture"
+        );
+        joined_ids.update(id.as_bytes());
+        joined_ids.update(b"\n");
+    }
+    let body = acquired_body(bridge);
+    assert!(
+        matches!(bridge.request(), ReadRequest::InspectNetwork(request_id) if request_id.as_str() == bridge_id)
+            && bridge.api_version() == Some(api)
+            && bridge
+                .resource()
+                .is_some_and(|reference| references.insert(reference))
+            && body["Id"] == *bridge_id
+            && body["Name"] == "bridge"
+            && body["Driver"] == "bridge",
+        "exact related default bridge kernel capture"
+    );
+    joined_ids
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn acquisition(
     run: &HealthRun,
     start_index: usize,
-    states: &[(FieldState, FieldState)],
+    states: &[FixtureSample],
     outer_backend: SourceOuterBackend,
     body_allowance: usize,
     time_allowance: Duration,
@@ -514,7 +640,7 @@ fn acquisition(
         Limits {
             max_requests: ACQUIRE_CALLS,
             max_selected_resources: count,
-            max_expansions: 8,
+            max_expansions: ACQUIRE_EXPANSIONS,
             max_response_bytes: body_allowance.min(131072),
             max_total_bytes: body_allowance,
             max_elapsed: elapsed,
@@ -530,24 +656,14 @@ fn acquisition(
             49
         },
     );
-    assert!(
-        capture.route() == CaptureRoute::ExplicitUnixSocket
-            && capture.selected_roots().len() == count
-            && capture
-                .exchanges()
-                .iter()
-                .all(|exchange| exchange.status().code() == 200)
-            && capture
-                .exchanges()
-                .iter()
-                .filter_map(|exchange| exchange.api_version())
-                .all(|version| version == api),
-        "exact batch kernel capture"
-    );
+    let joined_ids_sha256 = validate_acquired_fixtures(run, start_index, states, &capture, api);
     let decoded =
         decode_capture(&capture).unwrap_or_else(|_| panic!("actual kernel settings decode"));
     assert!(
         decoded.containers.len() == count
+            && decoded.volumes.is_empty()
+            && decoded.networks.len() == 1
+            && decoded.selected_roots == capture.selected_roots()
             && decoded.version.requested_api_versions == vec![api]
             && decoded.version.daemon.observation_id == capture.observation_id()
             && decoded
@@ -581,10 +697,11 @@ fn acquisition(
             seen.insert(offset)
                 && container.id.availability == Availability::Present
                 && container.id.origin == Origin::RuntimeAssigned
+                && container.reference == capture.selected_roots()[offset].resource
                 && security.origin == Origin::Effective
                 && sysctls.origin == Origin::Effective
-                && security.availability == states[offset].0.availability()
-                && sysctls.availability == states[offset].1.availability(),
+                && security.availability == states[offset].security.availability()
+                && sysctls.availability == states[offset].sysctls.availability(),
             "truthful kernel decoded availability"
         );
         let (_, flag, forwarding) = CASES[(start_index + offset) / 2];
@@ -630,9 +747,7 @@ fn acquisition(
         .map(|exchange| exchange.body().as_bytes().len())
         .sum();
     assert!(
-        (count + 2..=ACQUIRE_CALLS).contains(&capture.exchanges().len())
-            && body_bytes > 0
-            && body_bytes <= body_allowance,
+        body_bytes > 0 && body_bytes <= body_allowance,
         "bounded kernel capture bodies"
     );
     let elapsed_ns = started.elapsed().as_nanos();
@@ -646,10 +761,11 @@ fn acquisition(
         run.bytes.set(bytes - body_allowance + body_bytes);
     }
     json!({"selected_ids":count,"route":"explicit_unix_socket","api":format!("{}.{}",api.major,api.minor),"daemon_mode_evidence":mode,
+        "joined_ids_sha256":joined_ids_sha256,"bridge_id":states[0].bridge,
         "reserved_calls":ACQUIRE_CALLS,"reserved_body_bytes":body_allowance,"actual_requests":capture.exchanges().len(),"actual_body_bytes":body_bytes,
         "started_ns":(started-owner_started).as_nanos(),"elapsed_ns":elapsed_ns,"elapsed_limit_ns":elapsed.as_nanos(),
         "decoded":"effective_security_and_sysctls_agree","byte_scope":"decoded_response_bodies_only",
-        "limits":{"max_requests":ACQUIRE_CALLS,"max_selected_resources":count,"max_expansions":8,"max_response_bytes":body_allowance.min(131072),"max_total_body_bytes":body_allowance},
+        "limits":{"max_requests":ACQUIRE_CALLS,"max_selected_resources":count,"max_expansions":ACQUIRE_EXPANSIONS,"max_response_bytes":body_allowance.min(131072),"max_total_body_bytes":body_allowance},
         "separate_transport_bounds":{"response_header_bytes":16384,"chunk_line_bytes":64,"chunk_payload_crlf_bytes":2,"final_trailer_line_bytes":16384,"actual_wire_bytes":"not_measured"}})
 }
 
@@ -810,10 +926,10 @@ fn remove_kernel_container(run: &HealthRun, index: usize) -> bool {
         && run.inspect(&run.names[index], true).0 == 404
 }
 
-fn cleanup_kernel(run: &HealthRun) -> CleanupDisposition {
+fn cleanup_kernel(run: &HealthRun, range: std::ops::Range<usize>) -> CleanupDisposition {
     kernel_cleanup_with(&run.attempted, &run.ids, || {
         let mut verified = true;
-        for index in 0..run.names.len() {
+        for index in range.clone() {
             if run.attempted[index] {
                 verified &= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     remove_kernel_container(run, index)
@@ -822,7 +938,7 @@ fn cleanup_kernel(run: &HealthRun) -> CleanupDisposition {
             }
         }
         for _ in 0..2 {
-            for index in 0..run.names.len() {
+            for index in range.clone() {
                 if run.attempted[index] {
                     verified &= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         run.ids[index]
@@ -935,11 +1051,11 @@ fn live_kernel_settings_match_engine() {
         let mut slots = Vec::with_capacity(SLOTS);
         let mut captures: Vec<Value> = Vec::new();
         let mut retirement = None;
-        for batch in [0..RETIRE_SLOTS, RETIRE_SLOTS..SLOTS] {
+        let mut nets = BTreeSet::from([outer_ns.0]);
+        let mut pids = BTreeSet::from([outer_ns.1]);
+        let mut bridge = None;
+        for batch in [0..CAPTURE_SLOTS, CAPTURE_SLOTS..SLOTS] {
             let first = batch.start == 0;
-            // Namespace inode numbers can be reused after verified retirement.
-            let mut nets = BTreeSet::from([outer_ns.0]);
-            let mut pids = BTreeSet::from([outer_ns.1]);
             let mut states = Vec::with_capacity(batch.len());
             eprintln!("DOCKERLENS_NATIVE_CHECK: kernel_settings_effects");
             for index in batch.clone() {
@@ -956,11 +1072,15 @@ fn live_kernel_settings_match_engine() {
                     configured(&run, index, &image) == state,
                     "stable configured kernel fields and live worker"
                 );
-                states.push(state);
+                assert!(
+                    bridge.get_or_insert_with(|| state.bridge.clone()) == &state.bridge,
+                    "same default bridge across kernel fixture phases"
+                );
                 let oracle = index.is_multiple_of(2);
                 slots.push(json!({"role":if oracle{"oracle"}else{"rendered"},"id":run.ids[index],"name":run.names[index],"owner":run.run,"image_id":image["id"],
-                    "wire":if oracle{"independent_cli"}else{"literal_rendered"},"security_availability":state.0.name(),"sysctls_availability":state.1.name(),
+                    "wire":if oracle{"independent_cli"}else{"literal_rendered"},"security_availability":state.security.name(),"sysctls_availability":state.sysctls.name(),
                     "effect":observed,"effect_complete_ns":started.elapsed().as_nanos(),"running_after":true,"restart_count":0,"oom_killed":false,"cleanup":"absent"}));
+                states.push(state);
             }
             let (body, time) = if first {
                 (BODY_ALLOWANCE, ACQUIRE_TIME)
@@ -988,7 +1108,7 @@ fn live_kernel_settings_match_engine() {
                 run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkRetirement);
                 let begin = started.elapsed().as_nanos();
                 assert!(
-                    cleanup_kernel(&run) == CleanupDisposition::VerifiedAbsent,
+                    cleanup_kernel(&run, 0..RETIRE_SLOTS) == CleanupDisposition::VerifiedAbsent,
                     "kernel work retirement requires original verified absence"
                 );
                 let end = started.elapsed().as_nanos();
@@ -1000,6 +1120,11 @@ fn live_kernel_settings_match_engine() {
                     "exact bounded kernel work retirement"
                 );
                 run.attempted[..RETIRE_SLOTS].fill(false);
+                // Keep the seventh slot live and ordered across retirement.
+                // Only the six removed fixtures can release their namespaces.
+                let carried = &slots[RETIRE_SLOTS]["effect"];
+                nets = BTreeSet::from([outer_ns.0, carried["net_namespace"].as_u64().unwrap()]);
+                pids = BTreeSet::from([outer_ns.1, carried["pid_namespace"].as_u64().unwrap()]);
                 run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
                 retirement_uncertain = false;
                 retirement =
@@ -1023,6 +1148,7 @@ fn live_kernel_settings_match_engine() {
             daemon_uid,
             image,
             outer_ns,
+            bridge.unwrap(),
             cases,
             captures,
             retirement.unwrap(),
@@ -1036,11 +1162,13 @@ fn live_kernel_settings_match_engine() {
     let disposition = if retirement_uncertain {
         CleanupDisposition::OuterTeardownRequired
     } else {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup_kernel(&run)))
-            .unwrap_or(CleanupDisposition::OuterTeardownRequired)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cleanup_kernel(&run, 0..SLOTS)
+        }))
+        .unwrap_or(CleanupDisposition::OuterTeardownRequired)
     };
     terminal_cleanup(&mut run, &owner, disposition);
-    let (outer, daemon_uid, image, outer_ns, cases, captured, retirement) =
+    let (outer, daemon_uid, image, outer_ns, default_bridge, cases, captured, retirement) =
         require_verified_result(result, disposition);
     assert!(
         cleanup_started <= BorrowedOwnerPhase::Work.cutoff(run.deadline, false),
@@ -1103,7 +1231,8 @@ fn live_kernel_settings_match_engine() {
         "context":{"candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":run.engine,"rendering_api":run.api,
             "acquisition_api":if run.lane.starts_with("debian11-"){"1.41"}else{"1.49"},"mode":if run.mode==DaemonMode::Rootless{"rootless"}else{"rootful"},
             "docker_package":if run.lane.starts_with("debian11-"){"20.10.5+dfsg1-1+deb11u2"}else{""},"fixture_image":run.base,"daemon_uid":daemon_uid,"outer":outer},
-        "borrowed_image":{"id":image["id"],"identity":"unchanged","removal":"not_owned"},"outer_namespaces":{"net":outer_ns.0,"pid":outer_ns.1,"unchanged":true},"cases":cases,"acquisition":captured,
+        "borrowed_image":{"id":image["id"],"identity":"unchanged","removal":"not_owned"},"outer_namespaces":{"net":outer_ns.0,"pid":outer_ns.1,"unchanged":true},
+        "default_bridge_id":default_bridge,"cases":cases,"acquisition":captured,
         "accounting":accounting,"retirement":retirement,
         "cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: kernel_settings_proof");
