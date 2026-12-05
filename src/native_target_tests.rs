@@ -6,15 +6,16 @@ use std::io::{Read, Write};
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::acquisition::{Endpoint, Limits, NativeId, ReadRequest, Selector, acquire};
 use crate::decoder::decode_capture;
 use crate::evidence::CaptureRoute;
+use crate::native_network_tests::UniqueDiagnosticJson;
 use crate::observation::ResourceRef;
 use crate::target::{
     Argument, ContainerIntent, ContainerSettings, DockerApiRenderer, DockerPlanner,
@@ -90,6 +91,38 @@ fn direct_body(name: &str) -> Value {
 }
 
 fn api(method: &str, path: &str, body: Option<&Value>) -> (u16, Vec<u8>) {
+    target_api(None, method, path, body)
+}
+
+fn target_api_failure(code: Option<i32>, output: &[u8]) -> &'static str {
+    match code {
+        Some(22) => {
+            let footer = output
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map(|split| &output[split + 1..]);
+            match footer {
+                Some(b"400") => "http_bad_request",
+                Some(b"403") => "http_forbidden",
+                Some(b"404") => "http_not_found",
+                Some(b"409") => "http_conflict",
+                Some([b'5', b'0'..=b'9', b'0'..=b'9']) => "http_server",
+                _ => "http_rejected",
+            }
+        }
+        Some(7) => "connect",
+        Some(28) => "timeout",
+        Some(_) => "curl_nonzero",
+        None => "signal",
+    }
+}
+
+fn target_api(
+    stage: Option<&'static str>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Vec<u8>) {
     assert!(path.starts_with("/v") || path == "/version");
     let socket = required("NATIVE_ENGINE_SOCKET");
     let mut command = Command::new("curl");
@@ -113,6 +146,10 @@ fn api(method: &str, path: &str, body: Option<&Value>) -> (u16, Vec<u8>) {
             .expect("write bounded synthetic request");
     }
     let output = child.wait_with_output().expect("Engine API response");
+    if let Some(stage) = stage.filter(|_| !output.status.success()) {
+        let exit = target_api_failure(output.status.code(), &output.stdout);
+        eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}");
+    }
     assert!(
         output.status.success(),
         "test-only Engine API request failed"
@@ -129,14 +166,17 @@ fn api(method: &str, path: &str, body: Option<&Value>) -> (u16, Vec<u8>) {
     (status, output.stdout[..split].to_vec())
 }
 
+const INNER_DOCKER_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn inner_docker_command(args: &[&str]) -> Command {
-    let outer = required("NATIVE_OUTER_CONTAINER");
-    let mut command = Command::new("timeout");
-    command.arg("60");
+    let outer = required("NATIVE_OUTER_CONTAINER_ID");
+    let mut command = Command::new(crate::native_outer_test_command::timeout_program());
+    command.arg(INNER_DOCKER_TIMEOUT.as_secs().to_string());
     if required("NATIVE_PODMAN_USE_SUDO") == "1" {
-        command.args(["sudo", "-n", "podman"]);
+        command.args(["sudo", "-n"]);
+        command.args(crate::native_outer_test_command::prefix());
     } else {
-        command.arg("podman");
+        command.args(crate::native_outer_test_command::prefix());
     }
     command.args([
         "exec",
@@ -150,14 +190,428 @@ fn inner_docker_command(args: &[&str]) -> Command {
 }
 
 fn inner_docker(args: &[&str]) -> Vec<u8> {
+    target_inner_docker(None, args)
+}
+
+fn target_cli_failure(code: Option<i32>) -> &'static str {
+    match code {
+        // The outer timer and nested clients share the status channel.
+        Some(124) => "exit_124",
+        Some(125) => "exit_125",
+        Some(126 | 127) => "exit_126_or_127",
+        Some(137) => "exit_137",
+        Some(_) => "cli_nonzero",
+        None => "signal",
+    }
+}
+
+const TCP_STDERR_LIMIT: usize = 8192;
+
+fn complete_tcp_stderr(mut stderr: impl Read) -> Option<Vec<u8>> {
+    let mut retained = Some(Vec::new());
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let count = match stderr.read(&mut chunk) {
+            Ok(0) => return retained,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if let Some(bytes) = &mut retained {
+            if count <= TCP_STDERR_LIMIT - bytes.len() {
+                bytes.extend_from_slice(&chunk[..count]);
+            } else {
+                // Keep draining the original pipe, but never classify a prefix or tail.
+                retained = None;
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TcpStderr(&'static str, Option<&'static str>);
+
+// Only classify the terminal cause of a complete OCI-create frame. As in the
+// startup probes, the labels describe reported errors, not the host cause.
+fn oci_create_detail(message: &str) -> Option<&'static str> {
+    let message = message.strip_suffix('.').unwrap_or(message);
+    let message = message.strip_suffix(": unknown").unwrap_or(message);
+    let (context, cause) = message.rsplit_once(": ").unwrap_or(("", message));
+    let operation = context.rsplit(": ").next().unwrap_or("");
+    match (operation, cause) {
+        (
+            "unable to spawn stage-1" | "failed to spawn stage-1",
+            "resource temporarily unavailable" | "EAGAIN",
+        ) => Some("stage1_eagain"),
+        (
+            "unable to spawn stage-2" | "failed to spawn stage-2",
+            "resource temporarily unavailable" | "EAGAIN",
+        ) => Some("stage2_eagain"),
+        (
+            "unable to spawn stage-1" | "failed to spawn stage-1",
+            "operation not permitted" | "permission denied",
+        ) => Some("stage1_permission"),
+        (
+            "unable to spawn stage-2" | "failed to spawn stage-2",
+            "operation not permitted" | "permission denied",
+        ) => Some("stage2_permission"),
+        (
+            "can't get final child's PID from pipe" | "unable to get final child pid from pipe",
+            "EOF" | "unexpected end of file",
+        ) => Some("final_pid_pipe_eof"),
+        (
+            "can't get final child's PID from pipe" | "unable to get final child pid from pipe",
+            "connection reset by peer",
+        ) => Some("final_pid_pipe_reset"),
+        ("read init-p", "EOF" | "unexpected end of file") => Some("init_pipe_eof"),
+        ("read init-p", "connection reset by peer") => Some("init_pipe_reset"),
+        (_, "resource temporarily unavailable" | "EAGAIN") => Some("resource_unavailable"),
+        (_, "too many open files" | "too many open files in system" | "EMFILE" | "ENFILE") => {
+            Some("file_descriptors")
+        }
+        (_, "cannot allocate memory") => Some("memory"),
+        (_, "no space left on device" | "disk quota exceeded") => Some("storage"),
+        (_, "operation not permitted" | "permission denied") => Some("permission"),
+        (_, "invalid argument") => Some("invalid_argument"),
+        _ => None,
+    }
+}
+
+fn classify_tcp_stderr(stderr: Option<&[u8]>) -> TcpStderr {
+    let Some(stderr) = stderr else {
+        return TcpStderr("unavailable", None);
+    };
+    if stderr.is_empty() {
+        return TcpStderr("empty", None);
+    }
+    let Ok(stderr) = std::str::from_utf8(stderr) else {
+        return TcpStderr("unavailable", None);
+    };
+    if !stderr
+        .bytes()
+        .all(|byte| matches!(byte, b'\n' | b' '..=b'~'))
+    {
+        return TcpStderr("unavailable", None);
+    }
+    let Some(message) = stderr.strip_suffix('\n') else {
+        return TcpStderr("unavailable", None);
+    };
+    let message = message
+        .strip_suffix("\n\nRun 'docker run --help' for more information")
+        .or_else(|| message.strip_suffix("\nSee 'docker run --help'."))
+        .unwrap_or(message);
+    if message.contains('\n') {
+        return TcpStderr("unclassified", None);
+    }
+    let message = message.strip_prefix("docker: ").unwrap_or(message);
+    if message == "Cannot connect to the Docker daemon at unix:///dockerlens-native/docker.sock. Is the docker daemon running?"
+        || message == "permission denied while trying to connect to the docker API at unix:///dockerlens-native/docker.sock"
+        || message
+            .strip_prefix("failed to connect to the docker API at unix:///dockerlens-native/docker.sock; check if the path is correct and if the daemon is running: ")
+            .is_some_and(|detail| !detail.trim().is_empty())
+    {
+        return TcpStderr("inner_socket", None);
+    }
+    let Some(response) = message.strip_prefix("Error response from daemon: ") else {
+        return TcpStderr("unclassified", None);
+    };
+    if response.trim().is_empty() {
+        return TcpStderr("unclassified", None);
+    }
+    let task = response
+        .strip_prefix("failed to create task for container: ")
+        .unwrap_or(response);
+    let runtime = task
+        .strip_prefix("failed to create shim task: ")
+        .unwrap_or(task);
+    if let Some(detail) = runtime
+        .strip_prefix("OCI runtime create failed: ")
+        .filter(|detail| !detail.trim().is_empty())
+    {
+        return TcpStderr("oci_create", oci_create_detail(detail));
+    }
+    for (prefix, category) in [
+        ("OCI runtime start failed: ", "oci_start"),
+        ("OCI runtime exec failed: ", "oci_exec"),
+    ] {
+        if runtime
+            .strip_prefix(prefix)
+            .is_some_and(|detail| !detail.trim().is_empty())
+        {
+            return TcpStderr(category, None);
+        }
+    }
+    if runtime != response && !runtime.trim().is_empty() {
+        return TcpStderr("containerd_task", None);
+    }
+    TcpStderr("daemon_response", None)
+}
+
+fn target_tcp_output(mut command: Command) -> (Output, Option<TcpStderr>) {
+    let started = Instant::now();
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("isolated inner Docker CLI");
+    let stderr = child.stderr.take().expect("private TCP probe stderr");
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = sender.send(complete_tcp_stderr(stderr));
+    });
+    let output = child.wait_with_output().expect("isolated inner Docker CLI");
+    let category = (output.status.code() == Some(125)).then(|| {
+        let remaining = INNER_DOCKER_TIMEOUT
+            .saturating_sub(started.elapsed())
+            .min(Duration::from_secs(2));
+        let stderr = receiver.recv_timeout(remaining).ok().flatten();
+        classify_tcp_stderr(stderr.as_deref())
+    });
+    (output, category)
+}
+
+fn target_inner_docker(stage: Option<&'static str>, args: &[&str]) -> Vec<u8> {
     let mut command = inner_docker_command(args);
-    command.stderr(Stdio::null());
-    let output = command.output().expect("isolated inner Docker CLI");
+    let (output, stderr_category) = if stage == Some("tcp_read") {
+        target_tcp_output(command)
+    } else {
+        command.stderr(Stdio::null());
+        (command.output().expect("isolated inner Docker CLI"), None)
+    };
+    if let Some(stage) = stage.filter(|_| !output.status.success()) {
+        let exit = target_cli_failure(output.status.code());
+        match stderr_category {
+            Some(TcpStderr(category, Some(detail))) => eprintln!(
+                "DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit} stderr={category} detail={detail}"
+            ),
+            Some(TcpStderr(category, None)) => eprintln!(
+                "DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit} stderr={category}"
+            ),
+            None => eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit={exit}"),
+        }
+    }
     assert!(
         output.status.success(),
         "independent inner Docker probe failed"
     );
     output.stdout
+}
+
+#[test]
+fn rendered_target_failure_uses_only_closed_status_categories() {
+    let response: &[u8] = b"private body\n500\n403";
+    assert_eq!(target_api_failure(Some(22), response), "http_forbidden");
+    for (response, expected) in [
+        ("\n400", "http_bad_request"),
+        ("\n404", "http_not_found"),
+        ("\n409", "http_conflict"),
+        ("\n503", "http_server"),
+        ("\n401", "http_rejected"),
+        ("500", "http_rejected"),
+        ("\n500 private-path", "http_rejected"),
+        ("\n5xx", "http_rejected"),
+        ("\n500\n", "http_rejected"),
+    ] {
+        assert_eq!(target_api_failure(Some(22), response.as_bytes()), expected);
+    }
+    for (status, expected) in [
+        (Some(7), "connect"),
+        (Some(28), "timeout"),
+        (Some(52), "curl_nonzero"),
+        (None, "signal"),
+    ] {
+        assert_eq!(target_api_failure(status, response), expected);
+    }
+    for (status, expected) in [
+        (Some(1), "cli_nonzero"),
+        (Some(124), "exit_124"),
+        (Some(125), "exit_125"),
+        (Some(126), "exit_126_or_127"),
+        (Some(127), "exit_126_or_127"),
+        (Some(137), "exit_137"),
+        (None, "signal"),
+    ] {
+        assert_eq!(target_cli_failure(status), expected);
+    }
+}
+
+#[test]
+fn rendered_tcp_stderr_requires_complete_finite_docker_frames() {
+    let response = "docker: Error response from daemon: ";
+    for (private, expected) in [
+        (
+            "failed to create task for container: failed to create shim task: OCI runtime create failed: /private/create",
+            "oci_create",
+        ),
+        ("OCI runtime start failed: /private/start", "oci_start"),
+        ("OCI runtime exec failed: /private/exec", "oci_exec"),
+        (
+            "failed to create shim task: /private/socket",
+            "containerd_task",
+        ),
+        (
+            "failed to read /private/OCI runtime exec failed: details",
+            "daemon_response",
+        ),
+    ] {
+        let line = format!("{response}{private}\n\nRun 'docker run --help' for more information\n");
+        assert_eq!(
+            classify_tcp_stderr(Some(line.as_bytes())),
+            TcpStderr(expected, None)
+        );
+    }
+    let socket = b"permission denied while trying to connect to the docker API at unix:///dockerlens-native/docker.sock\n";
+    assert_eq!(
+        classify_tcp_stderr(Some(socket)),
+        TcpStderr("inner_socket", None)
+    );
+    for text in [
+        b"wget: /private/OCI runtime create failed: opaque\n".as_slice(),
+        b"docker: Error response from daemon: OCI runtime create failed: /private/secret\nsecond conflicting record\n",
+        b"Error response from daemon: \n",
+    ] {
+        assert_eq!(classify_tcp_stderr(Some(text)), TcpStderr("unclassified", None));
+    }
+    assert_eq!(
+        classify_tcp_stderr(Some(
+            b"Error response from daemon: failed to create task for container: \n"
+        )),
+        TcpStderr("daemon_response", None)
+    );
+    for malformed in [
+        b"unterminated".as_slice(),
+        b"docker: Error response from daemon: OCI runtime create failed: x\0y\n",
+        b"bad \xff encoding\n",
+        b"docker: Error response from daemon: OCI runtime exec failed: x\r\n",
+    ] {
+        assert_eq!(
+            classify_tcp_stderr(Some(malformed)),
+            TcpStderr("unavailable", None)
+        );
+    }
+    assert_eq!(classify_tcp_stderr(Some(b"")), TcpStderr("empty", None));
+    assert_eq!(classify_tcp_stderr(None), TcpStderr("unavailable", None));
+
+    let bytes = vec![b'x'; TCP_STDERR_LIMIT];
+    assert_eq!(complete_tcp_stderr(bytes.as_slice()).unwrap(), bytes);
+    let mut overflow = std::io::Cursor::new(vec![b'x'; TCP_STDERR_LIMIT + 10_000]);
+    assert!(complete_tcp_stderr(&mut overflow).is_none());
+    assert_eq!(overflow.position() as usize, overflow.get_ref().len());
+}
+
+#[test]
+fn rendered_tcp_oci_create_details_are_closed_terminal_causes() {
+    for (private, detail) in [
+        (
+            "runc create failed: unable to start container process: unable to spawn stage-1: resource temporarily unavailable: unknown",
+            "stage1_eagain",
+        ),
+        (
+            "runc create failed: failed to spawn stage-2: EAGAIN: unknown.",
+            "stage2_eagain",
+        ),
+        (
+            "unable to spawn stage-1: operation not permitted",
+            "stage1_permission",
+        ),
+        (
+            "failed to spawn stage-2: permission denied",
+            "stage2_permission",
+        ),
+        (
+            "runc create failed: unable to start container process: can't get final child's PID from pipe: EOF: unknown",
+            "final_pid_pipe_eof",
+        ),
+        (
+            "unable to get final child pid from pipe: connection reset by peer",
+            "final_pid_pipe_reset",
+        ),
+        (
+            "unable to start container process: read init-p: EOF",
+            "init_pipe_eof",
+        ),
+        ("read init-p: connection reset by peer", "init_pipe_reset"),
+        (
+            "fork/exec /private/runner/secret: resource temporarily unavailable",
+            "resource_unavailable",
+        ),
+        (
+            "open /private/runner/secret: too many open files",
+            "file_descriptors",
+        ),
+        (
+            "create /private/runner/secret: cannot allocate memory",
+            "memory",
+        ),
+        (
+            "create /private/runner/secret: no space left on device",
+            "storage",
+        ),
+        (
+            "apply /private/runner/secret: operation not permitted",
+            "permission",
+        ),
+        (
+            "read /private/runner/secret: invalid argument",
+            "invalid_argument",
+        ),
+    ] {
+        let line = format!(
+            "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: {private}\n\nRun 'docker run --help' for more information\n"
+        );
+        assert_eq!(
+            classify_tcp_stderr(Some(line.as_bytes())),
+            TcpStderr("oci_create", Some(detail)),
+        );
+    }
+    for private in [
+        "read /private/resource temporarily unavailable/data",
+        "read /private/runner/secret: operation not permitted by synthetic-secret",
+        "unable to spawn stage-1: resource temporarily unavailable: daemon-specific suffix",
+        "prefix read init-p: EOF",
+        "unable to spawn stage-2: permission denied: appended field",
+        "unknown /private/runner/secret",
+    ] {
+        let line = format!(
+            "Error response from daemon: OCI runtime create failed: {private}\nSee 'docker run --help'.\n"
+        );
+        assert_eq!(
+            classify_tcp_stderr(Some(line.as_bytes())),
+            TcpStderr("oci_create", None)
+        );
+    }
+    assert_eq!(
+        classify_tcp_stderr(Some(
+            b"Error response from daemon: OCI runtime start failed: read init-p: EOF\n"
+        )),
+        TcpStderr("oci_start", None),
+    );
+}
+
+#[test]
+fn rendered_tcp_command_preserves_real_status_and_stdout() {
+    for (code, expected) in [
+        (0, None),
+        (124, None),
+        (125, Some(TcpStderr("oci_create", Some("init_pipe_eof")))),
+    ] {
+        let (input, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"parent input\n").unwrap();
+        drop(writer);
+        let mut command = Command::new("/bin/sh");
+        command.stdin(input);
+        command.args([
+            "-c",
+            "if IFS= read -r line; then exit 90; fi; printf 'native-tcp-canary\\n'; printf 'docker: Error response from daemon: OCI runtime create failed: /private/secret: read init-p: EOF\\n' >&2; exit \"$1\"",
+            "inert-probe",
+            &code.to_string(),
+        ]);
+        let (output, category) = target_tcp_output(command);
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(output.stdout, b"native-tcp-canary\n");
+        assert!(output.stderr.is_empty());
+        assert_eq!(category, expected);
+    }
 }
 
 fn bounded_error_tail(mut stderr: impl Read) -> Vec<u8> {
@@ -330,13 +784,14 @@ fn start_error_tail_wait_has_a_deadline_if_a_writer_remains_open() {
 // Test-only independent evidence from the outer container's own /proc view.
 // Neither the harness lane name nor a missing /info marker establishes rootful mode.
 fn dockerd_effective_uid() -> u32 {
-    let outer = required("NATIVE_OUTER_CONTAINER");
-    let mut command = Command::new("timeout");
+    let outer = required("NATIVE_OUTER_CONTAINER_ID");
+    let mut command = Command::new(crate::native_outer_test_command::timeout_program());
     command.arg("15");
     if required("NATIVE_PODMAN_USE_SUDO") == "1" {
-        command.args(["sudo", "-n", "podman"]);
+        command.args(["sudo", "-n"]);
+        command.args(crate::native_outer_test_command::prefix());
     } else {
-        command.arg("podman");
+        command.args(crate::native_outer_test_command::prefix());
     }
     command.args([
         "exec",
@@ -413,40 +868,49 @@ fn assert_mount(container: &Value, kind: &str, destination: &str, name: Option<&
     }
 }
 
-fn probe_traffic(container_id: &str, tcp: u16, udp: u16) {
+fn probe_traffic(container_id: &str, tcp: u16, udp: u16, rendered: bool) {
     let image = required("NATIVE_FIXTURE_IMAGE");
     let tcp_url = format!("http://127.0.0.1:{tcp}/index.html");
-    let tcp_output = inner_docker(&[
-        "run",
-        "--rm",
-        "--network",
-        "host",
-        &image,
-        "wget",
-        "-qO-",
-        &tcp_url,
-    ]);
+    let tcp_output = target_inner_docker(
+        rendered.then_some("tcp_read"),
+        &[
+            "run",
+            "--rm",
+            "--network",
+            "host",
+            &image,
+            "wget",
+            "-qO-",
+            &tcp_url,
+        ],
+    );
     assert_eq!(tcp_output.as_slice(), b"native-tcp-canary\n");
 
     let send = format!("printf native-udp-canary | nc -u -w 1 127.0.0.1 {udp}");
-    inner_docker(&[
-        "run",
-        "--rm",
-        "--network",
-        "host",
-        &image,
-        "sh",
-        "-c",
-        &send,
-    ]);
-    for _ in 0..10 {
-        let received = inner_docker(&[
-            "exec",
-            container_id,
+    target_inner_docker(
+        rendered.then_some("udp_send"),
+        &[
+            "run",
+            "--rm",
+            "--network",
+            "host",
+            &image,
             "sh",
             "-c",
-            "cat /data/udp-received 2>/dev/null || true",
-        ]);
+            &send,
+        ],
+    );
+    for _ in 0..10 {
+        let received = target_inner_docker(
+            rendered.then_some("udp_read"),
+            &[
+                "exec",
+                container_id,
+                "sh",
+                "-c",
+                "cat /data/udp-received 2>/dev/null || true",
+            ],
+        );
         if received.as_slice() == b"native-udp-canary" {
             return;
         }
@@ -459,15 +923,31 @@ fn argument(value: &str) -> Argument {
     Argument::new(value.as_bytes().to_vec()).unwrap()
 }
 
+enum TargetVariant<'a> {
+    BindReadWrite,
+    ExistingVolume(&'a str),
+    Restart(RestartPolicy),
+}
+
+fn report_unexpected_target_status(stage: Option<&str>, status: u16, expected: u16) {
+    if let Some(stage) = stage.filter(|_| status != expected) {
+        eprintln!("DOCKERLENS_NATIVE_TARGET_RENDER: stage={stage} exit=unexpected_status");
+    }
+}
+
 fn render_and_inspect_variant(
     name: &str,
     image: &str,
     api_version: &str,
     capabilities: &TargetCapabilities<'_>,
     mounts: Vec<Mount>,
-    existing_volume: Option<&str>,
-    restart: Option<RestartPolicy>,
+    variant: TargetVariant<'_>,
 ) -> (String, Value) {
+    let (bind_rw, existing_volume, restart) = match variant {
+        TargetVariant::BindReadWrite => (true, None, None),
+        TargetVariant::ExistingVolume(volume) => (false, Some(volume), None),
+        TargetVariant::Restart(policy) => (false, None, Some(policy)),
+    };
     let mut resources = Vec::new();
     if let Some(volume) = existing_volume {
         resources.push(TargetResource::Volume {
@@ -515,20 +995,279 @@ fn render_and_inspect_variant(
     assert_eq!(container["method"], "POST");
     assert_eq!(container["path"], expected_path);
     assert_eq!(container["body"]["Image"], image);
-    let (status, response) = api("POST", &expected_path, Some(&container["body"]));
+    let stage = bind_rw.then_some("bind_rw_create");
+    let (status, response) = target_api(stage, "POST", &expected_path, Some(&container["body"]));
+    report_unexpected_target_status(stage, status, 201);
     assert_eq!(status, 201, "Engine accepts rendered variant");
     let created: Value = serde_json::from_slice(&response).unwrap();
     let id = created["Id"]
         .as_str()
         .expect("variant container ID")
         .to_owned();
-    let (status, response) = api(
+    let stage = bind_rw.then_some("bind_rw_inspect");
+    let (status, response) = target_api(
+        stage,
         "GET",
         &format!("/v{api_version}/containers/{id}/json"),
         None,
     );
+    report_unexpected_target_status(stage, status, 200);
     assert_eq!(status, 200);
     (id, serde_json::from_slice(&response).unwrap())
+}
+
+const TARGET_HEALTH_OWNER: &str = "io.dockerlens.native-run";
+const HEALTH_RETIRE_RESERVE: Duration = Duration::from_secs(14);
+
+fn canonical_target_health_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_target_health_owner(owner: &str) -> bool {
+    owner.len() == 8 && owner.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn target_health_created_id(raw: &[u8]) -> Option<String> {
+    let UniqueDiagnosticJson(created) = serde_json::from_slice(raw).ok()?;
+    let id = created["Id"].as_str()?;
+    canonical_target_health_id(id).then(|| id.to_owned())
+}
+
+struct TargetHealthWitness<'a> {
+    id: &'a str,
+    name: &'a str,
+    owner: &'a str,
+    image: &'a str,
+    image_id: &'a str,
+}
+
+impl TargetHealthWitness<'_> {
+    fn inspect(&self, raw: &[u8]) -> Option<Value> {
+        let UniqueDiagnosticJson(inspected) = serde_json::from_slice(raw).ok()?;
+        (inspected["Id"] == self.id
+            && inspected["Name"] == format!("/{}", self.name)
+            && inspected["Image"] == self.image_id
+            && inspected["Config"]["Image"] == self.image
+            && inspected["Config"]["Labels"][TARGET_HEALTH_OWNER] == self.owner)
+            .then_some(inspected)
+    }
+
+    fn retire(
+        &self,
+        api_version: &str,
+        completed: &[u8],
+        mut status: impl FnMut(&str, &str) -> Option<[u8; 3]>,
+    ) -> bool {
+        if !matches!(api_version, "1.41" | "1.56")
+            || !canonical_target_health_id(self.id)
+            || !valid_target_health_owner(self.owner)
+            || self.name != format!("dl-native-cmd-probe-{}", self.owner)
+            || !self
+                .inspect(completed)
+                .is_some_and(|row| row["State"]["Health"]["Status"] == "healthy")
+        {
+            return false;
+        }
+        let base = format!("/v{api_version}/containers");
+        status("DELETE", &format!("{base}/{}?force=1", self.id)) == Some(*b"204")
+            && status("GET", &format!("{base}/{}/json", self.id)) == Some(*b"404")
+            && status("GET", &format!("{base}/{}/json", self.name)) == Some(*b"404")
+    }
+}
+
+fn target_health_time_left(deadline: Duration, now: Duration, reserve: Duration) -> bool {
+    deadline
+        .checked_sub(now)
+        .is_some_and(|remaining| remaining >= reserve)
+}
+
+fn target_health_cleanup_status(
+    deadline: Duration,
+    socket: &str,
+    method: &str,
+    path: &str,
+) -> Option<[u8; 3]> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    if !target_health_time_left(deadline, now, Duration::from_secs(5)) {
+        return None;
+    }
+    // Same exact status-only absence semantics as the other owned fixtures.
+    // HTTP 404 is a successful transport result, and no response body is used.
+    let output = Command::new(crate::native_outer_test_command::timeout_program())
+        .args([
+            "--kill-after=1",
+            "3",
+            "curl",
+            "-q",
+            "--noproxy",
+            "*",
+            "-sS",
+            "--max-time",
+            "2",
+            "--unix-socket",
+            socket,
+            "-X",
+            method,
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            &format!("http://localhost{path}"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    output.stdout.try_into().ok()
+}
+
+fn inert_target_health_witness() -> TargetHealthWitness<'static> {
+    TargetHealthWitness {
+        id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        name: "dl-native-cmd-probe-Ab12Cd34",
+        owner: "Ab12Cd34",
+        image: "docker.io/library/busybox:synthetic@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        image_id: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    }
+}
+
+fn inert_target_health_inspect(witness: &TargetHealthWitness<'_>) -> Value {
+    json!({
+        "Id":witness.id,"Name":format!("/{}", witness.name),"Image":witness.image_id,
+        "Config":{"Image":witness.image,"Labels":{(TARGET_HEALTH_OWNER):witness.owner}},
+        "State":{"Health":{"Status":"healthy"}}
+    })
+}
+
+#[test]
+fn target_health_retirement_authenticates_the_completed_witness_before_mutation() {
+    let witness = inert_target_health_witness();
+    for malformed in [
+        witness.id[..63].to_owned(),
+        "A".repeat(64),
+        "a/../json".to_owned(),
+    ] {
+        assert!(
+            target_health_created_id(&serde_json::to_vec(&json!({"Id":malformed})).unwrap())
+                .is_none()
+        );
+    }
+    assert_eq!(
+        target_health_created_id(
+            &serde_json::to_vec(&json!({"Id":witness.id,"Warnings":[]})).unwrap()
+        ),
+        Some(witness.id.to_owned())
+    );
+    let duplicate_create = format!(r#"{{"Id":"{}","Id":"{}"}}"#, witness.id, witness.id);
+    assert!(target_health_created_id(duplicate_create.as_bytes()).is_none());
+
+    let owned = inert_target_health_inspect(&witness);
+    for changed in [
+        ("Id", json!("b".repeat(64))),
+        ("Name", json!("/other")),
+        ("Image", json!("sha256:different")),
+        (
+            "Config",
+            json!({"Image":witness.image,"Labels":{(TARGET_HEALTH_OWNER):"Other123"}}),
+        ),
+        (
+            "Config",
+            json!({"Image":"another:tag","Labels":{(TARGET_HEALTH_OWNER):witness.owner}}),
+        ),
+        ("State", json!({"Health":{"Status":"starting"}})),
+        ("State", json!({"Health":null})),
+    ] {
+        let mut inspect = owned.clone();
+        inspect[changed.0] = changed.1;
+        assert!(!witness.retire(
+            "1.56",
+            &serde_json::to_vec(&inspect).unwrap(),
+            |_, _| panic!("mutation on a foreign or incomplete witness")
+        ));
+    }
+    let raw = owned.to_string();
+    let ambiguous = raw.replace(
+        r#""io.dockerlens.native-run":"Ab12Cd34""#,
+        r#""io.dockerlens.native-run":"Other123","io.dockerlens.native-run":"Ab12Cd34""#,
+    );
+    assert_ne!(raw, ambiguous);
+    assert!(!witness.retire("1.56", ambiguous.as_bytes(), |_, _| panic!(
+        "mutation on an ambiguous witness"
+    )));
+    assert!(!witness.retire("1.99", raw.as_bytes(), |_, _| panic!(
+        "mutation on a foreign API"
+    )));
+    assert!(
+        !TargetHealthWitness {
+            name: "dl-native-cmd-probe-Other123",
+            ..witness
+        }
+        .retire("1.56", raw.as_bytes(), |_, _| panic!(
+            "mutation on a foreign name"
+        ))
+    );
+}
+
+#[test]
+fn target_health_retirement_is_one_id_delete_and_two_exact_absence_reads() {
+    let witness = inert_target_health_witness();
+    let inspected = serde_json::to_vec(&inert_target_health_inspect(&witness)).unwrap();
+    for api in ["1.41", "1.56"] {
+        let requests = [
+            (
+                "DELETE",
+                format!("/v{api}/containers/{}?force=1", witness.id),
+            ),
+            ("GET", format!("/v{api}/containers/{}/json", witness.id)),
+            ("GET", format!("/v{api}/containers/{}/json", witness.name)),
+        ];
+        for (answers, accepted, count) in [
+            ([Some(*b"204"), Some(*b"404"), Some(*b"404")], true, 3),
+            ([None, Some(*b"404"), Some(*b"404")], false, 1),
+            ([Some(*b"404"), Some(*b"404"), Some(*b"404")], false, 1),
+            ([Some(*b"204"), Some(*b"200"), Some(*b"404")], false, 2),
+            ([Some(*b"204"), Some(*b"404"), Some(*b"200")], false, 3),
+            ([Some(*b"204"), Some(*b"404"), None], false, 3),
+        ] {
+            let mut observed = 0;
+            assert_eq!(
+                witness.retire(api, &inspected, |method, path| {
+                    assert_eq!(
+                        (method, path),
+                        (requests[observed].0, requests[observed].1.as_str())
+                    );
+                    observed += 1;
+                    answers[observed - 1]
+                }),
+                accepted
+            );
+            assert_eq!(observed, count);
+        }
+    }
+    let expiry = Duration::from_secs(30);
+    assert!(target_health_time_left(
+        expiry,
+        Duration::from_secs(16),
+        HEALTH_RETIRE_RESERVE
+    ));
+    assert!(!target_health_time_left(
+        expiry,
+        Duration::from_millis(16_001),
+        HEALTH_RETIRE_RESERVE
+    ));
+    assert!(!target_health_time_left(
+        expiry,
+        Duration::from_secs(31),
+        HEALTH_RETIRE_RESERVE
+    ));
 }
 
 #[test]
@@ -605,16 +1344,35 @@ fn live_target_render_matches_engine() {
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_traffic");
     start_native_source(&source_id);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_traffic_probe");
-    probe_traffic(&source_id, 18080, 18081);
+    probe_traffic(&source_id, 18080, 18081, false);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_health_create");
-    let run_id = required("NATIVE_OUTER_CONTAINER")
-        .trim_start_matches("dl-native-")
-        .to_owned();
+    let outer_name = required("NATIVE_OUTER_CONTAINER");
+    let run_id = outer_name
+        .strip_prefix("dl-native-")
+        .filter(|token| valid_target_health_owner(token))
+        .expect("exact health probe owner token");
     let image = required("NATIVE_FIXTURE_IMAGE");
+    assert!(
+        image
+            .rsplit_once("@sha256:")
+            .is_some_and(
+                |(name, digest)| name.starts_with("docker.io/library/busybox:")
+                    && canonical_target_health_id(digest)
+            ),
+        "pinned health probe fixture image"
+    );
+    let image_id = source["Image"]
+        .as_str()
+        .filter(|id| {
+            id.strip_prefix("sha256:")
+                .is_some_and(canonical_target_health_id)
+        })
+        .expect("canonical independently inspected source image ID");
     let cmd_probe_name = format!("dl-native-cmd-probe-{run_id}");
     let cmd_probe = json!({
         "Image": image.clone(),
         "Cmd": ["sh", "-c", "sleep 30"],
+        "Labels": {(TARGET_HEALTH_OWNER): run_id},
         "Healthcheck": {"Test": ["CMD", "/bin/true"], "Interval": 1_000_000_000_i64,
                         "Timeout": 1_000_000_000_i64, "Retries": 2}
     });
@@ -624,15 +1382,28 @@ fn live_target_render_matches_engine() {
         Some(&cmd_probe),
     );
     assert_eq!(status, 201);
-    let created: Value = serde_json::from_slice(&created).unwrap();
-    let cmd_probe_id = created["Id"].as_str().expect("independent health probe ID");
+    let cmd_probe_id =
+        target_health_created_id(&created).expect("canonical independent health probe ID");
+    assert!(
+        cmd_probe_id != source_id && cmd_probe_id != required("NATIVE_OUTER_CONTAINER_ID"),
+        "independent health witness ID distinct from retained fixtures"
+    );
+    let witness = TargetHealthWitness {
+        id: &cmd_probe_id,
+        name: &cmd_probe_name,
+        owner: run_id,
+        image: &image,
+        image_id,
+    };
     let (status, inspected) = api(
         "GET",
         &format!("/v{api_version}/containers/{cmd_probe_id}/json"),
         None,
     );
     assert_eq!(status, 200);
-    let inspected: Value = serde_json::from_slice(&inspected).unwrap();
+    let inspected = witness
+        .inspect(&inspected)
+        .expect("exact health probe ownership before start");
     assert_eq!(
         inspected["Config"]["Healthcheck"]["Test"],
         json!(["CMD", "/bin/true"])
@@ -645,7 +1416,7 @@ fn live_target_render_matches_engine() {
     );
     assert_eq!(status, 204);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_health_wait");
-    let mut probe_healthy = false;
+    let mut completed_health_inspect = None;
     for _ in 0..10 {
         let (status, body) = api(
             "GET",
@@ -653,16 +1424,37 @@ fn live_target_render_matches_engine() {
             None,
         );
         assert_eq!(status, 200);
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        if body["State"]["Health"]["Status"] == "healthy" {
-            probe_healthy = true;
+        let inspected = witness
+            .inspect(&body)
+            .expect("exact health probe ownership while waiting");
+        if inspected["State"]["Health"]["Status"] == "healthy" {
+            completed_health_inspect = Some(body);
             break;
         }
         thread::sleep(Duration::from_secs(1));
     }
+    let completed =
+        completed_health_inspect.expect("independent exec-form health probe did not pass");
+    let deadline = Duration::from_secs(
+        required("NATIVE_TARGET_HEALTH_DEADLINE_EPOCH")
+            .parse()
+            .expect("original target invocation deadline"),
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("native health retirement time");
     assert!(
-        probe_healthy,
-        "independent exec-form health probe did not pass"
+        target_health_time_left(deadline, now, HEALTH_RETIRE_RESERVE),
+        "native health retirement requires bounded time inside the original invocation"
+    );
+    let engine_socket = required("NATIVE_ENGINE_SOCKET");
+    // This is the last consumer of the independent healthy witness. A failed
+    // retirement unwinds to the original outer owner without an inner retry.
+    assert!(
+        witness.retire(&api_version, &completed, |method, path| {
+            target_health_cleanup_status(deadline, &engine_socket, method, path)
+        }),
+        "independent health witness retirement could not be verified"
     );
 
     eprintln!("DOCKERLENS_NATIVE_CHECK: read_only_acquire");
@@ -891,17 +1683,21 @@ fn live_target_render_matches_engine() {
         .map(|line| serde_json::from_slice(line).expect("rendered JSON record"))
         .collect();
     assert_eq!(lines.len(), 3);
-    let expected_paths = [
-        format!("/v{api_version}/networks/create"),
-        format!("/v{api_version}/volumes/create"),
-        format!("/v{api_version}/containers/create?name={target_container}"),
+    let expected_creates = [
+        ("network_create", format!("/v{api_version}/networks/create")),
+        ("volume_create", format!("/v{api_version}/volumes/create")),
+        (
+            "container_create",
+            format!("/v{api_version}/containers/create?name={target_container}"),
+        ),
     ];
     let mut target_id = None;
-    for (record, expected_path) in lines.iter().zip(expected_paths) {
+    for (record, (stage, expected_path)) in lines.iter().zip(expected_creates) {
         assert_eq!(record["method"], "POST");
         assert_eq!(record["path"], expected_path);
         assert_eq!(record.as_object().unwrap().len(), 3);
-        let (status, response) = api("POST", &expected_path, Some(&record["body"]));
+        let (status, response) =
+            target_api(Some(stage), "POST", &expected_path, Some(&record["body"]));
         assert_eq!(status, 201, "Engine must create the test-only resource");
         let created: Value = serde_json::from_slice(&response).expect("native create response");
         if expected_path.contains("containers/create") {
@@ -914,7 +1710,8 @@ fn live_target_render_matches_engine() {
         }
     }
     let target_id = target_id.expect("rendered container created");
-    let (status, response) = api(
+    let (status, response) = target_api(
+        Some("network_lookup"),
         "GET",
         &format!("/v{api_version}/networks/{target_network}"),
         None,
@@ -923,7 +1720,8 @@ fn live_target_render_matches_engine() {
     let target_network_body: Value = serde_json::from_slice(&response).unwrap();
     assert_eq!(target_network_body["Name"], target_network);
     assert_eq!(target_network_body["Driver"], "bridge");
-    let (status, response) = api(
+    let (status, response) = target_api(
+        Some("volume_lookup"),
         "GET",
         &format!("/v{api_version}/volumes/{target_volume}"),
         None,
@@ -932,13 +1730,14 @@ fn live_target_render_matches_engine() {
     let target_volume_body: Value = serde_json::from_slice(&response).unwrap();
     assert_eq!(target_volume_body["Name"], target_volume);
     assert_eq!(target_volume_body["Driver"], "local");
-    let (status, _) = api(
+    let (status, _) = target_api(
+        Some("container_start"),
         "POST",
         &format!("/v{api_version}/containers/{target_id}/start"),
         None,
     );
     assert_eq!(status, 204, "test-only container starts");
-    probe_traffic(&target_id, 18090, 18091);
+    probe_traffic(&target_id, 18090, 18091, true);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_network_attach");
     let (status, response) = api(
         "GET",
@@ -1051,15 +1850,17 @@ fn live_target_render_matches_engine() {
             )
             .unwrap(),
         ],
-        None,
-        None,
+        TargetVariant::BindReadWrite,
     );
     assert_mount(&bind_rw, "bind", "/writable", None, true);
-    let (status, _) = api(
+    let stage = Some("bind_rw_start");
+    let (status, _) = target_api(
+        stage,
         "POST",
         &format!("/v{api_version}/containers/{bind_rw_id}/start"),
         None,
     );
+    report_unexpected_target_status(stage, status, 204);
     assert_eq!(status, 204);
     inner_docker(&[
         "exec",
@@ -1084,8 +1885,7 @@ fn live_target_render_matches_engine() {
         &api_version,
         &admitted,
         vec![Mount::volume(ResourceRef::new(2), b"/readonly-volume".to_vec(), true).unwrap()],
-        Some(&target_volume),
-        None,
+        TargetVariant::ExistingVolume(&target_volume),
     );
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_volume_ro_created");
     assert_mount(
@@ -1156,8 +1956,7 @@ fn live_target_render_matches_engine() {
             &api_version,
             &admitted,
             vec![],
-            None,
-            Some(policy),
+            TargetVariant::Restart(policy),
         );
         assert_eq!(
             inspected["HostConfig"]["RestartPolicy"]["Name"],

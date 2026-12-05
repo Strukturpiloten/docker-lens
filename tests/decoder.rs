@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use docker_lens::acquisition::{Budget, Limits, NativeId, ReadRequest};
 use docker_lens::decoder::{
-    CommandValue, DecodeError, HealthcheckTest, MountKind, NetworkModeKind, TransportProtocol,
-    decode_capture,
+    CommandValue, ConfiguredMountObservation, DecodeError, HealthcheckTest, MountKind,
+    NetworkModeKind, TransportProtocol, decode_capture, decode_capture_with_mount_details,
 };
 use docker_lens::evidence::HttpStatus;
 use docker_lens::observation::{Availability, FieldPath, Origin, ResourceRef};
@@ -1133,6 +1133,45 @@ fn network_endpoint_aliases_preserve_values_and_availability() {
 }
 
 #[test]
+fn memory_observation_retains_signed_values_without_target_validation() {
+    for value in [
+        i64::MIN,
+        -1,
+        0,
+        1,
+        1_048_576,
+        6_000_000,
+        6_291_455,
+        6_291_456,
+        6_291_457,
+        67_108_864,
+        i64::MAX,
+    ] {
+        let body = format!(r#"{{"HostConfig":{{"Memory":{value}}}}}"#);
+        let decoded = decode_capture(&container(&body)).unwrap();
+        let memory = &decoded.containers[0].runtime.memory_bytes;
+        assert_eq!(memory.availability, Availability::Present);
+        assert_eq!(memory.origin, Origin::Effective);
+        assert_eq!(memory.value(), Some(&value));
+    }
+    for (body, availability) in [
+        (r#"{}"#, Availability::Missing),
+        (r#"{"HostConfig":{}}"#, Availability::Missing),
+        (r#"{"HostConfig":{"Memory":null}}"#, Availability::Null),
+        (
+            r#"{"HostConfig":{"Memory":{"__docker_lens_redacted__":true}}}"#,
+            Availability::Redacted,
+        ),
+    ] {
+        let decoded = decode_capture(&container(body)).unwrap();
+        let memory = &decoded.containers[0].runtime.memory_bytes;
+        assert_eq!(memory.availability, availability);
+        assert_eq!(memory.origin, Origin::Effective);
+        assert!(memory.value().is_none());
+    }
+}
+
+#[test]
 fn runtime_and_network_inspect_fields_keep_independent_native_meanings() {
     let fixture = capture(vec![
         (
@@ -1197,6 +1236,152 @@ fn runtime_and_network_inspect_fields_keep_independent_native_meanings() {
 }
 
 #[test]
+fn configured_tmpfs_mode_retains_numeric_values_and_independent_availability() {
+    let redacted = r#"{"__docker_lens_redacted__":true}"#;
+    for (options, availability, mode) in [
+        (
+            r#"{"SizeBytes":1048576,"Mode":448}"#,
+            Availability::Present,
+            Some(0o700),
+        ),
+        (
+            r#"{"SizeBytes":1048576,"Mode":488}"#,
+            Availability::Present,
+            Some(0o750),
+        ),
+        (
+            r#"{"SizeBytes":1048576,"Mode":0}"#,
+            Availability::Present,
+            Some(0),
+        ),
+        (
+            r#"{"Mode":4294967295}"#,
+            Availability::Present,
+            Some(u32::MAX),
+        ),
+        (r#"{"SizeBytes":1048576}"#, Availability::Missing, None),
+        (
+            r#"{"SizeBytes":1048576,"Mode":null}"#,
+            Availability::Null,
+            None,
+        ),
+        (
+            r#"{"SizeBytes":1048576,"Mode":{"__docker_lens_redacted__":true}}"#,
+            Availability::Redacted,
+            None,
+        ),
+        ("null", Availability::Null, None),
+        (redacted, Availability::Redacted, None),
+    ] {
+        let body = format!(
+            r#"{{"HostConfig":{{"Mounts":[{{"Type":"tmpfs","Target":"/ram","TmpfsOptions":{options}}}],"Tmpfs":{{"/ram":"mode=0711"}}}},"Mounts":[{{"Type":"tmpfs","Destination":"/ram","Mode":"mode=0777"}}]}}"#
+        );
+        let inventory = decode_capture_with_mount_details(&container(&body)).unwrap();
+        let observed = inventory.containers().next().unwrap();
+        let detail = observed.configured_mounts().next().unwrap();
+        assert_eq!(detail.tmpfs_mode().availability, availability);
+        assert_eq!(detail.tmpfs_mode().origin, Origin::Effective);
+        assert_eq!(detail.tmpfs_mode().value().copied(), mode);
+    }
+
+    let older = decode_capture_with_mount_details(&container(
+        r#"{"HostConfig":{"Mounts":[{"Type":"tmpfs","Target":"/ram"}],"Tmpfs":{"/ram":"mode=0700"}}}"#,
+    ))
+    .unwrap();
+    let observed = older.containers().next().unwrap();
+    let mount = observed.configured_mounts().next().unwrap();
+    assert_eq!(mount.tmpfs_mode().availability, Availability::Missing);
+    assert_eq!(mount.tmpfs_mode().value(), None);
+}
+
+#[test]
+fn malformed_configured_tmpfs_mode_fails_without_exposing_values() {
+    for mode in ["-1", "1.5", "true", r#""private-canary""#, "[]", "{}"] {
+        let body =
+            format!(r#"{{"HostConfig":{{"Mounts":[{{"TmpfsOptions":{{"Mode":{mode}}}}}]}}}}"#);
+        let held = container(&body);
+        assert!(decode_capture(&held).is_ok());
+        let error = decode_capture_with_mount_details(&held).err().unwrap();
+        assert_eq!(error, DecodeError::InvalidShape(FieldPath::RuntimeMount));
+        assert!(!format!("{error:?}").contains("private-canary"));
+    }
+    let oversized =
+        container(r#"{"HostConfig":{"Mounts":[{"TmpfsOptions":{"Mode":4294967296}}]}}"#);
+    assert_eq!(
+        decode_capture_with_mount_details(&oversized).err(),
+        Some(DecodeError::InvalidValue(FieldPath::RuntimeMount))
+    );
+    assert!(decode_capture(&oversized).is_ok());
+}
+
+#[test]
+fn configured_mount_details_pair_each_mode_with_its_own_container_and_mount() {
+    let held = capture(vec![
+        (
+            ReadRequest::InspectContainer(NativeId::new("first".to_owned()).unwrap()),
+            Some(ResourceRef::new(1)),
+            Some(api(41)),
+            200,
+            r#"{"HostConfig":{"Mounts":[{"Type":"tmpfs","Target":"/first","TmpfsOptions":{"Mode":448}},{"Type":"bind","Target":"/second"}]}}"#,
+        ),
+        (
+            ReadRequest::InspectContainer(NativeId::new("next".to_owned()).unwrap()),
+            Some(ResourceRef::new(2)),
+            Some(api(41)),
+            200,
+            r#"{"HostConfig":{"Mounts":[{"Type":"tmpfs","Target":"/third","TmpfsOptions":{"Mode":488}}]}}"#,
+        ),
+        (
+            ReadRequest::InspectContainer(NativeId::new("unavailable".to_owned()).unwrap()),
+            Some(ResourceRef::new(3)),
+            Some(api(41)),
+            200,
+            r#"{"HostConfig":{"Mounts":{"__docker_lens_redacted__":true}}}"#,
+        ),
+    ]);
+    let decoded = decode_capture_with_mount_details(&held).unwrap();
+    {
+        let mut containers = decoded.containers();
+        let first = containers.next().unwrap();
+        assert_eq!(first.container().reference, ResourceRef::new(1));
+        let mut mounts = first.configured_mounts();
+        let one = mounts.next().unwrap();
+        // Existing exhaustive source patterns remain valid.
+        let ConfiguredMountObservation {
+            kind: _,
+            source: _,
+            target,
+            read_only: _,
+            bind_propagation: _,
+            volume_no_copy: _,
+            tmpfs_size_bytes: _,
+        } = one.mount();
+        assert_eq!(target.value().unwrap().as_bytes(), b"/first");
+        assert_eq!(one.tmpfs_mode().value(), Some(&0o700));
+        let two = mounts.next().unwrap();
+        assert_eq!(two.mount().target.value().unwrap().as_bytes(), b"/second");
+        assert_eq!(two.tmpfs_mode().availability, Availability::Missing);
+        assert!(mounts.next().is_none());
+        let next = containers.next().unwrap();
+        assert_eq!(next.container().reference, ResourceRef::new(2));
+        let three = next.configured_mounts().next().unwrap();
+        assert_eq!(three.mount().target.value().unwrap().as_bytes(), b"/third");
+        assert_eq!(three.tmpfs_mode().value(), Some(&0o750));
+        let unavailable = containers.next().unwrap();
+        assert_eq!(
+            unavailable
+                .container()
+                .runtime
+                .configured_mounts
+                .availability,
+            Availability::Redacted
+        );
+        assert_eq!(unavailable.configured_mounts().len(), 0);
+    }
+    assert_eq!(decoded.into_inventory().containers.len(), 3);
+}
+
+#[test]
 fn runtime_availability_and_failure_categories_are_closed() {
     let named = decode_capture(&container(r#"{"HostConfig":{"UsernsMode":"private"}}"#)).unwrap();
     assert_eq!(
@@ -1233,4 +1418,43 @@ fn runtime_availability_and_failure_categories_are_closed() {
         decode_capture(&container(r#"{"HostConfig":{"Memory":"512m"}}"#)),
         Err(DecodeError::InvalidShape(FieldPath::ResourceLimit))
     ));
+}
+
+#[test]
+fn pids_null_and_missing_remain_distinct_from_numeric_native_sentinels() {
+    for (body, availability, value) in [
+        (
+            r#"{"HostConfig":{"PidsLimit":null}}"#,
+            Availability::Null,
+            None,
+        ),
+        (r#"{"HostConfig":{}}"#, Availability::Missing, None),
+        (r#"{}"#, Availability::Missing, None),
+        (
+            r#"{"HostConfig":{"PidsLimit":16}}"#,
+            Availability::Present,
+            Some(16),
+        ),
+        (
+            r#"{"HostConfig":{"PidsLimit":64}}"#,
+            Availability::Present,
+            Some(64),
+        ),
+        (
+            r#"{"HostConfig":{"PidsLimit":0}}"#,
+            Availability::Present,
+            Some(0),
+        ),
+        (
+            r#"{"HostConfig":{"PidsLimit":-1}}"#,
+            Availability::Present,
+            Some(-1),
+        ),
+    ] {
+        let decoded = decode_capture(&container(body)).unwrap();
+        let observed = &decoded.containers[0].runtime.pids_limit;
+        assert_eq!(observed.availability, availability);
+        assert_eq!(observed.value().copied(), value);
+        assert_eq!(observed.origin, Origin::Effective);
+    }
 }

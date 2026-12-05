@@ -8,6 +8,35 @@ import stat
 import sys
 from pathlib import Path
 
+from native_source_accounting import outer_snapshot_cost
+from native_logging_proof import (
+    CONTRACT as LOGGING_CONTRACT, FILENAME as LOGGING_FILENAME, read_logging_proof,
+)
+from native_capabilities_proof import (
+    CONTRACT as CAPABILITIES_CONTRACT, FILENAME as CAPABILITIES_FILENAME, read_capabilities_proof,
+)
+from native_memory_proof import (
+    CONTRACT as MEMORY_CONTRACT, FILENAME as MEMORY_FILENAME, read_memory_proof,
+)
+from native_device_mapping_proof import (
+    CONTRACT as DEVICE_MAPPING_CONTRACT, FILENAME as DEVICE_MAPPING_FILENAME, read_device_mapping_proof,
+)
+from native_pids_proof import CONTRACT as PIDS_CONTRACT, FILENAME as PIDS_FILENAME, read_pids_proof
+from native_shm_size_proof import (
+    CONTRACT as SHM_SIZE_CONTRACT, FILENAME as SHM_SIZE_FILENAME,
+    SCOPE as SHM_SIZE_SCOPE, read_shm_size_proof,
+)
+from native_supplementary_groups_proof import (
+    CONTRACT as SUPPLEMENTARY_GROUPS_CONTRACT, FILENAME as SUPPLEMENTARY_GROUPS_FILENAME,
+    SCOPE as SUPPLEMENTARY_GROUPS_SCOPE, read_supplementary_groups_proof,
+)
+from native_kernel_settings_proof import (
+    CASES as KERNEL_SETTINGS_CASES, CONTRACT as KERNEL_SETTINGS_CONTRACT, FILENAME as KERNEL_SETTINGS_FILENAME,
+    SCOPE as KERNEL_SETTINGS_SCOPE, read_kernel_settings_proof,
+)
+from native_nofile_proof import (
+    CONTRACT as NOFILE_CONTRACT, FILENAME as NOFILE_FILENAME, read_nofile_proof,
+)
 from native_identity_proof import CASES as IDENTITY_CASES, CONTRACT as IDENTITY_CONTRACT, validate_identity_v2
 from native_health_metadata_proof import CONTRACT as HEALTH_METADATA_CONTRACT, read_health_metadata_proof
 from native_stop_signal_proof import (
@@ -16,15 +45,37 @@ from native_stop_signal_proof import (
 from native_lifecycle_proof import (
     CONTRACT as LIFECYCLE_CONTRACT, FILENAME as LIFECYCLE_FILENAME, read_lifecycle_proof,
 )
+from native_lifecycle_default_effect_proof import (
+    CONTRACT as LIFECYCLE_DEFAULT_EFFECT_CONTRACT, FILENAME as LIFECYCLE_DEFAULT_EFFECT_FILENAME,
+    read_lifecycle_default_effect_proof,
+)
+from native_hostname_proof import (
+    CONTRACT as HOSTNAME_CONTRACT, FILENAME as HOSTNAME_FILENAME, read_resolver_source_shapes,
+)
+from native_command_clear_proof import (
+    CONTRACT as COMMAND_CLEAR_CONTRACT, FILENAME as COMMAND_CLEAR_FILENAME,
+    read_command_clear_inherited_cmd_proof, read_command_clear_proof,
+)
+from native_command_clear_projection import (
+    HEALTH_DISABLED_PROJECTION_CONTRACT, PROJECTION_CONTRACT as COMMAND_CLEAR_PROJECTION_CONTRACT,
+    validate_command_clear_projection,
+)
 from native_runtime_filesystem_proof import (
     CONTRACT as RUNTIME_FILESYSTEM_CONTRACT, FILENAME as RUNTIME_FILESYSTEM_FILENAME,
     read_runtime_filesystem_proof,
 )
 from native_tmpfs_effect_proof import (
-    CONTRACT as TMPFS_EFFECT_CONTRACT, FILENAME as TMPFS_EFFECT_FILENAME,
+    CONTRACT as TMPFS_EFFECT_CONTRACT, COVERAGE as TMPFS_EFFECT_COVERAGE,
+    FILENAME as TMPFS_EFFECT_FILENAME,
     read_proof as read_tmpfs_effect_proof, validate as validate_tmpfs_effect_proof,
 )
+from native_health_start_interval_boundary_proof import (
+    CONTRACT as HEALTH_START_INTERVAL_BOUNDARY_CONTRACT,
+    FILENAME as HEALTH_START_INTERVAL_BOUNDARY_FILENAME,
+    read_health_start_interval_boundary_proof,
+)
 from native_network_attachment_proof import CONTRACT as NETWORK_ATTACHMENT_CONTRACT, read_network_attachment_proof
+from native_network_rich_proof import FILENAME as NETWORK_RICH_FILENAME, read_rich_bridge
 from native_bind_relabel_proof import CONTRACT as BIND_RELABEL_CONTRACT, read_bind_relabel_proof
 from native_external_network_proof import (
     CONTRACT as EXTERNAL_NETWORK_CONTRACT, FILENAME as EXTERNAL_NETWORK_FILENAME,
@@ -37,6 +88,16 @@ CAPABILITIES = (
     "BindMount", "EnvironmentAssignment", "Command", "Entrypoint",
     "Healthcheck", "RestartPolicy",
 )
+LIFECYCLE_SOURCE_SHAPES = {
+    "StopTimeout": ("StopTimeoutZero", "StopTimeoutPositive"),
+    "ContainerInit": ("ContainerInitTrue", "ContainerInitFalse"),
+    "ReadOnlyRootfs": ("ReadOnlyRootfsTrue", "ReadOnlyRootfsFalse"),
+    "TmpfsMount": ("TmpfsMountReadWrite", "TmpfsMountReadOnly", "TmpfsMountOptions"),
+}
+HEALTH_INTERVAL_SOURCE_SHAPES = ("HealthStartIntervalZero", "HealthStartIntervalPositive")
+LIFECYCLE_PROJECTION_CONTRACT = "lifecycle-native-source-v1"
+LIFECYCLE_SOURCE_STATUS = {"admission": "raw_source_only", "catalogue_admission": "unadmitted"}
+SHM_SIZE_SUPPLEMENTARY_GROUPS_PROJECTION_CONTRACT = "shm-size-supplementary-groups-native-source-v2"
 REQUIRED_SHAPES = {
     "StandaloneContainer": ("StandaloneCreate",),
     "NamedVolume": ("NamedVolumeCreate", "NamedVolumeMountReadWrite", "NamedVolumeMountReadOnly"),
@@ -50,7 +111,12 @@ REQUIRED_SHAPES = {
     "RestartPolicy": ("RestartNo", "RestartAlways", "RestartUnlessStopped",
                       "RestartOnFailureUnlimited", "RestartOnFailureLimited"),
 }
-LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+OUTER_IMAGE_NAMES = {
+    "debian11-rootful": ("docker-debian-11-rootful",),
+    "debian11-rootless": ("docker-debian-11-conformance-rootless", "docker-debian-11-rootless"),
+    "upstream-rootful": ("docker-29-rootful",),
+    "upstream-rootless": ("docker-29-8-1-conformance-rootless", "docker-29-rootless"),
+}
 SOURCE_PROBES = (
     "DiscoveryMetadata", "ExactContainerId", "ExactContainerName",
     "LiteralNamePrefix", "ExactLabel", "ExplicitAllContainers",
@@ -381,20 +447,51 @@ def read_port_proof(path: Path, capture_dir: Path, lane: str, engine: str,
     ]
 
 
+def require_nonadmitting_resource_result(result, contract, *extra_fields):
+    if (type(result) is not dict
+            or set(result) != {"contract", "capability_admission", "catalogue_admission", *extra_fields}
+            or type(result["contract"]) is not str or result["contract"] != contract
+            or type(result["capability_admission"]) is not list or result["capability_admission"] != []
+            or result["catalogue_admission"] is not False):
+        raise ValueError("invalid private resource reader result")
+
+
+def nofile_source_outcomes(result):
+    require_nonadmitting_resource_result(result, NOFILE_CONTRACT, "schema_version", "unlimited_outcomes")
+    if type(result["schema_version"]) is not int or result["schema_version"] != 2:
+        raise ValueError("invalid private nofile schema version")
+    unlimited = result["unlimited_outcomes"]
+    if type(unlimited) is not dict or set(unlimited) != {"soft64_hard_unlimited", "both_unlimited"}:
+        raise ValueError("invalid private nofile dispositions")
+    common = ("finite_kernel_normalization", "specific_nofile_start_refusal")
+    soft64 = unlimited["soft64_hard_unlimited"]
+    both = unlimited["both_unlimited"]
+    if (type(soft64) is not str or soft64 not in (*common, "exact_hard_unlimited_finite_soft_emfile")
+            or type(both) is not str or both not in (*common, "exact_both_unlimited_bounded_success")):
+        raise ValueError("invalid private nofile dispositions")
+    return {
+        "contract": NOFILE_CONTRACT,
+        "private_schema_version": result["schema_version"],
+        "soft64_hard128": "exact_finite_emfile",
+        "soft128_hard128": "exact_finite_emfile",
+        "soft64_hard_unlimited": soft64,
+        "both_unlimited": both,
+    }
+
+
 def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path: Path, volume_path: Path, volume_label_path: Path, identity_path: Path, port_path: Path, health_metadata_path: Path, network_attachment_path: Path, bind_relabel_path: Path, capture_dir: Path, destination: Path, lane: str, image: str,
          mode: str, package: str, candidate_sha: str, run_id: str) -> None:
-    if lane not in LANES or mode != lane.rsplit("-", 1)[1]:
+    if lane not in OUTER_IMAGE_NAMES or mode != lane.rsplit("-", 1)[1]:
         raise ValueError("invalid native lane or mode")
     if not re.fullmatch(r"[0-9a-f]{40}", candidate_sha):
         raise ValueError("invalid candidate SHA")
     if not re.fullmatch(r"[a-zA-Z0-9]{8}", run_id):
         raise ValueError("invalid identity run token")
-    if not re.fullmatch(
-        r"ghcr\.io/strukturpiloten/docker-(?:debian-11|29)-(?:rootful|rootless):"
-        r"v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}", image,
-    ) or image.rsplit("/", 1)[1].split(":", 1)[0] != "docker-" + (
-        "debian-11" if lane.startswith("debian11-") else "29"
-    ) + "-" + mode:
+    image_match = re.fullmatch(
+        r"ghcr\.io/strukturpiloten/([a-z0-9-]+):v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}",
+        image,
+    )
+    if image_match is None or image_match[1] not in OUTER_IMAGE_NAMES[lane]:
         raise ValueError("invalid native image identity")
     if lane.startswith("debian11-"):
         if package != "20.10.5+dfsg1-1+deb11u2":
@@ -478,6 +575,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     }
     network_attachment_probes = list(read_network_attachment_proof(
         network_attachment_path, capture_dir, network_context))
+    network_rich_bridge = read_rich_bridge(capture_dir / NETWORK_RICH_FILENAME, capture_dir, network_context)
     daemon_uid = os.environ.get("NATIVE_BIND_RELABEL_DAEMON_UID", "")
     if re.fullmatch(r"0|[1-9][0-9]{0,9}", daemon_uid) is None:
         raise ValueError("invalid independently observed daemon UID")
@@ -499,11 +597,64 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         capture_dir / LIFECYCLE_FILENAME, capture_dir, external_context))
     # Both exact producers are mandatory, including when no new capability is
     # admitted. Context remains independently constructed from harness facts.
-    read_runtime_filesystem_proof(
-        capture_dir / RUNTIME_FILESYSTEM_FILENAME, capture_dir, external_context)
+    outer_backend = os.environ.get("NATIVE_OUTER_ENGINE")
+    outer_snapshot_cost(outer_backend)
+    runtime_filesystem = read_runtime_filesystem_proof(
+        capture_dir / RUNTIME_FILESYSTEM_FILENAME, capture_dir, external_context,
+        outer_backend=outer_backend)
     tmpfs_effect = validate_tmpfs_effect_proof(
         read_tmpfs_effect_proof(capture_dir / TMPFS_EFFECT_FILENAME), external_context)
+    health_boundary = read_health_start_interval_boundary_proof(
+        capture_dir / HEALTH_START_INTERVAL_BOUNDARY_FILENAME, capture_dir, external_context)
+    lifecycle_default_effect_outcomes = list(read_lifecycle_default_effect_proof(
+        capture_dir / LIFECYCLE_DEFAULT_EFFECT_FILENAME, capture_dir, external_context))
+    resolver_shapes = read_resolver_source_shapes(
+        capture_dir / HOSTNAME_FILENAME, capture_dir, external_context)
+    if read_command_clear_proof(
+            capture_dir / COMMAND_CLEAR_FILENAME, capture_dir, external_context) != ("ClearCommand", "ClearEntrypoint"):
+        raise ValueError("invalid private command clear proof")
+    inherited_cmd_outcome = read_command_clear_inherited_cmd_proof(capture_dir, external_context)
 
+    # Separately bound canonical selection, never inferred from private proof data.
+    pids_context = {
+        "candidate_sha": candidate_sha, "run_id": run_id, "lane": lane,
+        "engine_release": engine, "api_version": maximum, "mode": mode,
+        "outer_backend": outer_backend, "outer_id": network_context["outer"]["id"],
+        "fixture_image": network_context["fixture_image"], "outer": network_context["outer"],
+    }
+    # Repeat private custody and actual prebuild/raw/source binding before publication.
+    pids = read_pids_proof(capture_dir / PIDS_FILENAME, capture_dir, pids_context)
+    require_nonadmitting_resource_result(pids, PIDS_CONTRACT)
+    shm_size = read_shm_size_proof(
+        capture_dir / SHM_SIZE_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
+    supplementary_groups = read_supplementary_groups_proof(
+        capture_dir / SUPPLEMENTARY_GROUPS_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
+    for result, contract in ((shm_size, SHM_SIZE_CONTRACT), (supplementary_groups, SUPPLEMENTARY_GROUPS_CONTRACT)):
+        if (type(result) is not dict or set(result) != {"contract", "capability_admission", "catalogue_admission"}
+                or type(result["contract"]) is not str or result["contract"] != contract
+                or type(result["capability_admission"]) is not list or result["capability_admission"] != []
+                or result["catalogue_admission"] is not False):
+            raise ValueError("invalid private shm size or supplementary groups reader result")
+    kernel_settings = read_kernel_settings_proof(
+        capture_dir / KERNEL_SETTINGS_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
+    require_nonadmitting_resource_result(kernel_settings, KERNEL_SETTINGS_CONTRACT)
+    nofile = nofile_source_outcomes(read_nofile_proof(
+        capture_dir / NOFILE_FILENAME, capture_dir, external_context, outer_backend=outer_backend,
+        include_unlimited_outcomes=True))
+
+    device = read_device_mapping_proof(
+        capture_dir / DEVICE_MAPPING_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
+    require_nonadmitting_resource_result(device, DEVICE_MAPPING_CONTRACT)
+    memory = read_memory_proof(
+        capture_dir / MEMORY_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
+    require_nonadmitting_resource_result(memory, MEMORY_CONTRACT)
+    capabilities = read_capabilities_proof(
+        capture_dir / CAPABILITIES_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
+    require_nonadmitting_resource_result(capabilities, CAPABILITIES_CONTRACT)
+
+    logging = read_logging_proof(
+        capture_dir / LOGGING_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
+    require_nonadmitting_resource_result(logging, LOGGING_CONTRACT)
     # Only these closed mappings follow the complete, validated native proof
     # files above. They extend raw lane evidence, never the reviewed catalogue.
     # Other network probes and source daemon reports grant no capability here.
@@ -525,11 +676,13 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         if all(shape in observed_port_shapes for shape in required):
             proof_shapes[capability] = list(required)
     # The private reader requires every context-bound case/effect/cleanup.
-    # Never promote inherited/disabled controls or arbitrary health markers.
+    # The versioned private proof covers explicit NONE on both roles. The
+    # inherited shell case supplies a positive sentinel control.
     proof_shapes.update({
         "ContainerLabels": ["ContainerCreateLabels"],
         "HealthShell": ["ShellHealthcheck"],
         "HealthStartPeriod": ["HealthStartPeriodZero", "HealthStartPeriodPositive"],
+        "HealthDisabled": ["DisabledHealthcheck"],
     })
     # Only the complete four-shape context/effect/cleanup protocol grants these
     # future raw groups. The historical 22 network markers grant no new group.
@@ -544,6 +697,45 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     })
     proof_shapes["NetworkExternalInternalExpectation"] = external_network_probes
     proof_shapes["StopSignal"] = stop_signal_probes
+    # The full ordered reader tuple above covers all four controls, not two grants.
+    # Only the explicit-Exec-guarded complete CommandClear singleton is projected.
+    proof_shapes["CommandClear"] = ["ClearCommand"]
+
+    # All five strict readers above are mandatory. Positive effects, zero
+    # representation, and default scheduling are complementary proofs.
+    debian = lane.startswith("debian11-")
+    if (
+        lifecycle_outcomes != [
+            "stop_timeout_effective",
+            "health_start_interval_not_effective_on_selected_api"
+            if debian else "health_start_interval_effective",
+        ]
+        or lifecycle_default_effect_outcomes != [
+            "stop_timeout_omitted_graceful_zero_forced",
+            "health_start_interval_unsupported_legacy_field"
+            if debian else "health_start_interval_default_equivalent",
+        ]
+        or health_boundary != {
+            "contract": HEALTH_START_INTERVAL_BOUNDARY_CONTRACT,
+            "admission": "unadmitted",
+            "outcomes": [
+                "omission_configured_absent", "literal_zero_configured_absent",
+                "cli_zero_client_unknown_flag" if debian else "cli_zero_configured_absent",
+            ],
+        }
+        or runtime_filesystem != {
+            "contract": RUNTIME_FILESYSTEM_CONTRACT,
+            "capability_admission": [],
+            "catalogue_admission": False,
+        }
+        or runtime_filesystem["catalogue_admission"] is not False
+        or tmpfs_effect != {
+            "contract": TMPFS_EFFECT_CONTRACT,
+            "admission": "unadmitted",
+            "coverage": TMPFS_EFFECT_COVERAGE,
+        }
+    ):
+        raise ValueError("incomplete lifecycle source group")
 
     record = {
         "schema_version": 1,
@@ -571,8 +763,15 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         "port_probes": port_probes,
         "health_metadata_contract": HEALTH_METADATA_CONTRACT,
         "health_metadata_probes": health_metadata_probes,
+        "health_disabled_projection_contract": HEALTH_DISABLED_PROJECTION_CONTRACT,
+        "health_disabled_outcomes": {
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted",
+            "capability": "HealthDisabled", "shapes": ["DisabledHealthcheck"],
+            "outcome": "explicit_none_without_health_state_or_sentinel",
+        },
         "network_attachment_contract": NETWORK_ATTACHMENT_CONTRACT,
         "network_attachment_probes": network_attachment_probes,
+        "network_rich_bridge": network_rich_bridge,
         "bind_relabel_contract": BIND_RELABEL_CONTRACT,
         "bind_relabel_probes": bind_relabel_probes,
         "bind_relabel_selinux_effect": "unverified",
@@ -580,34 +779,175 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         "external_network_probes": external_network_probes,
         "stop_signal_contract": STOP_SIGNAL_CONTRACT,
         "stop_signal_probes": stop_signal_probes,
-        # Source observations remain explicitly unadmitted. Neither lifecycle
-        # capability nor shape enters capability_outcome/admitted_shapes.
+        # The raw source projection never changes the reviewed catalogue.
+        "lifecycle_source_projection_contract": LIFECYCLE_PROJECTION_CONTRACT,
         "lifecycle_contract": LIFECYCLE_CONTRACT,
-        "lifecycle_outcomes": {"admission": "unadmitted", "probes": lifecycle_outcomes},
+        "lifecycle_outcomes": {**LIFECYCLE_SOURCE_STATUS, "probes": lifecycle_outcomes},
+        "lifecycle_default_effect_contract": LIFECYCLE_DEFAULT_EFFECT_CONTRACT,
+        "lifecycle_default_effect_outcomes": {
+            **LIFECYCLE_SOURCE_STATUS, "probes": lifecycle_default_effect_outcomes,
+        },
+        "hostname_contract": HOSTNAME_CONTRACT,
+        "hostname_outcomes": {
+            "admission": "unadmitted", "outcome": "omitted_and_explicit_verified",
+        },
+        "command_clear_contract": COMMAND_CLEAR_CONTRACT,
+        "command_clear_projection_contract": COMMAND_CLEAR_PROJECTION_CONTRACT,
+        "command_clear_outcomes": {
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted",
+            "capability": "CommandClear", "shapes": ["ClearCommand"],
+            "scope": "explicit_exec_entrypoint_required", "outcome": "all_four_process_controls_verified",
+        },
+        "entrypoint_clear_inherited_cmd": inherited_cmd_outcome,
+        "pids_contract": PIDS_CONTRACT,
+        "pids_outcomes": {
+            "admission": "unadmitted", "scope": "controlled_live_leaf_enforcement_only",
+            "outcome": "leaf_enforcement_with_higher_capacity_controls",
+            "qualification": "requires_complete_lane_exit_and_fresh_aggregate",
+        },
+        # These fixture dispositions do not establish complete planning groups.
+        "resource_logging_source": {
+            "contract": "resource-logging-native-source-v2",
+            "source_admission": "raw_source_only",
+            "catalogue_admission": "unadmitted",
+            "memory": {
+                "contract": MEMORY_CONTRACT,
+                "omitted": "no_leaf_cap_and_write_completed",
+                "finite_64mib": "leaf_oom_child_and_engine_oom_verified",
+                "explicit_zero": "no_leaf_cap_and_write_completed",
+            },
+            "pids": {
+                "contract": PIDS_CONTRACT,
+                "finite_16": "leaf_limit_attributed_eagain_and_reuse",
+                "finite_64": "higher_capacity_and_reuse",
+                "explicit_unlimited_create": "observed_null_higher_capacity_and_reuse",
+            },
+            "nofile": nofile,
+            "logging": {
+                "contract": LOGGING_CONTRACT,
+                "json_file_omitted": "default_configured_and_canary_read",
+                "json_file_empty": "configured_and_canary_read",
+                "json_file_max_size_64k": "configured_and_canary_read",
+                "json_file_max_size_1g": "configured_and_canary_read",
+                "json_file_max_size_1m": "configured_and_canary_read",
+                "local": "configured_and_canary_read",
+                "none": "configured_and_read_refused",
+            },
+        },
+        "device_mapping_source": {
+            "contract": DEVICE_MAPPING_CONTRACT,
+            "source_admission": "raw_source_only",
+            "catalogue_admission": "unadmitted",
+            "scope": "owned_dev_null_read_mapping_only",
+            "outcome": "configured_read_permission_and_held_character_fd_eof",
+        },
+        "shm_size_supplementary_groups_projection_contract": SHM_SIZE_SUPPLEMENTARY_GROUPS_PROJECTION_CONTRACT,
+        "shm_size_contract": SHM_SIZE_CONTRACT,
+        "shm_size_outcomes": {
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted", "scope": SHM_SIZE_SCOPE,
+            "outcome": "tmpfs_effect_and_ipc_isolation_verified",
+        },
+        "supplementary_groups_contract": SUPPLEMENTARY_GROUPS_CONTRACT,
+        "supplementary_groups_outcomes": {
+            "source_admission": "raw_source_only", "catalogue_admission": "unadmitted", "scope": SUPPLEMENTARY_GROUPS_SCOPE,
+            "outcome": "kernel_groups_and_dac_verified",
+        },
+        "kernel_settings_contract": KERNEL_SETTINGS_CONTRACT,
+        "kernel_settings_outcomes": {
+            "admission": "unadmitted", "scope": KERNEL_SETTINGS_SCOPE,
+            "outcome": "pid1_and_bound_child_kernel_effects_verified",
+        },
+        "finite_identity_security_source": {
+            "contract": "finite-identity-security-native-source-v2",
+            "source_admission": "raw_source_only",
+            "catalogue_admission": "unadmitted",
+            "hostname": {
+                "omitted": "short_id_matches_configuration_and_process",
+                "explicit": "authored_value_matches_configuration_and_process",
+            },
+            "named_capabilities": {
+                "contract": CAPABILITIES_CONTRACT,
+                "add": "NET_BIND_SERVICE", "drop": "SYS_ADMIN",
+                "rendered_cases": ["add_only", "drop_only", "add_and_drop"],
+                "outcome": "configured_retention_namespace_local_pid1_matches_default",
+                "causal_comparison": "independent_cli_only_controls",
+            },
+            "kernel_settings": {
+                "omitted": "observed_unconfigured_baseline",
+                "authored_cells": [
+                    {"no_new_privileges": nnp, "net.ipv4.ip_forward": None if forwarding is None else str(forwarding)}
+                    for _, nnp, forwarding in KERNEL_SETTINGS_CASES[1:]
+                ],
+                "outcome": "pid1_and_bound_exec_child_nnp_and_owned_namespace_forwarding",
+            },
+        },
         "runtime_filesystem_contract": RUNTIME_FILESYSTEM_CONTRACT,
         "runtime_filesystem_outcomes": {
-            "admission": "unadmitted", "init_effect_scope": "pid1_indirection_only",
-            "rootfs_effect_scope": "diagonal_omitted_false_true_only",
+            **LIFECYCLE_SOURCE_STATUS, "init_effect_scope": "pid1_indirection_only",
+            "rootfs_effect_scope": "independent_omitted_false_true_matrix",
             "controls": ["omitted", "false", "true"],
         },
         "tmpfs_effect_contract": TMPFS_EFFECT_CONTRACT,
         "tmpfs_effect_outcomes": {
-            "admission": "unadmitted", "coverage": tmpfs_effect["coverage"],
+            **LIFECYCLE_SOURCE_STATUS, "coverage": tmpfs_effect["coverage"],
+        },
+        "health_start_interval_boundary_contract": HEALTH_START_INTERVAL_BOUNDARY_CONTRACT,
+        "health_start_interval_boundary_outcomes": {
+            **LIFECYCLE_SOURCE_STATUS, "scope": "created_configuration_only",
+            "probes": health_boundary["outcomes"],
         },
     }
     if parameterized_identity:
         record["identity_contract"] = IDENTITY_CONTRACT
         record["identity_cases"] = list(IDENTITY_CASES)
+    validate_command_clear_projection(
+        record, expected_lane=lane, identity_version=2 if parameterized_identity else 1,
+        port_outcomes=port_probes, expected_projection_contract=COMMAND_CLEAR_PROJECTION_CONTRACT,
+        expected_health_disabled_contract=HEALTH_DISABLED_PROJECTION_CONTRACT)
+    # The preceding validator checks every entry in the base raw maps before
+    # the separately validated source groups extend them.
+    lifecycle_shapes = {name: list(shapes) for name, shapes in LIFECYCLE_SOURCE_SHAPES.items()}
+    if not debian:
+        lifecycle_shapes["HealthStartInterval"] = list(HEALTH_INTERVAL_SOURCE_SHAPES)
+    record["capability_outcome"].update(dict.fromkeys(lifecycle_shapes, "available"))
+    record["admitted_shapes"].update(lifecycle_shapes)
+    # The complete private receipt contributes only closed shape names to the raw maps.
+    record["capability_outcome"].update(dict.fromkeys(resolver_shapes, "available"))
+    record["admitted_shapes"].update(resolver_shapes)
+    # Complete groups from the strict readers above retain finite case scope.
+    finite_shapes = {
+        "ShmSize": ["ShmSize"],
+        "SupplementaryGroups": ["SupplementaryGroups"],
+        "ContainerHostname": ["ContainerHostname"],
+        "LinuxCapabilities": ["LinuxCapAdd", "LinuxCapDrop"],
+        "CapAddNetBindService": ["CapAddNetBindService"],
+        "CapDropSysAdmin": ["CapDropSysAdmin"],
+        "SecurityOptions": ["NoNewPrivilegesEnabled", "NoNewPrivilegesDisabled"],
+        "Sysctls": ["Sysctls"],
+        "SysctlIpv4Forward": ["SysctlIpv4Forward"],
+    }
+    record["capability_outcome"].update(dict.fromkeys(finite_shapes, "available"))
+    record["admitted_shapes"].update(finite_shapes)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 20:
-        raise SystemExit("usage: native-evidence.py VERSION_JSON SHAPES_JSON SOURCE_JSON NETWORK_JSON VOLUME_JSON VOLUME_LABEL_JSON IDENTITY_JSON PORT_JSON HEALTH_METADATA_JSON NETWORK_ATTACHMENT_JSON BIND_RELABEL_JSON CAPTURE_DIR DESTINATION LANE IMAGE MODE PACKAGE SHA RUN_ID")
+USAGE = ("usage: native-evidence.py VERSION_JSON SHAPES_JSON SOURCE_JSON NETWORK_JSON VOLUME_JSON VOLUME_LABEL_JSON "
+         "IDENTITY_JSON PORT_JSON HEALTH_METADATA_JSON NETWORK_ATTACHMENT_JSON BIND_RELABEL_JSON CAPTURE_DIR "
+         "DESTINATION LANE IMAGE MODE PACKAGE SHA RUN_ID")
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 19:
+        print(USAGE, file=sys.stderr)
+        return 1
     try:
-        emit(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]),
-             Path(sys.argv[5]), Path(sys.argv[6]), Path(sys.argv[7]), Path(sys.argv[8]),
-             Path(sys.argv[9]), Path(sys.argv[10]), Path(sys.argv[11]), Path(sys.argv[12]), Path(sys.argv[13]), *sys.argv[14:])
+        emit(*(Path(value) for value in argv[:13]), *argv[13:])
     except (ValueError, OSError, json.JSONDecodeError, RecursionError):
-        raise SystemExit("native evidence rejected") from None
+        print("native evidence rejected", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

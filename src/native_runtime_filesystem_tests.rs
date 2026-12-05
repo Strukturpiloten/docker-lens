@@ -1,19 +1,28 @@
-//! Unregistered #115 preparation, proposed child of native_lifecycle_tests.
-//! Borrows the parent's bound terminal owner, API-pinned CLI, immutable image,
-//! actual context and original HealthRun budgets. No catalogue admission.
-//! Init effect is PID1 indirection only: no executable name, reaping or signal
-//! behavior is inferred. Six finite controls combine independent process and
-//! rootfs probes; no start/create retries, new images or daemon storage edits.
+//! Independent Init/ReadonlyRootfs matrix in the existing borrowed-image slot.
+//! Each CLI and rendered fixture proves its own PID1 and rootfs effects.
 
 use super::*;
 
-const CONTRACT: &str = "runtime-filesystem-v1";
-const FILENAME: &str = "runtime-filesystem-v1.json";
-const CASES: [(&str, Option<bool>); 3] = [
-    ("omitted", None),
-    ("false", Some(false)),
-    ("true", Some(true)),
+const CONTRACT: &str = "runtime-filesystem-v2";
+const FILENAME: &str = "runtime-filesystem-v2.json";
+const CASES: [(&str, Option<bool>, Option<bool>); 9] = [
+    ("omitted", None, None),
+    ("false", Some(false), Some(false)),
+    ("true", Some(true), Some(true)),
+    ("init-omitted-rootfs-false", None, Some(false)),
+    ("init-omitted-rootfs-true", None, Some(true)),
+    ("init-false-rootfs-omitted", Some(false), None),
+    ("init-false-rootfs-true", Some(false), Some(true)),
+    ("init-true-rootfs-omitted", Some(true), None),
+    ("init-true-rootfs-false", Some(true), Some(false)),
 ];
+const SLOTS: usize = CASES.len() * 2;
+const RETIRE_SLOTS: usize = 7;
+const OBSERVE_CALLS: usize = 12;
+const REMOVE_AND_VERIFY_CALLS: usize = 9;
+const RETIRE_CALLS: usize = RETIRE_SLOTS * REMOVE_AND_VERIFY_CALLS;
+const TERMINAL_CALLS: usize = (SLOTS - RETIRE_SLOTS) * REMOVE_AND_VERIFY_CALLS;
+const CLEANUP_ENVELOPE: usize = 8192 + 2048;
 const PROCESS: &str = "while :; do sleep 1; done";
 // Exact NUL-delimited authored argv locates the worker, never the init binary's
 // name. The exec observer has different argv. Polling is finite readiness work
@@ -24,14 +33,20 @@ const PROC: &str = r#"expected=$(printf 'sh\n-c\n%s\n%s' "$1" "$2"); for n in 1 
 // cannot impersonate EROFS. Native stderr remains inside the private transport.
 const WRITE: &str = r#"export LC_ALL=C; p=/dockerlens-rootfs-canary; [ ! -e "$p" ] || exit 33; err=$( { printf '%s' 'dockerlens-rootfs-canary-v1' > "$p"; } 2>&1); code=$?; if [ "$code" -eq 0 ]; then [ "$(cat "$p")" = 'dockerlens-rootfs-canary-v1' ] || exit 34; printf '0 written exact_canary\n'; else [ ! -e "$p" ] || exit 35; case "$err" in *'Read-only file system'*) printf '%s erofs absent\n' "$code";; *) exit 36;; esac; fi"#;
 
-fn configured(run: &HealthRun, index: usize, image: &Value, running: bool) -> Value {
+fn inspect_configured(run: &HealthRun, index: usize, image: &Value) -> Value {
     let id = run.ids[index]
         .as_deref()
         .unwrap_or_else(|| panic!("bound runtime ID"));
     let (status, value) = run.inspect(id, false);
     assert_eq!(status, 200);
+    configured(run, index, image, &value, true);
+    value
+}
+
+fn configured(run: &HealthRun, index: usize, image: &Value, value: &Value, running: bool) {
+    let id = run.ids[index].as_deref().expect("bound runtime ID");
     assert!(
-        owned(run, &value, index, Some(id)),
+        owned(run, value, index, Some(id)),
         "exact runtime ownership"
     );
     assert_eq!(value["Image"], image["id"]);
@@ -49,8 +64,8 @@ fn configured(run: &HealthRun, index: usize, image: &Value, running: bool) -> Va
         value["Mounts"].as_array().is_some_and(Vec::is_empty),
         "no rootfs probe mount"
     );
-    let authored = CASES[index / 2].1;
-    if let Some(init) = authored {
+    let (_, init, readonly) = CASES[index / 2];
+    if let Some(init) = init {
         assert_eq!(value["HostConfig"]["Init"], init);
     } else {
         assert!(
@@ -60,7 +75,7 @@ fn configured(run: &HealthRun, index: usize, image: &Value, running: bool) -> Va
     }
     assert_eq!(
         value["HostConfig"]["ReadonlyRootfs"],
-        authored == Some(true)
+        readonly == Some(true)
     );
     assert_eq!(
         value["State"]["Status"],
@@ -71,12 +86,31 @@ fn configured(run: &HealthRun, index: usize, image: &Value, running: bool) -> Va
     assert_eq!(value["State"]["Paused"], false);
     assert_eq!(value["State"]["OOMKilled"], false);
     assert_eq!(value["RestartCount"], 0);
-    value
 }
 
-fn create(run: &mut HealthRun, index: usize) {
+fn append_cli_flags(args: &mut Vec<String>, init: Option<bool>, readonly: Option<bool>) {
+    if let Some(flag) = init {
+        args.push(format!("--init={flag}"));
+    }
+    if let Some(flag) = readonly {
+        args.push(format!("--read-only={flag}"));
+    }
+}
+
+fn literal_host_config(init: Option<bool>, readonly: Option<bool>) -> Value {
+    let mut host = json!({});
+    if let Some(flag) = init {
+        host["Init"] = json!(flag);
+    }
+    if let Some(flag) = readonly {
+        host["ReadonlyRootfs"] = json!(flag);
+    }
+    host
+}
+
+fn create(run: &mut HealthRun, index: usize) -> Value {
     assert_eq!(run.inspect(&run.names[index], false).0, 404);
-    let authored = CASES[index / 2].1;
+    let (_, init, readonly) = CASES[index / 2];
     if index.is_multiple_of(2) {
         // Independent CLI spelling: omission is no flags, false is explicit,
         // true is explicit. No renderer output is used to author this oracle.
@@ -87,9 +121,7 @@ fn create(run: &mut HealthRun, index: usize) {
             "--label".into(),
             format!("{OWNER}={}", run.run),
         ];
-        if let Some(flag) = authored {
-            args.extend([format!("--init={flag}"), format!("--read-only={flag}")]);
-        }
+        append_cli_flags(&mut args, init, readonly);
         args.extend([
             run.base.clone(),
             "sh".into(),
@@ -103,8 +135,7 @@ fn create(run: &mut HealthRun, index: usize) {
             .ok()
             .and_then(|text| text.strip_suffix('\n'))
             .unwrap_or_else(|| panic!("canonical runtime create output"));
-        bind(run, index, id);
-        return;
+        return bind(run, index, id);
     }
     let container = ContainerIntent {
         reference: ResourceRef::new(1),
@@ -132,8 +163,8 @@ fn create(run: &mut HealthRun, index: usize) {
                 ContainerLabel::new(OWNER.as_bytes().to_vec(), run.run.as_bytes().to_vec())
                     .unwrap_or_else(|_| panic!("typed owner")),
             ],
-            init: authored,
-            read_only_rootfs: authored,
+            init,
+            read_only_rootfs: readonly,
             ..ContainerSettings::default()
         },
     };
@@ -154,14 +185,10 @@ fn create(run: &mut HealthRun, index: usize) {
     let request: Value = serde_json::from_slice(artifact.bytes())
         .unwrap_or_else(|_| panic!("one inert runtime request"));
     let path = format!("/v{}/containers/create?name={}", run.api, run.names[index]);
-    let mut host = json!({});
-    if let Some(flag) = authored {
-        host["Init"] = json!(flag);
-        host["ReadonlyRootfs"] = json!(flag);
-    }
     // Independent literal expectation, not renderer roundtrip agreement.
     let expected = json!({"method":"POST", "path":path, "body":{"Image":run.base,
-        "Cmd":["sh","-c",PROCESS,run.names[index]],"Labels":{(OWNER):run.run},"HostConfig":host}});
+        "Cmd":["sh","-c",PROCESS,run.names[index]],"Labels":{(OWNER):run.run},
+        "HostConfig":literal_host_config(init, readonly)}});
     assert_eq!(request, expected);
     run.attempted[index] = true;
     let (status, value) = run.api("POST", &path, Some(&request["body"]), false);
@@ -172,7 +199,7 @@ fn create(run: &mut HealthRun, index: usize) {
         value["Id"]
             .as_str()
             .unwrap_or_else(|| panic!("canonical rendered ID")),
-    );
+    )
 }
 
 fn process_effect(bytes: &[u8], init: bool) -> (u32, u32, &'static str) {
@@ -238,9 +265,17 @@ fn write_effect(bytes: &[u8], readonly: bool) -> (u8, &'static str, &'static str
     }
 }
 
-fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
-    create(run, index);
-    configured(run, index, image, false);
+fn observe(
+    run: &mut HealthRun,
+    index: usize,
+    image: &Value,
+    work_started: Instant,
+) -> (Value, [u128; 2]) {
+    let observation_started = work_started.elapsed().as_nanos();
+    let (_, init, readonly) = CASES[index / 2];
+    // The exact name/ID binding GET already carries the created-state inspect.
+    let created = create(run, index);
+    configured(run, index, image, &created, false);
     let id = run.ids[index].as_deref().unwrap().to_owned();
     assert_eq!(
         run.api(
@@ -252,7 +287,7 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
         .0,
         204
     );
-    let before = configured(run, index, image, true);
+    let before = inspect_configured(run, index, image);
     let output = docker(
         run,
         &[
@@ -266,7 +301,7 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
             run.names[index].clone(),
         ],
     );
-    let (pid, ppid, state) = process_effect(&output, CASES[index / 2].1 == Some(true));
+    let (pid, ppid, state) = process_effect(&output, init == Some(true));
     let process_at = native_time(run).0;
     let output = docker(
         run,
@@ -278,9 +313,9 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
             WRITE.into(),
         ],
     );
-    let (code, effect, readback) = write_effect(&output, CASES[index / 2].1 == Some(true));
+    let (code, effect, readback) = write_effect(&output, readonly == Some(true));
     let write_at = native_time(run).0;
-    let after = configured(run, index, image, true);
+    let after = inspect_configured(run, index, image);
     assert_eq!(after["State"]["StartedAt"], before["State"]["StartedAt"]);
     // Recheck the actual worker after the write, not only inspect booleans.
     let output = docker(
@@ -296,9 +331,10 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
             run.names[index].clone(),
         ],
     );
-    let (after_pid, after_ppid, _) = process_effect(&output, CASES[index / 2].1 == Some(true));
+    let (after_pid, after_ppid, _) = process_effect(&output, init == Some(true));
     assert_eq!((after_pid, after_ppid), (pid, ppid));
     let observed_at = native_time(run).0;
+    let observation_finished = work_started.elapsed().as_nanos();
     let started = before["State"]["StartedAt"]
         .as_str()
         .unwrap_or_else(|| panic!("native start time"));
@@ -307,37 +343,41 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
     assert!(
         times[0] < times[1]
             && times.windows(2).all(|pair| pair[0] <= pair[1])
-            && times[3] - times[0] <= 180 * u128::from(SECOND),
+            && times[3] - times[0] <= 112 * u128::from(SECOND),
         "ordered bounded effects"
     );
-    json!({"role":if index.is_multiple_of(2) {"oracle"} else {"rendered"},"id":id,"name":run.names[index],
-        "owner":run.run,"image":run.base,"image_id":image["id"],"wire":if index.is_multiple_of(2) {"independent_cli"} else {"literal_rendered"},
-        "cli_api":run.api,"init_configured":before["HostConfig"]["Init"],"readonly_configured":before["HostConfig"]["ReadonlyRootfs"],
-        "worker_pid":pid,"worker_ppid":ppid,"worker_state":state,"pid1_pid":1,"rootfs_probe_path":"/dockerlens-rootfs-canary",
+    let record = json!({"role":if index.is_multiple_of(2) {"oracle"} else {"rendered"},"id":id,"name":run.names[index],
+        "image_id":image["id"],"wire":if index.is_multiple_of(2) {"independent_cli"} else {"literal_rendered"},
+        "init_configured":before["HostConfig"]["Init"],"readonly_configured":before["HostConfig"]["ReadonlyRootfs"],
+        "worker_pid":pid,"worker_ppid":ppid,"worker_state":state,"pid1_pid":1,
         "probe_path_mount":false,"write_exit":code,"write_effect":effect,"readback":readback,"started_at":started,
         "process_observed_at":process_at,"write_observed_at":write_at,"running_after_at":observed_at,
-        "running_after":true,"restart_count":0,"cleanup":"absent"})
+        "running_after":true,"restart_count":0,"cleanup":"absent"});
+    (record, [observation_started, observation_finished])
 }
 
 #[test]
-#[ignore = "unregistered preparation; requires reviewed bound outer cleanup owner and exact native harness"]
+#[ignore = "requires reviewed bound outer cleanup owner and exact native harness"]
 fn live_runtime_filesystem_matches_engine() {
     let target = ProofTarget::new_for("NATIVE_RUNTIME_FILESYSTEM_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(
         "NATIVE_RUNTIME_FILESYSTEM_CANDIDATE_SHA",
         "NATIVE_RUNTIME_FILESYSTEM_DEADLINE_EPOCH",
     );
+    let started = Instant::now();
     run.names = CASES
         .into_iter()
-        .flat_map(|(case, _)| {
+        .flat_map(|(case, _, _)| {
             ["oracle", "rendered"].map(|role| format!("dl-runtime-{}-{case}-{role}", run.run))
         })
         .collect();
-    run.ids = vec![None; 6];
-    run.attempted = vec![false; 6];
-    // Proposed inherited #114 seam: it authenticates outer ID/owner/storage and
-    // the harness terminal owner token before any attempted mutation is marked.
+    run.ids = vec![None; SLOTS];
+    run.attempted = vec![false; SLOTS];
+    let backend = source_outer_backend();
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
+    // Authenticate outer ID/owner/storage before marking attempted mutations.
     let owner = BoundOuterCleanupOwner::bind(&run);
+    let mut retirement_uncertain = false;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_context");
         let outer = owner.snapshot.clone();
@@ -364,42 +404,195 @@ fn live_runtime_filesystem_matches_engine() {
             scope: scope.clone(),
         })
         .collect();
-        let mut cases = Vec::new();
-        for (case, (name, flag)) in CASES.into_iter().enumerate() {
-            eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_effects");
-            let containers = [
-                observe(&mut run, 2 * case, &image),
-                observe(&mut run, 2 * case + 1, &image),
-            ];
-            cases.push(json!({"case":name,"authored_init":flag,"authored_readonly":flag,"containers":containers}));
+        let context_calls = (if run.lane.starts_with("debian11-") {
+            9
+        } else {
+            8
+        }) + backend.snapshot_extra_calls();
+        assert_eq!(run.calls.get(), context_calls);
+        eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_effects");
+        let mut slots = Vec::with_capacity(SLOTS);
+        for index in 0..RETIRE_SLOTS {
+            slots.push(observe(&mut run, index, &image, started));
         }
-        (outer, daemon_uid, image, cases)
+        // All observations are from the current fixture alone. We can retire
+        // seven exact slots before starting more, including the first mixed
+        // cell's CLI slot, while keeping their names and IDs bound.
+        eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_retire");
+        retirement_uncertain = true;
+        let before = (run.calls.get(), run.bytes.get());
+        run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkRetirement);
+        let retirement_started = started.elapsed().as_nanos();
+        assert!(
+            cleanup_range(&mut run, 0..RETIRE_SLOTS).0 == CleanupDisposition::VerifiedAbsent,
+            "runtime work retirement requires verified absence"
+        );
+        let retirement_finished = started.elapsed().as_nanos();
+        let retirement_bytes = run.bytes.get() - before.1;
+        assert!(
+            run.calls.get() - before.0 == RETIRE_CALLS
+                && (1..=RETIRE_CALLS * CLEANUP_ENVELOPE).contains(&retirement_bytes),
+            "exact bounded work retirement"
+        );
+        run.attempted[..RETIRE_SLOTS].fill(false);
+        run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
+        retirement_uncertain = false;
+        eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_effects");
+        for index in RETIRE_SLOTS..SLOTS {
+            slots.push(observe(&mut run, index, &image, started));
+        }
+        assert_eq!(
+            run.calls.get(),
+            context_calls + SLOTS * OBSERVE_CALLS + RETIRE_CALLS
+        );
+        assert!(
+            backend.final_snapshot_room(run.calls.get(), run.bytes.get(), 2),
+            "runtime work leaves both final ordinary read envelopes"
+        );
+        let (slots, observation_offsets): (Vec<_>, Vec<_>) = slots.into_iter().unzip();
+        let (pairs, unpaired) = slots.as_chunks::<2>();
+        assert!(unpaired.is_empty() && pairs.len() == CASES.len());
+        let cases: Vec<_> = CASES.into_iter().zip(pairs).map(
+            |((name, init, readonly), containers)| {
+                json!({"case":name,"authored_init":init,"authored_readonly":readonly,"containers":containers})
+            }
+        ).collect();
+        run.finish_borrowed_work();
+        (
+            outer,
+            daemon_uid,
+            image,
+            cases,
+            retirement_bytes,
+            [retirement_started, retirement_finished],
+            observation_offsets,
+        )
     }));
-    // Exactly the inherited #114 one-pass ledger and terminal handoff. Never
-    // call HealthRun::cleanup, create a second retry owner or let unsafe Drop
-    // retry inner mutation after transport/ownership uncertainty.
+    let (before_calls, before_bytes) = (run.calls.get(), run.bytes.get());
+    let cleanup_started = Instant::now();
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(cleanup_started));
+    // An uncertain retirement goes directly to the outer owner. Other failures
+    // get the same one-pass terminal ledger over still-attempted slots.
     eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_cleanup");
-    let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
-        .unwrap_or(CleanupDisposition::OuterTeardownRequired);
+    let disposition = if retirement_uncertain {
+        CleanupDisposition::OuterTeardownRequired
+    } else {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
+            .unwrap_or(CleanupDisposition::OuterTeardownRequired)
+    };
     terminal_cleanup(&mut run, &owner, disposition);
-    let (outer, daemon_uid, image, cases) = require_verified_result(result, disposition);
+    let (
+        outer,
+        daemon_uid,
+        image,
+        cases,
+        retirement_bytes,
+        retirement_offsets,
+        observation_offsets,
+    ) = require_verified_result(result, disposition);
+    assert!(
+        cleanup_started <= BorrowedOwnerPhase::Work.cutoff(run.deadline, false),
+        "completed work and terminal transition fit the reserved deadline"
+    );
+    let final_started = Instant::now();
+    let (cleanup_calls, cleanup_bytes) =
+        run.begin_borrowed_final(final_started, before_calls, before_bytes);
+    assert_eq!(cleanup_calls, TERMINAL_CALLS);
+    let final_calls_at = run.calls.get();
+    let final_bytes_at = run.bytes.get();
     assert!(
         !run.image_attempted && run.derived_id.is_none(),
         "borrowed image never owned"
     );
     assert_eq!(image_snapshot(&run), image);
     assert_eq!(outer_context(&run), outer);
-    let proof = json!({"schema_version":1,"contract":CONTRACT,"context":{
+    assert_eq!(
+        run.calls.get() - final_calls_at,
+        2 + backend.snapshot_extra_calls()
+    );
+    let finished = Instant::now();
+    let final_cutoff = run.borrowed_final_cutoff();
+    assert!(
+        finished < final_cutoff,
+        "final authenticated reads meet the cutoff"
+    );
+    let proof = json!({"schema_version":2,"contract":CONTRACT,"context":{
         "candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":run.engine,
         "rendering_api":run.api,"acquisition_api":if run.lane.starts_with("debian11-") {"1.41"} else {"1.49"},
         "mode":if run.mode == DaemonMode::Rootless {"rootless"} else {"rootful"},
         "docker_package":if run.lane.starts_with("debian11-") {"20.10.5+dfsg1-1+deb11u2"} else {""},
         "fixture_image":run.base,"daemon_uid":daemon_uid,"outer":outer},
         "capability_admission":[],"catalogue_admission":false,"init_effect_scope":"pid1_indirection_only",
+        "rootfs_probe_path":"/dockerlens-rootfs-canary","cli_api":run.api,
         "borrowed_image":{"id":image["id"],"identity":"unchanged","removal":"not_owned"},"cases":cases,
+        "accounting":{"before_cleanup_calls":before_calls,"before_cleanup_bytes":before_bytes,
+            "retirement_calls":RETIRE_CALLS,"retirement_bytes":retirement_bytes,
+            "cleanup_calls":cleanup_calls,"cleanup_bytes":cleanup_bytes,
+            "final_calls":run.calls.get()-final_calls_at,"final_bytes":run.bytes.get()-final_bytes_at,
+            "deadline_ns":(run.deadline-started).as_nanos(),"total_ns":(finished-started).as_nanos(),
+            "work_ns":(cleanup_started-started).as_nanos(),"cleanup_ns":(final_started-cleanup_started).as_nanos(),
+            "final_ns":(finished-final_started).as_nanos(),
+            "observation_offsets_ns":observation_offsets,"retirement_offsets_ns":retirement_offsets},
         "cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_evidence");
-    target.publish(&proof);
+    target.publish_before(&proof, final_cutoff);
+}
+
+#[test]
+fn runtime_wire_options_are_independent() {
+    let expected = [
+        (vec![], json!({})),
+        (
+            vec!["--init=false", "--read-only=false"],
+            json!({"Init":false,"ReadonlyRootfs":false}),
+        ),
+        (
+            vec!["--init=true", "--read-only=true"],
+            json!({"Init":true,"ReadonlyRootfs":true}),
+        ),
+        (vec!["--read-only=false"], json!({"ReadonlyRootfs":false})),
+        (vec!["--read-only=true"], json!({"ReadonlyRootfs":true})),
+        (vec!["--init=false"], json!({"Init":false})),
+        (
+            vec!["--init=false", "--read-only=true"],
+            json!({"Init":false,"ReadonlyRootfs":true}),
+        ),
+        (vec!["--init=true"], json!({"Init":true})),
+        (
+            vec!["--init=true", "--read-only=false"],
+            json!({"Init":true,"ReadonlyRootfs":false}),
+        ),
+    ];
+    assert_eq!(CASES.len(), expected.len());
+    for ((_, init, readonly), (flags, host)) in CASES.into_iter().zip(expected) {
+        let mut args = Vec::new();
+        append_cli_flags(&mut args, init, readonly);
+        assert_eq!(args, flags);
+        assert_eq!(literal_host_config(init, readonly), host);
+    }
+}
+
+#[test]
+fn runtime_work_retirement_preserves_terminal_reserve() {
+    let phase = BorrowedOwnerPhase::WorkRetirement;
+    let deadline = Instant::now() + Duration::from_secs(180);
+    assert_eq!(
+        phase.cutoff(deadline, true),
+        deadline - Duration::from_secs(68)
+    );
+    let ordinary_call_limit = MAX_CALLS - CLEANUP_CALLS;
+    let last_start_bytes = MAX_BYTES - CLEANUP_BYTES - CLEANUP_ENVELOPE;
+    assert!(phase.capture_room(ordinary_call_limit - 1, last_start_bytes, true));
+    assert!(!phase.capture_room(ordinary_call_limit, last_start_bytes, true));
+    assert!(!phase.capture_room(ordinary_call_limit - 1, last_start_bytes + 1, true));
+    assert!(!phase.capture_room(ordinary_call_limit - 1, last_start_bytes, false));
+    let hosted_debian_ordinary = 10 + SLOTS * OBSERVE_CALLS + RETIRE_CALLS + 3;
+    assert_eq!(
+        (RETIRE_CALLS, TERMINAL_CALLS, hosted_debian_ordinary),
+        (63, 99, 292)
+    );
+    const { assert!(TERMINAL_CALLS <= CLEANUP_CALLS) };
+    assert!(hosted_debian_ordinary + TERMINAL_CALLS <= MAX_CALLS);
 }
 
 #[test]

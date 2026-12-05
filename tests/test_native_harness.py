@@ -1,5 +1,7 @@
 """Fault injection for exact resource cleanup and ignored native test selection."""
 
+
+from native_timeout_support import TIMER, system_timer
 import json
 import os
 import re
@@ -10,15 +12,24 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
+from threading import Event
+from unittest import mock
+from test_native_pids_wiring import OrderedCaseTest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class NativeHarnessTests(unittest.TestCase):
+class NativeHarnessTests(OrderedCaseTest):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {"script_dir": str(ROOT / "scripts"),
+                                                      "native_outer_script_dir": str(ROOT / "scripts")}))
+
     def test_port_publication_is_independent_eleventh_mandatory_check_before_manifest(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
-        invocations = re.findall(r'^"\$\(dirname "\$0"\)/run-exact-native-test.sh" (\w+) (\w+)$',
+        invocations = re.findall(r'^[ \t]*"\$\(dirname "\$0"\)/run-exact-native-test.sh" (\w+) (\w+)$',
                                  source, re.MULTILINE)
         self.assertEqual(invocations, [
             ("native_capture", "live_engine_capture_decodes"),
@@ -40,6 +51,17 @@ class NativeHarnessTests(unittest.TestCase):
             ("native_lifecycle", "live_lifecycle_matches_engine"),
             ("native_runtime_filesystem", "live_runtime_filesystem_matches_engine"),
             ("native_tmpfs_effect", "live_tmpfs_effects_match_engine"),
+            ("native_health_start_interval_boundary", "live_health_start_interval_boundary_matches_engine"),
+            ("native_lifecycle_default_effect", "live_lifecycle_default_effects_match_engine"),
+            ("native_hostname", "live_hostname_matches_engine"),
+            ("native_command_clear", "live_command_clear_matches_engine"),
+            ("native_shm_size", "live_shm_size_effects_match_engine"),
+            ("native_supplementary_groups", "live_supplementary_groups_match_engine"),
+            ("native_kernel_settings", "live_kernel_settings_match_engine"),
+            ("native_pids", "live_pids_limits_and_effects_match_engine"),
+            ("native_nofile", "live_nofile_limits_and_effects_match_engine"),
+            ("native_device_mapping", "live_device_mapping_matches_engine"),
+            ("native_memory", "live_memory_limits_and_effects_match_engine"), ("native_capabilities", "live_named_capabilities_match_engine"), ("native_logging", "live_logging_matches_engine"),
         ])
         self.assertLess(source.index('native_port live_port_publications_match_engine'),
                         source.index('python3 "$script_dir/native-evidence.py"'))
@@ -133,9 +155,6 @@ fi
             root = Path(directory)
             self._tool(root, "sudo", '#!/bin/sh\nprintf "%s\\n" "$*" > "$FAKE_SUDO_ARGS"\n'
                        '[ "$1" = -n ] || exit 42\nshift\nexec "$@"\n')
-            self._tool(root, "timeout", '#!/bin/sh\nprintf "%s\\n" "$*" > "$FAKE_TIMEOUT_ARGS"\n'
-                       '[ "$1" = --signal=TERM ] && [ "$2" = --kill-after=2s ] '
-                       '&& [ "$3" = 8s ] || exit 43\nshift 3\nexec "$@"\n')
             self._tool(root, "podman", '#!/bin/sh\nprintf "%s\\n" "$*"\n'
                        'echo "private-canary native failure" >&2\n')
             env = os.environ.copy()
@@ -146,7 +165,7 @@ fi
                     (root / "sudo-args").unlink(missing_ok=True)
                     prefix = "sudo -n podman" if elevated else "podman"
                     result = subprocess.run(
-                        ["bash", "-c", f"podman_cmd=({prefix})\n" + helpers
+                        ["bash", "-c", f"script_dir={str(ROOT / 'scripts')!r};podman_cmd=({prefix})\n" + helpers
                          + "cleanup_podman inspect exact-task-name\n"],
                         env=env, capture_output=True, text=True, timeout=5, check=False,
                     )
@@ -157,12 +176,9 @@ fi
                     if elevated:
                         self.assertEqual(
                             (root / "sudo-args").read_text().strip(),
-                            "-n timeout --signal=TERM --kill-after=2s 8s podman inspect exact-task-name",
+                            f"-n {system_timer()} --signal=TERM --kill-after=2s 8s podman inspect exact-task-name",
                         )
-                    self.assertEqual(
-                        (root / "timeout-args").read_text().strip(),
-                        "--signal=TERM --kill-after=2s 8s podman inspect exact-task-name",
-                    )
+
 
     def test_cleanup_immediate_stop_preserves_ownership_and_absence_checks(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text(encoding="utf-8")
@@ -207,7 +223,7 @@ esac
 ''')
             env = os.environ.copy()
             env.update(PATH=f"{root}:{env['PATH']}", FAKE_RESOURCE=str(root / "resource"),
-                       FAKE_REMOVE_ARGS=str(root / "remove-args"), FAKE_ID="a" * 64)
+                       FAKE_REMOVE_ARGS=str(root / "remove-args"), FAKE_ID="a" * 64, FAKE_CLIENT_BOUND="8")
             for mode, original in (
                 ("success", False), ("success", True), ("query_error", False),
                 ("mismatched_owner", False), ("remove_error", False),
@@ -296,11 +312,11 @@ if [[ $1 == rm || ${2:-} == rm ]]; then
 else exit 50; fi
 ''')
             env = os.environ.copy()
-            env.update(PATH=f"{root}:{env['PATH']}", FAKE_STATE=str(root),
+            env.update(PATH=f"{root}:{env['PATH']}", FAKE_STATE=str(root), TMPDIR=str(root),
                        FAKE_OUTER_ID="a" * 64, FAKE_SIDECAR_ID="b" * 64)
             for mode in ("success", "container_leftover", "network_error"):
                 with self.subTest(mode=mode), tempfile.TemporaryDirectory(
-                    prefix="dockerlens-native.", dir=env.get("TMPDIR") or "/tmp",
+                    prefix="dockerlens-native.", dir=root,
                 ) as temporary:
                     for role in ("container", "sidecar", "network", "volume"):
                         (root / role).touch()
@@ -842,11 +858,16 @@ else exit 50; fi
 
     def test_outer_ipv4_diagnostics_are_closed_for_each_rejection(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text(encoding="utf-8")
+        runtime = (ROOT / "scripts/native-outer-runtime.sh").read_text(encoding="utf-8")
+        command = runtime.split("native_outer_command() {", 1)[1].split("\n}\n", 1)[0]
         helper = source.split("validated_outer_ipv4() {", 1)[1].split(
             "\n}\nsidecar_setup_failed()", 1
         )[0]
         network = "dl-native-net-fixture"
-        valid = {network: {"IPAddress": "10.89.0.2"}}
+        valid = {network: {"IPAddress": "10.89.0.2", "NetworkID": "a" * 64, "IPPrefixLen": 24}}
+        pool = {"schema_version": 1, "kind": "test-only-outer-network-topology", "candidate": "c" * 40,
+                "run": "fixture", "backend": "podman", "network": {"id": "a" * 64, "name": network,
+                "driver": "bridge", "scope": None, "ipam_driver": "host-local", "ipv4_pools": ["10.89.0.0/24"]}}
         fixtures = (
             ('{"private-canary":', "json_shape", "0"),
             (json.dumps([]), "json_shape", "0"),
@@ -856,10 +877,16 @@ else exit 50; fi
             (json.dumps({network: {"IPAddress": "private-canary"}}), "ipv4_malformed", "0"),
             (json.dumps({network: {"IPAddress": 173604866}}), "ipv4_malformed", "0"),
             (json.dumps({network: {"IPAddress": "8.8.8.8"}}), "ipv4_nonprivate", "0"),
+            (json.dumps({network: valid[network] | {"NetworkID": "b" * 64}}), "network_pool", "0"),
+            (json.dumps({network: valid[network] | {"IPPrefixLen": 16}}), "network_pool", "0"),
+            (json.dumps({network: valid[network] | {"IPAddress": "10.90.0.2"}}), "network_pool", "0"),
             (json.dumps(valid), "inspect_failed", "42"),
             ("private-canary" * 300, "output_limit", "0"),
         )
         with tempfile.TemporaryDirectory() as directory:
+            for tool, target in (("bash", "/bin/bash"), ("python3", sys.executable),
+                                 ("timeout", TIMER)):
+                (Path(directory) / tool).symlink_to(target)
             fake = Path(directory) / "podman"
             fake.write_text(
                 '#!/usr/bin/env bash\nprintf %s "$FAKE_NETWORKS"\nexit "$FAKE_PODMAN_STATUS"\n',
@@ -868,6 +895,10 @@ else exit 50; fi
             fake.chmod(0o755)
             script = (
                 'podman_cmd=("$FAKE_PODMAN")\n'
+                'native_outer_cmd=("${podman_cmd[@]}")\n'
+                f'native_outer_command() {{{command}\n}}\n'
+                'diagnose_native_startup() { :; }\n'
+                f'script_dir={str(ROOT / "scripts")!r}\nrun_id=fixture\nNATIVE_IDENTITY_CANDIDATE_SHA={"c" * 40}\n'
                 f'outer_network={network}\n'
                 f'validated_outer_ipv4() {{{helper}\n}}\n'
                 'validated_outer_ipv4 "$FAKE_ROLE" dl-native-fixture\n'
@@ -875,11 +906,12 @@ else exit 50; fi
             for role in ("sidecar", "daemon"):
                 for networks, category, status in fixtures:
                     with self.subTest(role=role, category=category, status=status):
-                        env = os.environ.copy()
+                        env = {"PATH": directory, "native_outer_script_dir": str(ROOT / "scripts")}
                         env.update(FAKE_PODMAN=str(fake), FAKE_ROLE=role,
-                                   FAKE_NETWORKS=networks, FAKE_PODMAN_STATUS=status)
+                                   FAKE_NETWORKS=networks, FAKE_PODMAN_STATUS=status,
+                                   outer_network_projection=json.dumps(pool))
                         result = subprocess.run(
-                            ["bash", "-c", script], env=env, capture_output=True,
+                            ["/bin/bash", "-c", script], env=env, capture_output=True,
                             text=True, timeout=15, check=False,
                         )
                         self.assertNotEqual(result.returncode, 0)
@@ -889,11 +921,12 @@ else exit 50; fi
                             f"DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=attachment role={role} category={category}",
                         )
                         self.assertNotIn("private-canary", result.stderr)
-            env = os.environ.copy()
+            env = {"PATH": directory, "native_outer_script_dir": str(ROOT / "scripts")}
             env.update(FAKE_PODMAN=str(fake), FAKE_ROLE="sidecar",
-                       FAKE_NETWORKS=json.dumps(valid), FAKE_PODMAN_STATUS="0")
+                       FAKE_NETWORKS=json.dumps(valid), FAKE_PODMAN_STATUS="0",
+                       outer_network_projection=json.dumps(pool))
             result = subprocess.run(
-                ["bash", "-c", script], env=env, capture_output=True,
+                ["/bin/bash", "-c", script], env=env, capture_output=True,
                 text=True, timeout=15, check=False,
             )
             self.assertEqual(result.returncode, 0)
@@ -1444,31 +1477,77 @@ fi
             self.assertIn("DOCKERLENS_NATIVE_ERROR: selection", result.stderr)
             self.assertNotIn("private", result.stdout + result.stderr)
 
-    def test_vfs_launch_argument_is_isolated_to_debian_rootless(self) -> None:
-        source = (ROOT / "scripts/native-conformance.sh").read_text()
-        block = "start=(/usr/local/bin/start-dockerd" + source.split(
-            "start=(/usr/local/bin/start-dockerd", 1
-        )[1].split("\nrun_flags=", 1)[0]
-        for lane in (
-            "debian11-rootful",
-            "debian11-rootless",
-            "upstream-rootful",
-            "upstream-rootless",
-        ):
-            with self.subTest(lane=lane):
-                result = subprocess.run(
-                    ["bash", "-c", "set -euo pipefail\nlane=$1\n" + block
-                     + '\nprintf \'%s\\n\' "${start[@]}"\n', "launch-args", lane],
-                    capture_output=True, text=True, timeout=5, check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                expected = [
-                    "/usr/local/bin/start-dockerd",
-                    "--host=unix:///dockerlens-native/docker.sock",
-                ]
-                if lane == "debian11-rootless":
-                    expected.append("--storage-driver=vfs")
-                self.assertEqual(result.stdout.splitlines(), expected)
+    def test_guest_daemon_launch_arguments_stay_lane_specific(self) -> None:
+        runtime = ROOT / "scripts/native-outer-runtime.sh"
+        # The CLI arguments are NUL-framed so the guest program remains one
+        # argument. The recorder does not invoke an outer runtime.
+        recorder = r'''set -euo pipefail
+source "$1"
+native_outer_engine=$2
+native_outer_directory=$4
+native_outer_script_dir=$5
+exec 3>&1
+native_outer_command() { printf '%s\0' "$@" >&3; }
+python3() {
+  [[ $# == 3 && $1 == "$native_outer_script_dir/native-outer-observation.py" &&
+     $2 == created-cid && $3 == "$native_outer_directory/outer-create.cid" ]]
+  printf '%064d\n' 0
+}
+declare -A held=([name]=owned [run]=run [lane]="$3"
+  [owner_key]=io.dockerlens.native-run [network]=owned-net [volume]=owned-data
+  [socket_dir]="$4/socket" [guest_dir]=/dockerlens-native
+  [image]="$6" [log_path]="$4/daemon.log")
+native_outer_create_daemon held'''
+        source = runtime.read_text()
+        bootstrap = source.split("<<'DOCKERLENS_DOMAIN_BOOTSTRAP'\n", 1)[1].split(
+            "\nDOCKERLENS_DOMAIN_BOOTSTRAP", 1
+        )[0]
+        self.assertIn("\n", bootstrap)
+        image = "example.invalid/engine:1@sha256:" + "a" * 64
+        for backend in ("podman", "docker"):
+            for lane in ("debian11-rootful", "debian11-rootless",
+                         "upstream-rootful", "upstream-rootless"):
+                with self.subTest(backend=backend, lane=lane), tempfile.TemporaryDirectory() as owned:
+                    result = subprocess.run(
+                        ["bash", "-c", recorder, "launch-args", str(runtime), backend,
+                         lane, owned, str(ROOT / "scripts"), image],
+                        capture_output=True, timeout=5, check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    argv, separator, cid = result.stdout.rpartition(b"\0")
+                    self.assertEqual((separator, cid, result.stderr), (b"\0", b"0" * 64 + b"\n", b""))
+                    expected = [
+                        "120", "run", "--pull=never", "-d", "--name", "owned",
+                        "--cidfile", f"{owned}/outer-create.cid",
+                        "--label", "io.dockerlens.native-run=run", "--network", "owned-net",
+                        "--privileged", "--pids-limit=512", "--memory=4g",
+                    ]
+                    if lane in ("debian11-rootful", "upstream-rootful"):
+                        expected.append("--cgroupns=private")
+                    if lane == "debian11-rootless":
+                        expected.extend(("--oom-score-adj=0", "--security-opt", "apparmor=unconfined"))
+                    destination = "/home/docker/.local/share/docker" if lane.endswith("-rootless") else "/var/lib/docker"
+                    mount = "owned-data:" + destination
+                    if backend == "podman":
+                        expected.extend(("--cgroup-conf=memory.swap.max=0",
+                                         "--image-volume=ignore", "--log-driver=k8s-file",
+                                         "--log-opt", f"path={owned}/daemon.log", "--log-opt",
+                                         "max-size=1048576", "--cpus=2"))
+                        mount += ":U,suid,dev" if lane == "debian11-rootless" else ":U"
+                    else:
+                        expected.extend(("--memory-swap=4g",
+                                         "--cpu-period=100000", "--cpu-quota=200000",
+                                         "--log-driver=json-file", "--log-opt", "max-size=1m",
+                                         "--log-opt", "max-file=1"))
+                    expected.extend(("--volume", mount, "--volume", f"{owned}/socket:/dockerlens-native", image))
+                    if lane in ("debian11-rootful", "upstream-rootful"):
+                        expected.extend(("/bin/sh", "-c", bootstrap, "dl-native-domain"))
+                    expected.extend(("/usr/local/bin/start-dockerd", "--host=unix:///dockerlens-native/docker.sock"))
+                    if lane == "debian11-rootless":
+                        expected.append("--storage-driver=vfs")
+                    if lane == "upstream-rootful":
+                        expected.extend(("--feature", "time-namespaces=false"))
+                    self.assertEqual(argv.decode().split("\0"), expected)
 
     def test_vfs_driver_evidence_is_positive_only_for_debian_rootless(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
@@ -1512,14 +1591,16 @@ fi
             ("debian11-rootless", "", 0, False),
             ("upstream-rootless", "", 42, True),
         ):
-            with self.subTest(lane=lane, mountinfo=mountinfo, status=status):
+            with self.subTest(lane=lane, mountinfo=mountinfo, status=status), tempfile.TemporaryDirectory() as temporary:
+                child = Path(temporary) / "unused"
+                child.write_text('#!/bin/sh\nprintf \"%s\\n\" \"$TEST_MOUNTINFO\"\necho protected-secret >&2\nexit \"$TEST_STATUS\"\n')
+                child.chmod(0o700)
                 env = os.environ.copy()
+                env["PATH"] = temporary + os.pathsep + env["PATH"]
                 env.update(lane=lane, script_dir=str(ROOT / "scripts"),
                            TEST_MOUNTINFO=mountinfo, TEST_STATUS=str(status))
                 result = subprocess.run(
                     ["bash", "-c", "set -euo pipefail\n"
-                     "timeout() { printf '%s\\n' \"$TEST_MOUNTINFO\"; "
-                     "echo protected-secret >&2; return \"$TEST_STATUS\"; }\n"
                      "podman_cmd=(unused)\ncontainer=synthetic\n" + block
                      + "\nprintf 'native-work-admitted'\n"],
                     env=env, capture_output=True, text=True, timeout=5, check=False,
@@ -1542,23 +1623,25 @@ fi
         source = (ROOT / "scripts/native-conformance.sh").read_text(encoding="utf-8")
         fixture = source.split(
             "# A random directory, two containers, network, and volume belong to this lane.", 1
-        )[1].split("\nwatchdog_pid=", 1)[0]
+        )[1].split("\nnative_outer_select ", 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
             env = os.environ.copy()
             env["TMPDIR"] = temporary
+            env["script_dir"] = str(ROOT / "scripts")
+            # Observe the live fixture before the production EXIT trap removes it.
             result = subprocess.run(
                 ["bash", "-c", "set -euo pipefail\numask 077\n" + fixture
-                 + "\nprintf '%s\\n' \"$run_dir\""],
+                 + '\nprintf "%s\\n" "$run_dir"\n'
+                 + 'stat -Lc "%a" -- "$run_dir" "$socket_dir" "$socket_dir/native-bind" '
+                   '"$socket_dir/native-bind/canary" "$socket_dir/native-bind/index.html"\n'],
                 env=env, capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            run_dir = Path(result.stdout.strip())
-            bind = run_dir / "socket/native-bind"
-            self.assertEqual(stat.S_IMODE(run_dir.stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE((run_dir / "socket").stat().st_mode), 0o777)
-            self.assertEqual(stat.S_IMODE(bind.stat().st_mode), 0o777)
-            self.assertEqual(stat.S_IMODE((bind / "canary").stat().st_mode), 0o644)
-            self.assertEqual(stat.S_IMODE((bind / "index.html").stat().st_mode), 0o644)
+            directory, *modes = result.stdout.splitlines()
+            run_dir = Path(directory)
+            self.assertEqual(run_dir.parent, Path(temporary))
+            self.assertEqual(modes, ["700", "777", "777", "644", "644"])
+            self.assertFalse(os.path.lexists(run_dir))
 
     def test_runtime_package_versions_are_allowlisted(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
@@ -1731,9 +1814,39 @@ esac
                         self.assertFalse((state / "error_inspected-bridge").exists())
 
     def test_owned_resources_are_cleaned_after_early_failures(self) -> None:
+        self._check_owned_resources_are_cleaned_after_early_failures()
+
+    def test_cleanup_fixtures_ignore_inherited_native_candidate_context(self) -> None:
+        inherited = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_ACTIONS": "true",
+            "RUNNER_ENVIRONMENT": "github-hosted",
+            "RUNNER_OS": "Linux",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REPOSITORY": "Strukturpiloten/docker-lens",
+            "GITHUB_WORKFLOW_REF": (
+                "Strukturpiloten/docker-lens/.github/workflows/"
+                "native-validation.yml@refs/heads/main"
+            ),
+            "GITHUB_JOB": "candidate",
+            "GITHUB_RUN_ID": "39879541371",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "ImageOS": "ubuntu24",
+        }
+        with mock.patch.dict(os.environ, inherited, clear=True):
+            self._check_owned_resources_are_cleaned_after_early_failures((
+                ("upstream-rootless", "run"),
+                ("upstream-rootless", "volume_remains"),
+                ("upstream-rootless", "volume_inspect_partial"),
+                ("upstream-rootless", "network_remains"),
+            ))
+
+    def _check_owned_resources_are_cleaned_after_early_failures(self, cases=None) -> None:
         fake_podman = """#!/usr/bin/env bash
 set -eu
 state=$FAKE_NATIVE_STATE
+[[ ${1:-} != --remote=false ]] || shift
 command=$1; shift
 case "$command" in
   info)
@@ -1761,8 +1874,12 @@ case "$command" in
  [[ $FAKE_NATIVE_FAULT == network_create ]] && exit 42
  echo "$name" ;;
  inspect) for name; do :; done
- echo "$name" | sed 's/^dl-native-net-//'
- [[ $FAKE_NATIVE_FAULT == network_inspect_partial ]] && exit 42
+ if [[ $* == *'{{json .}}'* ]]; then
+  printf '{"id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","name":"%s","driver":"bridge","labels":{"io.dockerlens.native-run":"%s"},"subnets":[{"subnet":"10.88.0.0/24","gateway":"10.88.0.1"}],"ipam_options":{"driver":"host-local"}}\n' "$name" "${name#dl-native-net-}"
+ else
+  echo "$name" | sed 's/^dl-native-net-//'
+  [[ $FAKE_NATIVE_FAULT == network_inspect_partial ]] && exit 42
+ fi
  exit 0 ;;
  rm) for name; do :; done
  read -r expected < "$state/expected-network"
@@ -1787,7 +1904,10 @@ case "$command" in
         if [[ $* == *Labels* ]]; then
           for name; do :; done
           printf '%s|local|%s|2026-10-11T00:00:00Z|%s\n' "$name" "$state" "${name#dl-native-data-}"
-          [[ $FAKE_NATIVE_FAULT == volume_inspect_partial ]] && exit 42
+          if [[ $FAKE_NATIVE_FAULT == volume_inspect_partial ]]; then
+            touch "$state/volume_inspect_partial_reached"
+            exit 42
+          fi
           true
         else echo "$state"; fi ;;
       rm)
@@ -1799,10 +1919,20 @@ case "$command" in
       *) exit 4 ;;
     esac ;;
   pull) [[ $FAKE_NATIVE_FAULT != pull ]] ;;
+  image)
+    [[ $# == 4 && $1 == inspect && $2 == --format && $3 == '{{json .Config}}' ]] || exit 4
+    case "$4" in
+      ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:* |\\
+      ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:*@sha256:*) ;;
+      *) exit 4 ;;
+    esac
+    printf '%s\\n' '{"User":"0","Volumes":{"/home/docker/.local/share/docker":{}},"Entrypoint":null,"Cmd":["/usr/local/bin/start-conformance-systemd"],"StopSignal":"SIGRTMIN+3"}'
+    ;;
  run)
  prior=
  for item in "$@"; do
  if [[ $prior == --name ]]; then name=$item; fi
+      if [[ $prior == --cidfile ]]; then cidfile=$item; fi
  if [[ $item == path=* ]]; then log_path=${item#path=}; fi
  if [[ $item == *@sha256:* ]]; then daemon_image=$item; fi
  prior=$item
@@ -1815,7 +1945,12 @@ case "$command" in
      echo 'sh: syntax error private-canary' >&2
      exit 42
    fi
-   if [[ $FAKE_NATIVE_FAULT == cancel_after_sidecar ]]; then sleep 2; fi
+   if [[ $FAKE_NATIVE_FAULT == cancel_after_sidecar ]]; then
+     exec {cancel_fd}<>"$state/sidecar-release"
+     touch "$state/sidecar-awaiting-release"
+     read -r -t 5 release <&"$cancel_fd"
+     [[ $release == released ]]
+   fi
    printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
    if [[ $FAKE_NATIVE_FAULT == sidecar_identity_bad ]]; then printf '\n'; fi
  else
@@ -1827,6 +1962,7 @@ case "$command" in
      printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
      exit 42
    fi
+   printf '%s' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$cidfile"
    printf '%s\n' "$log_path" > "$state/daemon-log-path"
    printf '%s\n' "$daemon_image" > "$state/daemon-image"
    printf '1970-01-01T00:00:00.000000000Z stdout F private-startup-canary\n' >> "$log_path"
@@ -1890,7 +2026,7 @@ logs)
  if [[ $name == dl-native-egress-* ]]; then ip=10.88.0.2; else ip=10.88.0.3; fi
  if [[ $name == dl-native-egress-* && $FAKE_NATIVE_FAULT == sidecar_running_empty_ip ]]; then ip=; fi
  if [[ $name == dl-native-egress-* && $FAKE_NATIVE_FAULT == sidecar_exited_empty_ip ]]; then ip=; fi
- printf '{"%s":{"IPAddress":"%s"}}\n' "$network_name" "$ip"
+ printf '{"%s":{"IPAddress":"%s","NetworkID":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","IPPrefixLen":24}}\n' "$network_name" "$ip"
  elif [[ $* == *State.Running* ]]; then
  if [[ $FAKE_NATIVE_FAULT == sidecar_state_unavailable ]]; then exit 42; fi
     if [[ $FAKE_NATIVE_FAULT == sidecar_exited_empty_ip ||
@@ -1935,7 +2071,7 @@ logs)
   *) exit 4 ;;
 esac
 """
-        for lane, fault in (
+        selected_cases = cases or (
             ("debian11-rootful", "volume"),
             ("debian11-rootful", "pull"),
             ("debian11-rootful", "network_create"),
@@ -1976,199 +2112,365 @@ esac
             ("debian11-rootless", "sidecar_inspect_hang"),
             ("upstream-rootful", "network_inspect_partial"),
             ("upstream-rootless", "volume_inspect_partial"),
-        ):
-            with self.subTest(lane=lane, fault=fault), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                state = root / "state"
-                bin_dir = root / "bin"
-                state.mkdir()
-                (state / "foreign-resource").write_text("untouched")
-                bin_dir.mkdir()
-                self._tool(bin_dir, "sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n")
-                self._tool(bin_dir, "df",
-                           "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'"
-                           "\nprintf 'fake 100000000 1 100000000 1%% /tmp\n'\n")
-                self._tool(bin_dir, "podman", fake_podman)
-                # These cleanup fixtures do not test kernel preflight. Admit
-                # that single helper in the fake PATH, leaving every other
-                # Python helper on the real interpreter.
-                self._tool(bin_dir, "python3", "#!/bin/sh\n"
-                           "case \"$1\" in */native-bridge-prerequisite.py) "
-                           "echo DOCKERLENS_NATIVE_HOST_NETWORK:bridge_filter=ready; exit 0;; esac\n"
-                           "if [ \"${FAKE_NATIVE_FAULT:-}\" = sidecar_start_classifier_failure ] "
-                           "&& [ \"$1\" = -c ]; then "
-                           "echo private-canary; exit 87; fi\n"
-                           f'exec "{sys.executable}" "$@"\n')
-                env = os.environ.copy()
-                env.update(PATH=f"{bin_dir}:{env['PATH']}",
-                           FAKE_NATIVE_STATE=str(state), FAKE_NATIVE_FAULT=fault, TMPDIR=str(root))
-                command = ["bash", str(ROOT / "scripts/native-conformance.sh"), lane]
-                if fault == "cancel_after_sidecar":
-                    process = subprocess.Popen(
-                        command, env=env, stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, text=True,
-                    )
-                    deadline = time.monotonic() + 5
-                    while not (state / "sidecar").exists() and time.monotonic() < deadline:
-                        time.sleep(0.02)
-                    self.assertTrue((state / "sidecar").exists())
-                    process.terminate()
-                    stdout, stderr = process.communicate(timeout=15)
-                    result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
-                else:
-                    started = time.monotonic()
-                    result = subprocess.run(
-                        command, env=env, capture_output=True, text=True,
-                        timeout=25 if fault == "sidecar_inspect_hang" else 15,
-                        check=False,
-                    )
-                    if fault == "sidecar_inspect_hang":
-                        self.assertLess(time.monotonic() - started, 18)
-                self.assertNotEqual(result.returncode, 0)
-                if fault in ("unexpected_mount", "legacy_podman_json", "log_registration_id", "log_registration_digest", "log_registration_missing_digest", "log_registration_path"):
-                    observed = json.loads((state / "registration-observed.json").read_text())
-                    self.assertEqual(observed["status"], "registered" if fault in ("unexpected_mount", "legacy_podman_json") else "prepared")
-                    self.assertIn("outer container has unexpected image or data-root volumes", result.stderr)
-                    self.assertFalse((state / "go-field-projection-rejected").exists())
-                container_unverified = fault in (
-                    "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
-                    "sidecar_identity_bad", "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial",
-                    "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang",
-                )
-                self.assertEqual((state / "volume").exists(), container_unverified or fault in (
-                    "volume", "volume_remains", "volume_inspect_partial", "volume_query_error"))
-                self.assertEqual((state / "container").exists(), fault in (
-                    "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial"))
-                self.assertEqual((state / "sidecar").exists(), fault in (
-                    "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
-                    "sidecar_identity_bad", "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang"))
-                self.assertEqual((state / "network").exists(), container_unverified or fault in (
-                    "network_create", "network_query_error", "network_remains", "network_inspect_partial"))
-                self.assertEqual((state / "foreign-resource").read_text(), "untouched")
-                if fault == "container_remains":
-                    self.assertTrue((state / "container_removal_attempted").exists())
-                if fault == "volume_remains":
-                    self.assertTrue((state / "volume_removal_attempted").exists())
-                if fault == "sidecar_remains":
-                    self.assertTrue((state / "sidecar_removal_attempted").exists())
-                if fault == "network_remains":
-                    self.assertTrue((state / "network_removal_attempted").exists())
-                if fault == "container_query_error":
-                    self.assertIn("role=container operation=retain category=presence_unknown", result.stderr)
-                if fault == "volume_query_error":
-                    self.assertIn("role=volume operation=retain category=presence_unknown", result.stderr)
-                if fault == "container_remains":
-                    self.assertIn("role=container operation=retain category=readback_unknown", result.stderr)
-                if fault == "volume_remains":
-                    self.assertIn("role=volume operation=retain category=readback_unknown", result.stderr)
-                if fault == "sidecar_remains":
-                    self.assertIn("role=sidecar operation=retain category=readback_unknown", result.stderr)
-                if fault == "sidecar_inspect_hang":
-                    self.assertIn("role=sidecar operation=retain category=identity_unknown", result.stderr)
-                    self.assertFalse((state / "sidecar_removal_attempted").exists())
-                    self.assertFalse((state / "network_removal_attempted").exists())
-                    self.assertFalse((state / "volume_removal_attempted").exists())
-                if fault == "network_remains":
-                    self.assertIn("role=network operation=retain category=readback_unknown", result.stderr)
-                for role in ("container", "sidecar", "network", "volume"):
-                    if fault == f"{role}_inspect_partial":
-                        category = "identity_unbound" if role == "volume" else "identity_unknown"
-                        self.assertIn(f"role={role} operation=retain category={category}", result.stderr)
-                        self.assertFalse((state / f"{role}_removal_attempted").exists())
-                    if fault == f"{role}_query_error":
-                        self.assertFalse((state / f"{role}_removal_attempted").exists())
-                if fault == "sidecar_health_dead":
-                    self.assertIn("DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_health", result.stderr)
-                if fault == "sidecar_health_race":
-                    self.assertTrue((state / "health-first").exists())
-                    self.assertNotIn("phase=sidecar_health", result.stderr)
-                if fault == "sidecar_exited_empty_ip":
-                    self.assertIn(
-                        "DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_state category=exited exit=nonzero",
-                        result.stderr,
-                    )
-                    self.assertNotIn("phase=attachment", result.stderr)
-                    self.assertFalse((state / "health-attempted").exists())
-                    self.assertIn("phase=sidecar_failure category=applet_missing source=logs_query", result.stderr)
-                if fault == "sidecar_write_failed":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=write_failed",
-                        result.stderr,
-                    )
-                if fault == "sidecar_httpd_failed":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=unknown",
-                        result.stderr,
-                    )
-                if fault == "sidecar_conflicting_state_error":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=bind_error",
-                        result.stderr,
-                    )
-                    self.assertTrue((state / "state_error_inspected").exists())
-                if fault == "sidecar_logs_query_error":
-                    self.assertIn(
-                        "phase=sidecar_failure category=unknown source=none write_stage=unknown",
-                        result.stderr,
-                    )
-                if fault == "sidecar_state_error_field":
-                    self.assertIn(
-                        "phase=sidecar_failure category=bind_error source=state_error write_stage=unknown httpd_stage=unknown state_error=bind_error",
-                        result.stderr,
-                    )
-                    self.assertFalse((state / "health-attempted").exists())
-                if fault == "sidecar_start":
-                    self.assertIn("phase=sidecar_failure category=shell_error", result.stderr)
-                if fault == "sidecar_start_classifier_failure":
-                    self.assertIn("phase=sidecar_failure category=unknown", result.stderr)
-                    self.assertIn("phase=sidecar_start", result.stderr)
-                    self.assertTrue((state / "sidecar").exists())
-                    self.assertFalse((state / "sidecar_removal_attempted").exists())
-                self.assertNotIn("private-canary", result.stdout + result.stderr)
-                if fault == "sidecar_running_empty_ip":
-                    self.assertTrue((state / "health-attempted").exists())
-                    self.assertIn(
-                        "phase=attachment role=sidecar category=ipv4_missing",
-                        result.stderr,
-                    )
-                if fault == "sidecar_state_unavailable":
-                    self.assertIn(
-                        "phase=sidecar_state category=inspect_failed exit=unavailable",
-                        result.stderr,
-                    )
-                    self.assertFalse((state / "health-attempted").exists())
-                if (state / "sidecar-run-args").exists():
-                    sidecar_args = (state / "sidecar-run-args").read_text()
-                    self.assertIn("--network dl-native-net-", sidecar_args)
-                    self.assertIn("--user=65534:65534", sidecar_args)
-                    self.assertIn("--cap-drop=all", sidecar_args)
-                    self.assertIn("--security-opt no-new-privileges", sidecar_args)
-                    self.assertIn("--pids-limit=64", sidecar_args)
-                    self.assertIn("--memory=128m", sidecar_args)
-                if (state / "run-args").exists():
-                    args = (state / "run-args").read_text()
-                    self.assertIn("--image-volume=ignore", args)
-                    self.assertEqual("--security-opt apparmor=unconfined" in args,
-                                     lane == "debian11-rootless")
-                    self.assertEqual("--oom-score-adj=0" in args, lane == "debian11-rootless")
-                    self.assertEqual("--storage-driver=vfs" in args,
-                                     lane == "debian11-rootless")
-                    self.assertIn("/usr/local/bin/start-dockerd", args)
-                    self.assertIn("--host=unix:///dockerlens-native/docker.sock", args)
-                    self.assertIn(":/dockerlens-native", args)
-                    expected_store = (
-                        "/home/docker/.local/share/docker:U,suid,dev"
-                        if lane == "debian11-rootless"
-                        else "/home/docker/.local/share/docker:U"
-                        if lane == "upstream-rootless"
-                        else "/var/lib/docker:U"
-                    )
-                    self.assertIn(expected_store, args)
-                    if fault == "unexpected_mount":
-                        self.assertIn("unexpected image or data-root volumes", result.stderr)
+        )
+
+        # Lexical owners drain admitted children before removing any fixture,
+        # including when unittest propagates an interrupt without doCleanups.
+        with ExitStack() as fixtures, ExitStack() as executors:
+            children = None
+            # Failfast retains the original stop-before-next-case boundary.
+            failfast = self.case_result is None or self.case_result.failfast
+            cleanup_workers = 4
+            serial_faults = {
+                "sidecar_health_dead", "sidecar_health_race",
+                "cancel_after_sidecar", "sidecar_inspect_hang",
+            }
+
+            def cleanup_if_remaining(lease):
+                if os.path.exists(lease.name):
+                    lease.cleanup()
+
+            def prepare_case(lane, fault):
+                fixture = fixtures.enter_context(ExitStack())
+                try:
+                    lease = tempfile.TemporaryDirectory()
+                    # Retry a failed disposal without losing its original
+                    # exception at the tagged context-exit observation point.
+                    fixture.callback(cleanup_if_remaining, lease)
+                    temporary = fixture.enter_context(lease)
+                    root = Path(temporary)
+                    state = root / "state"
+                    bin_dir = root / "bin"
+                    state.mkdir()
+                    if fault == "cancel_after_sidecar":
+                        os.mkfifo(state / "sidecar-release", 0o600)
+                    (state / "foreign-resource").write_text("untouched")
+                    bin_dir.mkdir()
+                    self._tool(bin_dir, "sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n")
+                    self._tool(bin_dir, "df",
+                               "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'"
+                               "\nprintf 'fake 100000000 1 100000000 1%% /tmp\n'\n")
+                    self._tool(bin_dir, "podman", fake_podman)
+                    # These cleanup fixtures do not test kernel preflight. Admit
+                    # that single helper in the fake PATH, leaving every other
+                    # Python helper on the real interpreter.
+                    self._tool(bin_dir, "python3", "#!/bin/sh\n"
+                               "case \"$1\" in */native-bridge-prerequisite.py) "
+                               "echo DOCKERLENS_NATIVE_HOST_NETWORK:bridge_filter=ready; exit 0;; esac\n"
+                               # Record the fake store handoff without chowning it. Image config
+                               # still passes through the real closed metadata validator.
+                               "case \"$1:$2\" in */native-outer-observation.py:prepare-data) "
+                               "[ \"$#\" = 6 ] && [ \"$3\" = \"$FAKE_NATIVE_STATE\" ] && "
+                               "[ \"$4\" = \"$FAKE_NATIVE_STATE\" ] && [ \"$6\" = rootless ] || exit 2; "
+                               "read -r volume < \"$FAKE_NATIVE_STATE/expected-volume\" && "
+                               "[ \"$5\" = \"$volume\" ] && "
+                               "touch \"$FAKE_NATIVE_STATE/data-prepared\"; exit $?;; esac\n"
+                               "if [ \"${FAKE_NATIVE_FAULT:-}\" = sidecar_start_classifier_failure ] "
+                               "&& [ \"$1\" = -c ]; then "
+                               "echo private-canary; exit 87; fi\n"
+                               f'exec "{sys.executable}" "$@"\n')
+                    # Keep the watchdog interval in its own shell. An external
+                    # sleeper would retain the captured pipes after that shell exits.
+                    # The private FIFO carries no data and read holds both ends.
+                    os.mkfifo(state / "watchdog-clock", 0o600)
+                    watchdog_fixture = root / "watchdog-clock.sh"
+                    watchdog_fixture.write_text("""sleep() {
+  if [[ ${FUNCNAME[1]:-} == watchdog && $# == 1 && $1 == 5 ]]; then
+    local unused status=0
+    read -r -t "$1" unused <> "$FAKE_NATIVE_STATE/watchdog-clock" || status=$?
+    # Bash reports this timeout as 128 + SIGALRM.
+    [[ $status == 142 ]]
+  else
+    command sleep "$@"
+  fi
+}
+""", encoding="utf-8")
+                    # This fake Podman fixture is local, not a native dispatch job.
+                    env = {
+                        "BASH_ENV": str(watchdog_fixture),
+                        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                        "FAKE_NATIVE_STATE": str(state),
+                        "FAKE_NATIVE_FAULT": fault,
+                        "TMPDIR": str(root),
+                    }
+                    command = ["bash", str(ROOT / "scripts/native-conformance.sh"), lane]
+                    return fixture, (root, state, command, env), None
+                except Exception:
+                    return fixture, None, sys.exc_info()
+
+            def scheduled_cases():
+                nonlocal children
+                pending = []
+                for index, (lane, fault) in enumerate(selected_cases):
+                    serial = index == 0 or failfast or cases is not None or fault in serial_faults
+                    if serial:
+                        while pending:
+                            yield pending.pop(0)
+                    fixture, prepared, error = prepare_case(lane, fault)
+                    future = None
+                    if error is None and not serial:
+                        try:
+                            if children is None:
+                                children = ThreadPoolExecutor(max_workers=cleanup_workers)
+                                executors.callback(children.shutdown, wait=True, cancel_futures=True)
+                                # Admit only inert work until every worker start is registered.
+                                release = Event()
+                                try:
+                                    starters = [children.submit(release.wait) for _ in range(cleanup_workers)]
+                                finally:
+                                    release.set()
+                                for starter in starters:
+                                    starter.result()
+                            command, env = prepared[-2:]
+                            future = children.submit(
+                                subprocess.run, command, env=env, capture_output=True,
+                                text=True, timeout=15, check=False,
+                            )
+                        except Exception:
+                            error = sys.exc_info()
+                            # submit may fail after admission. Settle even an
+                            # unreturned work item before observing/disposal.
+                            if children is not None:
+                                children.shutdown(wait=True)
+                                children = None
+                    pending.append((lane, fault, fixture, prepared, future, error))
+                    if serial or error is not None:
+                        while pending:
+                            yield pending.pop(0)
+                    elif len(pending) == cleanup_workers:
+                        yield pending.pop(0)
+                while pending:
+                    yield pending.pop(0)
+
+            for lane, fault, fixture, prepared, future, error in scheduled_cases():
+                with self.subTest(lane=lane, fault=fault):
+                    if future is not None:
+                        try:
+                            result = future.result()
+                        except Exception:
+                            error = sys.exc_info()
+                            if not future.done():
+                                children.shutdown(wait=True)
+                                children = None
+                    # An interrupted future wait has not entered this context:
+                    # the outer owner keeps its directory until executor drain.
+                    with fixture:
+                        if error is not None:
+                            raise error[1].with_traceback(error[2])
+                        root, state, command, env = prepared
+                        if future is None:
+                            if fault == "cancel_after_sidecar":
+                                with subprocess.Popen(
+                                    command, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True,
+                                ) as process:
+                                    try:
+                                        deadline = time.monotonic() + 5
+                                        waiting = state / "sidecar-awaiting-release"
+                                        while not waiting.exists() and time.monotonic() < deadline:
+                                            time.sleep(0.02)
+                                        self.assertTrue((state / "sidecar").exists())
+                                        self.assertTrue(waiting.exists())
+                                        process.terminate()
+                                        release_fd = os.open(state / "sidecar-release", os.O_WRONLY | os.O_NONBLOCK)
+                                        with os.fdopen(release_fd, "wb") as release:
+                                            release.write(b"released\n")
+                                        stdout, stderr = process.communicate(timeout=15)
+                                        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                                    finally:
+                                        if process.poll() is None:
+                                            process.terminate()
+                                            try:
+                                                process.communicate(timeout=15)
+                                            except subprocess.TimeoutExpired:
+                                                process.kill()
+                                                process.communicate(timeout=2)
+                            else:
+                                started = time.monotonic()
+                                result = subprocess.run(
+                                    command, env=env, capture_output=True, text=True,
+                                    timeout=25 if fault == "sidecar_inspect_hang" else 15,
+                                    check=False,
+                                )
+                                if fault == "sidecar_inspect_hang":
+                                    self.assertLess(time.monotonic() - started, 18)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertNotIn("native AppArmor experiment selection refused", result.stderr)
+                        if fault == "run":
+                            self.assertTrue((state / "ran").exists())
+                        if fault == "volume_inspect_partial":
+                            self.assertTrue((state / "volume_inspect_partial_reached").exists())
+                        if fault in ("unexpected_mount", "legacy_podman_json", "log_registration_id", "log_registration_digest", "log_registration_missing_digest", "log_registration_path"):
+                            observed = json.loads((state / "registration-observed.json").read_text())
+                            self.assertEqual(observed["status"], "registered" if fault in ("unexpected_mount", "legacy_podman_json") else "prepared")
+                            self.assertIn("outer container has unexpected image or data-root volumes", result.stderr)
+                            self.assertFalse((state / "go-field-projection-rejected").exists())
+                        container_unverified = fault in (
+                            "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
+                            "sidecar_identity_bad", "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial",
+                            "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang",
+                        )
+                        self.assertEqual((state / "volume").exists(), container_unverified or fault in (
+                            "volume", "volume_remains", "volume_inspect_partial", "volume_query_error"))
+                        self.assertEqual((state / "container").exists(), fault in (
+                            "run", "run_partial", "container_query_error", "container_remains", "container_inspect_partial"))
+                        self.assertEqual((state / "sidecar").exists(), fault in (
+                            "sidecar_start", "sidecar_start_classifier_failure", "cancel_after_sidecar",
+                            "sidecar_identity_bad", "sidecar_query_error", "sidecar_remains", "sidecar_inspect_partial", "sidecar_inspect_hang"))
+                        self.assertEqual((state / "network").exists(), container_unverified or fault in (
+                            "network_create", "network_query_error", "network_remains", "network_inspect_partial"))
+                        self.assertEqual((state / "foreign-resource").read_text(), "untouched")
+                        if fault == "container_remains":
+                            self.assertTrue((state / "container_removal_attempted").exists())
+                        if fault == "volume_remains":
+                            self.assertTrue((state / "volume_removal_attempted").exists())
+                        if fault == "sidecar_remains":
+                            self.assertTrue((state / "sidecar_removal_attempted").exists())
+                        if fault == "network_remains":
+                            self.assertTrue((state / "network_removal_attempted").exists())
+                        if fault == "container_query_error":
+                            self.assertIn("role=container operation=retain category=presence_unknown", result.stderr)
+                        if fault == "volume_query_error":
+                            self.assertIn("role=volume operation=retain category=presence_unknown", result.stderr)
+                        if fault == "container_remains":
+                            self.assertIn("role=container operation=retain category=readback_unknown", result.stderr)
+                        if fault == "volume_remains":
+                            self.assertIn("role=volume operation=retain category=readback_unknown", result.stderr)
+                        if fault == "sidecar_remains":
+                            self.assertIn("role=sidecar operation=retain category=readback_unknown", result.stderr)
+                        if fault == "sidecar_inspect_hang":
+                            self.assertIn("role=sidecar operation=retain category=identity_unknown", result.stderr)
+                            self.assertFalse((state / "sidecar_removal_attempted").exists())
+                            self.assertFalse((state / "network_removal_attempted").exists())
+                            self.assertFalse((state / "volume_removal_attempted").exists())
+                        if fault == "network_remains":
+                            self.assertIn("role=network operation=retain category=readback_unknown", result.stderr)
+                        for role in ("container", "sidecar", "network", "volume"):
+                            if fault == f"{role}_inspect_partial":
+                                category = "identity_unbound" if role == "volume" else "identity_unknown"
+                                self.assertIn(f"role={role} operation=retain category={category}", result.stderr)
+                                self.assertFalse((state / f"{role}_removal_attempted").exists())
+                            if fault == f"{role}_query_error":
+                                self.assertFalse((state / f"{role}_removal_attempted").exists())
+                        if fault == "sidecar_health_dead":
+                            self.assertIn("DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_health", result.stderr)
+                        if fault == "sidecar_health_race":
+                            self.assertTrue((state / "health-first").exists())
+                            self.assertNotIn("phase=sidecar_health", result.stderr)
+                        if fault == "sidecar_exited_empty_ip":
+                            self.assertIn(
+                                "DOCKERLENS_NATIVE_SIDECAR_SETUP: phase=sidecar_state category=exited exit=nonzero",
+                                result.stderr,
+                            )
+                            self.assertNotIn("phase=attachment", result.stderr)
+                            self.assertFalse((state / "health-attempted").exists())
+                            self.assertIn("phase=sidecar_failure category=applet_missing source=logs_query", result.stderr)
+                        if fault == "sidecar_write_failed":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=write_failed",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_httpd_failed":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=unknown",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_conflicting_state_error":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=write_ok httpd_stage=returned_nonzero state_error=bind_error",
+                                result.stderr,
+                            )
+                            self.assertTrue((state / "state_error_inspected").exists())
+                        if fault == "sidecar_logs_query_error":
+                            self.assertIn(
+                                "phase=sidecar_failure category=unknown source=none write_stage=unknown",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_state_error_field":
+                            self.assertIn(
+                                "phase=sidecar_failure category=bind_error source=state_error write_stage=unknown httpd_stage=unknown state_error=bind_error",
+                                result.stderr,
+                            )
+                            self.assertFalse((state / "health-attempted").exists())
+                        if fault == "sidecar_start":
+                            self.assertIn("phase=sidecar_failure category=shell_error", result.stderr)
+                        if fault == "sidecar_start_classifier_failure":
+                            self.assertIn("phase=sidecar_failure category=unknown", result.stderr)
+                            self.assertIn("phase=sidecar_start", result.stderr)
+                            self.assertTrue((state / "sidecar").exists())
+                            self.assertFalse((state / "sidecar_removal_attempted").exists())
+                        self.assertNotIn("private-canary", result.stdout + result.stderr)
+                        if fault == "sidecar_running_empty_ip":
+                            self.assertTrue((state / "health-attempted").exists())
+                            self.assertIn(
+                                "phase=attachment role=sidecar category=ipv4_missing",
+                                result.stderr,
+                            )
+                        if fault == "sidecar_state_unavailable":
+                            self.assertIn(
+                                "phase=sidecar_state category=inspect_failed exit=unavailable",
+                                result.stderr,
+                            )
+                            self.assertFalse((state / "health-attempted").exists())
+                        if (state / "sidecar-run-args").exists():
+                            sidecar_args = (state / "sidecar-run-args").read_text()
+                            self.assertIn("--network dl-native-net-", sidecar_args)
+                            self.assertIn("--user=65534:65534", sidecar_args)
+                            self.assertIn("--cap-drop=all", sidecar_args)
+                            self.assertIn("--security-opt no-new-privileges", sidecar_args)
+                            self.assertIn("--pids-limit=64", sidecar_args)
+                            self.assertIn("--memory=128m", sidecar_args)
+                        if (state / "run-args").exists():
+                            args = (state / "run-args").read_text()
+                            self.assertIn("--image-volume=ignore", args)
+                            self.assertEqual("--security-opt apparmor=unconfined" in args,
+                                             lane == "debian11-rootless")
+                            self.assertEqual("--oom-score-adj=0" in args, lane == "debian11-rootless")
+                            self.assertNotIn("--storage-driver=vfs", args)
+                            if lane.endswith("-rootless"):
+                                self.assertTrue((state / "data-prepared").exists())
+                                self.assertIn("--systemd=always", args)
+                                self.assertIn("--stop-signal=SIGRTMIN+3", args)
+                                self.assertIn("--user=0:0", args)
+                                family_tag = (
+                                    r"docker-debian-11-conformance-rootless:v1\.0\.0"
+                                    if lane == "debian11-rootless"
+                                    else r"docker-29-8-1-conformance-rootless:v[0-9]+\.[0-9]+\.[0-9]+"
+                                )
+                                self.assertRegex(args.split()[-1], (
+                                    rf"^ghcr\.io/strukturpiloten/{family_tag}@sha256:[0-9a-f]{{64}}$"
+                                ))
+                                self.assertNotIn("/usr/local/bin/start-dockerd", args)
+                                self.assertNotIn("--host=unix:///dockerlens-native/docker.sock", args)
+                            else:
+                                self.assertIn("/usr/local/bin/start-dockerd", args)
+                                self.assertIn("--host=unix:///dockerlens-native/docker.sock", args)
+                            self.assertIn(":/dockerlens-native", args)
+                            expected_store = (
+                                "/home/docker/.local/share/docker:nocopy,suid,dev"
+                                if lane == "debian11-rootless"
+                                else "/home/docker/.local/share/docker:nocopy"
+                                if lane == "upstream-rootless"
+                                else "/var/lib/docker:U"
+                            )
+                            self.assertIn(expected_store, args)
+                            if fault == "unexpected_mount":
+                                self.assertIn("unexpected image or data-root volumes", result.stderr)
 
     def test_native_curl_readiness_sites_keep_exact_argv_counts_and_final_fallback(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
+        diagnostic_start = source.index("\nouter_guest_http_failure_diagnostic() {") + 1
+        diagnostic_end = source.index("\n}\n", diagnostic_start) + 3
+        diagnostic = source[diagnostic_start:diagnostic_end]
+        source = source[:diagnostic_start] + source[diagnostic_end:]
+        self.assertEqual(len(re.findall(r"/usr/bin/curl --disable\b", diagnostic)), 1)
+        self.assertIn('native_outer_command 3 exec "$outer_container_id" /bin/sh -c', diagnostic)
+        self.assertIn('if [ ! -e /usr/bin/curl ]; then', diagnostic)
+        self.assertIn('elif [ ! -x /usr/bin/curl ]; then', diagnostic)
+        self.assertIn('/usr/bin/curl --disable -sS --noproxy "*" --retry 0 --proto "=http"', diagnostic)
+        self.assertIn('--max-time 2 --request GET --output /dev/null --write-out "%{http_code}" "$1"', diagnostic)
+        self.assertIn('\' dockerlens-guest-http "http://$sidecar_ip:18084/"', diagnostic)
+        self.assertEqual(diagnostic.count('http://$sidecar_ip:18084/'), 1)
         self.assertEqual(len(re.findall(r"\bcurl\b", source)), 4)  # Preflight and three sites.
         readiness = "deadline=$((SECONDS + 360))" + source.split(
             "deadline=$((SECONDS + 360))", 1
@@ -2218,7 +2520,7 @@ diagnose_native_startup() {{ printf '%s\\n' startup-diagnostic >&2; }}
     def test_native_curl_api_get_keeps_exact_argv_count_limits_and_failure_status(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
         api_get = "api_get() {" + source.split("api_get() {", 1)[1].split("\njson_key() {", 1)[0]
-        self.assertIn("status=$(timeout 20 curl -q --noproxy '*' -fsS --max-time 15", api_get)
+        self.assertIn("status=$(\"$script_dir/native_gnu_timeout.py\" 20 curl -q --noproxy '*' -fsS --max-time 15", api_get)
         for http_status, native_exit, expected_exit in (("200", 0, 0), ("404", 0, 1),
                                                        ("000", 7, 7), ("404", 22, 22)):
             with self.subTest(http_status=http_status, native_exit=native_exit), \
@@ -2228,7 +2530,7 @@ diagnose_native_startup() {{ printf '%s\\n' startup-diagnostic >&2; }}
                 target = directory / "container.json"
                 calls, env = self._native_curl_client(directory, [native_exit], http_status)
                 request = "/v1.41/containers/synthetic/json"
-                script = 'set -euo pipefail\nsocket=$1\n' + api_get + '\napi_get "$2" "$3"'
+                script = f'set -euo pipefail\nscript_dir={str(ROOT / "scripts")!r}\nsocket=$1\n' + api_get + '\napi_get "$2" "$3"'
                 result = subprocess.run(
                     ["bash", "-c", script, "curl-api-test", str(socket_path), request, str(target)],
                     cwd=directory, env=env, capture_output=True, text=True, timeout=10, check=False,
@@ -2272,7 +2574,7 @@ sys.exit(exits[min(len(previous), len(exits) - 1)])
     def test_published_image_and_fixture_contracts_are_static(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
         self.assertIn("DEBIAN_DOCKER_PACKAGE='20.10.5+dfsg1-1+deb11u2'", source)
-        self.assertIn('storage_mount="$volume:', source)
+        self.assertIn('mount="${context[volume]}:$destination"', (ROOT / "scripts/native-outer-runtime.sh").read_text())
         self.assertIn('rootless ]]; then printf /home/docker/.local/share/docker', source)
         self.assertIn('--user 0:0 --workdir /tmp --hostname dockerlens-native', source)
         self.assertIn('--label io.dockerlens.fixture=synthetic', source)

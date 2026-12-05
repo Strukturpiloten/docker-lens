@@ -54,11 +54,56 @@ class ParameterizedIdentityTests(unittest.TestCase):
     run_emit = legacy.NativeEvidenceTests.run_emit
 
     def rejected(self, proof):
-        result, destination = self.run_emit(VERSION, identity=proof)
-        self.assertNotEqual(result.returncode, 0)
+        result, destination = self.run_emit(VERSION, identity=proof, data_only=True)
+        self.assertEqual(result.returncode, 1)
         self.assertFalse(destination.exists())
-        self.assertEqual(result.stderr.strip(), "native evidence rejected")
+        self.assertEqual(result.stderr, "native evidence rejected\n")
         self.assertEqual(result.stdout, "")
+
+    def test_callable_matches_fresh_cli_with_real_files_and_preexisting_mock(self):
+        first, destination = self.run_emit(VERSION, identity=proof_v2())
+        self.assertEqual((first.returncode, first.stdout, first.stderr), (0, "", ""))
+        published = destination.read_bytes()
+        env = dict(os.environ, NATIVE_FIXTURE_IMAGE=legacy.HEALTH_FIXTURE_IMAGE,
+                   NATIVE_OUTER_CONTAINER_ID="f" * 64, NATIVE_OUTER_ENGINE="podman",
+                   NATIVE_BIND_RELABEL_DAEMON_UID="0")
+        usage = (
+            "usage: native-evidence.py VERSION_JSON SHAPES_JSON SOURCE_JSON NETWORK_JSON VOLUME_JSON "
+            "VOLUME_LABEL_JSON IDENTITY_JSON PORT_JSON HEALTH_METADATA_JSON NETWORK_ATTACHMENT_JSON "
+            "BIND_RELABEL_JSON CAPTURE_DIR DESTINATION LANE IMAGE MODE PACKAGE SHA RUN_ID\n"
+        )
+        substituted = types.ModuleType("native_identity_proof")
+        substituted.CASES = CASES
+        substituted.CONTRACT = "container-identity-v1"
+
+        def refuse(*_args, **_kwargs):
+            raise ValueError("the cached callable must use the real reader")
+
+        substituted.validate_identity_v2 = refuse
+        legacy.emitter_main.cache_clear()
+        self.addCleanup(legacy.emitter_main.cache_clear)
+        with patch.dict(sys.modules, {substituted.__name__: substituted}):
+            for label, argv, environment, expected_status, expected_error in (
+                ("valid", first.args, env, 0, ""),
+                ("refused", first.args, env | {"NATIVE_OUTER_ENGINE": "invalid"}, 1, "native evidence rejected\n"),
+                ("short", first.args[:-1], env, 1, usage),
+                ("long", [*first.args, "private-extra-operand"], env, 1, usage),
+                ("valid again", first.args, env, 0, ""),
+            ):
+                with self.subTest(case=label):
+                    for route in (subprocess.run, legacy.run_emitter_main):
+                        destination.unlink(missing_ok=True)
+                        if route is subprocess.run:
+                            result = route(argv, env=environment, capture_output=True, text=True, timeout=5)
+                        else:
+                            result = route(argv, environment)
+                        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                         (expected_status, "", expected_error))
+                        if expected_status:
+                            self.assertFalse(destination.exists())
+                        else:
+                            self.assertEqual(destination.read_bytes(), published)
+                    self.assertIs(sys.modules[substituted.__name__], substituted)
 
     def test_all_four_lanes_map_only_complete_parameterized_raw_identity(self):
         for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
@@ -81,9 +126,22 @@ class ParameterizedIdentityTests(unittest.TestCase):
                 for capability in ("ContainerUser", "ContainerWorkdir"):
                     self.assertEqual(evidence["admitted_shapes"][capability], [capability])
                     self.assertEqual(evidence["capability_outcome"][capability], "available")
-                self.assertNotIn("SupplementaryGroups", evidence["admitted_shapes"])
-                for private in ("dl-identity", RUN_ID, "runtime_uid", "rejection_phase", "configured"):
+                self.assertEqual(evidence["supplementary_groups_contract"], "supplementary-groups-v2")
+                self.assertEqual(evidence["supplementary_groups_outcomes"]["scope"],
+                                 "numeric_named_mixed_nonroot_dac_and_unknown_start_refusal")
+                for private in ("dl-identity", RUN_ID, "runtime_uid", "rejection_phase"):
                     self.assertNotIn(private, destination.read_text())
+                # Closed configured_absent outcomes are public vocabulary; the
+                # actual private member stays forbidden at every JSON depth,
+                # independent of whitespace or escaped key serialization.
+                pending = [evidence]
+                while pending:
+                    value = pending.pop()
+                    if isinstance(value, dict):
+                        self.assertNotIn("configured", value)
+                        pending.extend(value.values())
+                    elif isinstance(value, list):
+                        pending.extend(value)
                 for case in proof_v2()["cases"]:
                     for record in case["containers"]:
                         self.assertNotIn(record["id"], destination.read_text())
@@ -228,7 +286,7 @@ class ParameterizedIdentityTests(unittest.TestCase):
                 str(destination), "upstream-rootful",
                 "ghcr.io/strukturpiloten/docker-29-rootful:v29.8.1@sha256:" + "b" * 64,
                 "rootful", "", SHA, RUN_ID]
-            rejected = subprocess.run(command, env={**os.environ, "NATIVE_FIXTURE_IMAGE": legacy.HEALTH_FIXTURE_IMAGE, "NATIVE_OUTER_CONTAINER_ID": "f" * 64, "NATIVE_BIND_RELABEL_DAEMON_UID": "0"}, capture_output=True, text=True, timeout=5)
+            rejected = subprocess.run(command, env={**os.environ, "NATIVE_OUTER_ENGINE": "podman", "NATIVE_FIXTURE_IMAGE": legacy.HEALTH_FIXTURE_IMAGE, "NATIVE_OUTER_CONTAINER_ID": "f" * 64, "NATIVE_BIND_RELABEL_DAEMON_UID": "0"}, capture_output=True, text=True, timeout=5)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertFalse(destination.exists())
             self.assertEqual(rejected.stderr.strip(), "native evidence rejected")
