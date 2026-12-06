@@ -10,10 +10,14 @@ PREFIX = "DOCKERLENS_NATIVE_SUPPLEMENTARY_"
 EFFECTS = "DOCKERLENS_NATIVE_CHECK: supplementary_groups_effects"
 BOUNDARY = re.compile(r"DOCKERLENS_NATIVE_CHECK: supplementary_groups_(capture|cleanup|proof)")
 SUMMARY = re.compile(r"test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;(?: finished in [0-9.]+s)?")
-PANIC = re.compile(r"thread '" + re.escape(SELECTED) + r"'(?: \([0-9]{1,10}\))? panicked at src/native_(?:supplementary_groups|health_metadata)_tests\.rs:[1-9][0-9]{0,5}:[1-9][0-9]{0,3}:")
+PANIC = re.compile(r"thread '" + re.escape(SELECTED) + r"'(?: \([0-9]{1,10}\))? panicked at src/native_(?:supplementary_groups|health_metadata|lifecycle)_tests\.rs:[1-9][0-9]{0,5}:[1-9][0-9]{0,3}:")
 FIELDS = r"step=([1-9][0-9]?) case=(omitted|one|pair|named|mixed|unknown) role=(oracle|rendered) op=(absence_lookup|create_cli|create_rendered|bind_inspect|start|inspect_before|prepare|collect|inspect_after|group_database)"
 STAGE = re.compile(PREFIX + "STAGE: " + FIELDS)
 CHILD = re.compile(PREFIX + "CHILD: " + FIELDS + r" layer=(outer_exec_timer|curl_timer) termination=(exit|signal) value=([1-9][0-9]{0,2})")
+HTTP = re.compile(PREFIX + "HTTP: " + FIELDS + r" site=lifecycle_start expected=204 actual=([0-9]{1,5}) envelope=(message|empty|invalid_json|invalid_shape|oversized|not_error_status) class=(identity|uidmap|userns|cgroup|network|storage|mount|runtime|permission|unclassified|unavailable) reason=(operation_not_permitted|permission_denied|invalid_argument|not_found|resource_exhausted|timeout|unclassified|unavailable)")
+# Exact reviewed shared guard, not another equality with the same closed payload.
+# The source-position regression must pass whenever this assertion moves.
+START_SITE = "src/native_lifecycle_tests.rs:1043:5:"
 
 
 def sequence():
@@ -104,6 +108,7 @@ def project(data, selected, status):
     if any(BOUNDARY.fullmatch(line) for line in lines[phases[0] + 1:first]):
         return ""
     expected, stage, child, child_at, count = sequence(), None, None, 0, 0
+    http = None
     for at, line in enumerate(lines):
         if PREFIX not in line:
             continue
@@ -112,12 +117,30 @@ def project(data, selected, status):
         match = STAGE.fullmatch(line)
         if match:
             count += 1
-            if child is not None or count > len(expected) or int(match[1]) != count or match.groups()[1:] != expected[count - 1]:
+            if child is not None or http is not None or count > len(expected) or int(match[1]) != count or match.groups()[1:] != expected[count - 1]:
                 return ""
             stage = match.groups()
             continue
+        match = HTTP.fullmatch(line)
+        if match:
+            if child is not None or http is not None or stage is None or match.groups()[:4] != stage:
+                return ""
+            _step, case, _role, operation, status, envelope, category, reason = match.groups()
+            actual = int(status)
+            if (case == "unknown" or operation != "start" or actual == 204 or actual > 65535
+                    or str(actual) != status or not lines[first].endswith(" panicked at " + START_SITE)):
+                return ""
+            if envelope == "message":
+                if not 400 <= actual <= 599 or category == "unavailable" or reason == "unavailable":
+                    return ""
+            elif category != "unavailable" or reason != "unavailable":
+                return ""
+            elif (envelope == "not_error_status") == (400 <= actual <= 599):
+                return ""
+            http, child_at = (line, status), at
+            continue
         match = CHILD.fullmatch(line)
-        if not match or child is not None or stage is None or match.groups()[:4] != stage:
+        if not match or child is not None or http is not None or stage is None or match.groups()[:4] != stage:
             return ""
         case, role, operation, layer, termination, value = match.groups()[1:]
         if layer not in layers(case, role, operation) or int(value) > (255 if termination == "exit" else 64):
@@ -125,12 +148,18 @@ def project(data, selected, status):
         child, child_at = line, at
     if stage is None:
         return ""
-    if child is not None:
-        # The nonzero waited result must be immediately followed by the same
-        # test's original assertion panic, not a later unrelated failure.
+    if child is not None or http is not None:
+        # The original failure record must immediately precede the matching
+        # selected guard, not a later unrelated assertion.
         if any(line.strip() for line in lines[child_at + 1:first]):
             return ""
-        if first + 1 >= len(lines) or lines[first + 1] != "original native command must complete successfully":
+        if http is not None:
+            line, _status = http
+            if lines[first + 1:first + 2] != ["closed health metadata equality failed"]:
+                return ""
+            return line
+        if ("src/native_lifecycle_tests.rs:" in lines[first] or first + 1 >= len(lines)
+                or lines[first + 1] != "original native command must complete successfully"):
             return ""
         return child
     return PREFIX + "STAGE: step={} case={} role={} op={} waited_status=unobserved".format(*stage)

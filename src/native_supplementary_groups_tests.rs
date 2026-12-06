@@ -856,7 +856,8 @@ fn live_supplementary_groups_match_engine() {
         .collect();
         let mut cases = Vec::new();
         let mut states = Vec::new();
-        let diagnostic_run = supplementary_diagnostic::Run::begin();
+        let diagnostic_run =
+            supplementary_diagnostic::Run::for_owner(std::ptr::from_ref(&run).addr());
         eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_effects");
         for (case, (name, groups, _)) in CASES.into_iter().enumerate() {
             if name == "named" {

@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "native_lifecycle_start_observation.rs"]
+mod start_observation;
+
 #[path = "native_lifecycle_default_effect_tests.rs"]
 mod default_effect;
 
@@ -1026,16 +1029,18 @@ fn running(value: &Value) -> bool {
 
 fn start(run: &HealthRun, index: usize) {
     let id = run.ids[index].as_deref().unwrap();
-    assert_eq!(
-        run.api(
-            "POST",
-            &format!("/v{}/containers/{id}/start", run.api),
-            None,
-            false
-        )
-        .0,
-        204
-    );
+    let owner = std::ptr::from_ref(run).addr();
+    let path = format!("/v{}/containers/{id}/start", run.api);
+    let mut error = supplementary_diagnostic::HttpError::unavailable("not_error_status");
+    let status = run
+        .api_with_error_body("POST", &path, None, false, |body| {
+            if supplementary_diagnostic::http_scope(owner, index) {
+                error = start_observation::classify(body);
+            }
+        })
+        .0;
+    supplementary_diagnostic::observe_http_start(owner, index, status, error);
+    assert_eq!(status, 204);
 }
 
 fn stopped(value: &Value, exit: i64) -> bool {

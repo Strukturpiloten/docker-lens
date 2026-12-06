@@ -1036,7 +1036,8 @@ fi
         self.assertEqual(re.findall(r'"nslookup",\s*"-type=A",\s*"([^"]+)"', source),
                          ["edge-sentinel", "edge-sentinel", "edge-sentinel.",
                           "backend-app", "edge-sentinel.", "edge-sentinel."])
-        edge_dns = source[source.index('let edge_dns_outcome ='):source.index('if let Err(category) = edge_dns_outcome')]
+        edge_dns = source[source.index('let edge_dns_outcome ='):
+                          source.index('if let Err((category, result)) = &edge_dns_outcome')]
         self.assertTrue('exec nslookup -type=A edge-sentinel 127.0.0.11' in edge_dns)
         self.assertIn("/etc/resolv.conf 2>/dev/null; then", edge_dns)
         self.assertIn("exit 42", edge_dns)
@@ -1091,7 +1092,7 @@ fi
         self.assertLess(source.index("match named_dns_answer_category"),
                         source.index('if message.contains("can\'t resolve")'))
         self.assertIn("mixed wrong answer must not be retried", source)
-        failure = source.index('if let Err(category) = edge_dns_outcome')
+        failure = source.index('if let Err((category, result)) = &edge_dns_outcome')
         self.assertLess(failure, source.index('diagnose_edge_dns(&run_id', failure))
         self.assertLess(source.index('diagnose_edge_dns(&run_id', failure),
                         source.index('edge_dns_outcome.is_ok()', failure))

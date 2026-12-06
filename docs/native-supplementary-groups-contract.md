@@ -1,5 +1,36 @@
 # Supplementary groups: finite nonroot DAC source proof
 
+The shared lifecycle START assertion also retains a failure-only
+`DOCKERLENS_NATIVE_SUPPLEMENTARY_HTTP` observation. It uses the original parsed
+status and the same already bounded error body through the existing callback;
+no new request, retry or budget is added. Only the exact active supplementary
+owner, positive fixture index and `start` stage can supply a row. The original
+required 204 and closed equality panic remain unchanged. The fixed row carries
+the actual status, expected 204, shared site, case/role/step and finite error
+envelope/class/reason. Empty, malformed, ambiguous, oversized or non-error-status
+envelopes retain explicit unavailable detail. Unknown-name refusal has a separate
+contract and cannot become a positive-fixture START failure.
+
+The classifier accepts only one JSON `message` string, with no duplicate or
+unknown fields, and emits no message bytes. Its finite message classes cover
+identity/group resolution, uidmap, user namespace, cgroup, network, mount/storage,
+runtime and permission observations; a reason separately retains recognized
+permission, argument, missing-resource, exhaustion or timeout language. These
+are message classifications, not independently established causes. Unrecognized
+messages stay unclassified. The observer remains inactive for unrelated owners
+and clears before cleanup. Successful 204 remains silent.
+
+Projection accepts the genuine shared lifecycle panic source for HTTP and
+stage-only outcomes, preserving the existing child-failure alternative. HTTP
+detail requires one matching original record immediately before the selected
+first shared START panic and its exact `closed health metadata equality failed`
+payload, with the original full libtest failure/roster/summary and reachable
+stage sequence. The closed assertion deliberately does not print numeric values;
+status comes only from the original response observation. Conflicting child/HTTP
+records, wrong owners or fixture roles, negative controls, malformed framing,
+foreign capture owners and wrapper timeouts cannot supply HTTP detail. No public
+manifest, capability admission, image, workflow, tool or Renovate pin changes.
+
 For a failed invocation 25, the wrapper projects at most one fixed supplementary
 record. A `DOCKERLENS_NATIVE_SUPPLEMENTARY_CHILD` row carries the finite sequence
 step, case, role, operation, waited layer (`curl_timer` or `outer_exec_timer`),

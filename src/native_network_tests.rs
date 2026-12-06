@@ -199,6 +199,7 @@ fn cli_ok(args: &[&str]) -> Vec<u8> {
 struct BoundedDnsCliOutput {
     success: bool,
     code: Option<i32>,
+    signal: Option<i32>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     output_limit: bool,
@@ -265,6 +266,10 @@ fn bounded_cli_command(command: &mut Command, args: &[&str]) -> BoundedDnsCliOut
     BoundedDnsCliOutput {
         success: status.success(),
         code: status.code(),
+        #[cfg(unix)]
+        signal: std::os::unix::process::ExitStatusExt::signal(&status),
+        #[cfg(not(unix))]
+        signal: None,
         stdout,
         stderr,
         output_limit: stdout_limit || stderr_limit,
@@ -348,6 +353,131 @@ fn edge_dns_failure_category(
     }
 }
 
+// Classify one complete Docker error frame. The labels describe the reported
+// condition of this command; they do not attribute an errno to a host resource.
+fn primary_dns_docker_class(result: &BoundedDnsCliOutput) -> (&'static str, &'static str) {
+    const UNKNOWN: (&str, &str) = ("unknown", "unknown");
+    const DAEMON: &str = "Error response from daemon:";
+    const CREATE: &str = "OCI runtime create failed:";
+    const START: &str = "OCI runtime start failed:";
+    if !result.stdout.is_empty() || result.code.is_none() {
+        return UNKNOWN;
+    }
+    if result.code == Some(125) && result.stderr.is_empty() {
+        return ("unknown", "docker_exit");
+    }
+    let Ok(stderr) = std::str::from_utf8(&result.stderr) else {
+        return UNKNOWN;
+    };
+    if !stderr
+        .bytes()
+        .all(|byte| matches!(byte, b'\n' | b' '..=b'~'))
+    {
+        return UNKNOWN;
+    }
+    let Some(message) = stderr.strip_suffix('\n') else {
+        return UNKNOWN;
+    };
+    let message = message
+        .strip_suffix("\nSee 'docker run --help'.")
+        .or_else(|| message.strip_suffix("\n\nRun 'docker run --help' for more information"))
+        .unwrap_or(message);
+    if message.contains(['\n', ';']) {
+        return UNKNOWN;
+    }
+    let message = message.strip_prefix("docker: ").unwrap_or(message);
+    let message = message.strip_suffix('.').unwrap_or(message);
+    if message
+        == "Cannot connect to the Docker daemon at unix:///dockerlens-native/docker.sock. Is the docker daemon running?"
+    {
+        return ("unknown", "docker_socket_unreachable");
+    }
+    let Some(response) = message
+        .strip_prefix(DAEMON)
+        .and_then(|body| body.strip_prefix(' '))
+    else {
+        return UNKNOWN;
+    };
+    if response.contains(DAEMON) {
+        return UNKNOWN;
+    }
+    if let Some(name) = response.strip_prefix("No such container: ")
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return ("unknown", "engine_container_missing");
+    }
+    let task = response
+        .strip_prefix("failed to create task for container: ")
+        .unwrap_or(response);
+    let runtime = task
+        .strip_prefix("failed to create shim task: ")
+        .unwrap_or(task);
+    let (phase, class, detail) = if let Some(detail) = runtime
+        .strip_prefix(CREATE)
+        .and_then(|body| body.strip_prefix(' '))
+    {
+        ("create", "engine_oci_create", detail)
+    } else if let Some(detail) = runtime
+        .strip_prefix(START)
+        .and_then(|body| body.strip_prefix(' '))
+    {
+        ("start", "engine_oci_start", detail)
+    } else if let Some(detail) = runtime
+        .strip_prefix("failed to create endpoint ")
+        .or_else(|| {
+            runtime.strip_prefix("driver failed programming external connectivity on endpoint ")
+        })
+    {
+        ("unknown", "engine_network_endpoint", detail)
+    } else {
+        return UNKNOWN;
+    };
+    if detail.trim().is_empty() || detail.contains(CREATE) || detail.contains(START) {
+        return UNKNOWN;
+    }
+    let detail = detail.strip_suffix(": unknown").unwrap_or(detail);
+    let errno = detail.rsplit(": ").next().unwrap_or(detail);
+    let class = match errno {
+        "resource temporarily unavailable" | "EAGAIN" => "engine_eagain",
+        "permission denied" | "EACCES" => "engine_eacces",
+        "operation not permitted" | "EPERM" => "engine_eperm",
+        "no space left on device" | "ENOSPC" => "engine_enospc",
+        "too many open files" | "EMFILE" => "engine_emfile",
+        _ => class,
+    };
+    (phase, class)
+}
+
+fn primary_dns_child_record(
+    stage: &'static str,
+    category: &'static str,
+    result: &BoundedDnsCliOutput,
+) -> String {
+    let (termination, status) = match (result.code, result.signal) {
+        (Some(code @ 0..=255), None) => ("exit", code.to_string()),
+        (None, Some(signal @ 1..=64)) => ("signal", signal.to_string()),
+        _ => ("unknown", "none".into()),
+    };
+    let (capture, phase, class) = if result.output_limit {
+        ("truncated", "unknown", "unknown")
+    } else {
+        let (phase, class) = match category {
+            "cli_resolver_guard_missing" => ("unknown", "guard_missing"),
+            "cli_resolver_guard_error" => ("unknown", "guard_error"),
+            "cli_resolver_lookup_unreachable" => ("unknown", "lookup_unreachable"),
+            "cli_docker" => primary_dns_docker_class(result),
+            _ => ("unknown", "unknown"),
+        };
+        ("complete", phase, class)
+    };
+    format!(
+        "DOCKERLENS_NATIVE_DNS_CHILD: stage={stage} termination={termination} status={status} capture={capture} phase={phase} class={class}"
+    )
+}
+
 fn named_dns_answer_category(output: &[u8], alias: &str, expected: Ipv4Addr) -> &'static str {
     let Ok(output) = std::str::from_utf8(output) else {
         return "answer_malformed";
@@ -401,7 +531,7 @@ fn wait_for_exact_dns_answer<P, R, W>(
     mut probe: P,
     mut still_running: R,
     mut wait: W,
-) -> Result<(), &'static str>
+) -> Result<(), (&'static str, BoundedDnsCliOutput)>
 where
     P: FnMut() -> BoundedDnsCliOutput,
     R: FnMut() -> bool,
@@ -417,13 +547,13 @@ where
         // A newly started endpoint may not yet have its A record. No other
         // error is retried, and every success requires the exact inspected IP.
         if category != "cli_lookup" {
-            return Err(category);
+            return Err((category, result));
         }
         if !still_running() {
-            return Err("fixture_exited");
+            return Err(("fixture_exited", result));
         }
         if attempt + 1 == attempts {
-            return Err("readiness_exhausted");
+            return Err(("readiness_exhausted", result));
         }
         wait();
     }
@@ -630,6 +760,7 @@ fn foreign_dns_diagnostic_categories_are_closed_and_conservative() {
     let mut result = BoundedDnsCliOutput {
         success: false,
         code: Some(1),
+        signal: None,
         stdout: b"*** Can't find edge-sentinel.: NXDOMAIN\n".to_vec(),
         stderr: Vec::new(),
         output_limit: false,
@@ -2867,6 +2998,7 @@ mod fixture_subnet_tests {
         let mut result = BoundedDnsCliOutput {
             success: false,
             code: Some(1),
+            signal: None,
             stdout: Vec::new(),
             stderr: b"private-canary".to_vec(),
             output_limit: false,
@@ -3282,6 +3414,7 @@ fn default_bridge_optional_query_requires_observed_rootless_and_explicit_outer_d
     let result = BoundedDnsCliOutput {
         success: false,
         code: Some(124),
+        signal: None,
         stdout: Vec::new(),
         stderr: Vec::new(),
         output_limit: false,
@@ -3542,6 +3675,7 @@ fn default_bridge_optional_budget_checks_after_wget_and_never_renews_cleanup() {
     let mut failure = BoundedDnsCliOutput {
         success: false,
         code: Some(124),
+        signal: None,
         stdout: b"private-canary-out".to_vec(),
         stderr: b"private-canary-error".to_vec(),
         output_limit: false,
@@ -3621,6 +3755,7 @@ fn default_bridge_membership_is_independent_of_all_internal_control_pairs_and_pr
     let mut result = BoundedDnsCliOutput {
         success: false,
         code: Some(1),
+        signal: None,
         stdout: Vec::new(),
         stderr: b"private-canary".to_vec(),
         output_limit: false,
@@ -3951,6 +4086,7 @@ fn internal_proof_rejects_outer_timeout_or_failed_docker_exec() {
     let mut result = BoundedDnsCliOutput {
         success: true,
         code: Some(0),
+        signal: None,
         stdout: b"blocked".to_vec(),
         stderr: Vec::new(),
         output_limit: false,
@@ -4245,6 +4381,7 @@ fn edge_dns_failure_categories_are_closed_and_value_free() {
     let mut result = BoundedDnsCliOutput {
         success: false,
         code: Some(1),
+        signal: None,
         stdout: b"can't resolve private-value".to_vec(),
         stderr: Vec::new(),
         output_limit: false,
@@ -4406,6 +4543,7 @@ fn edge_dns_guard_classifies_only_the_bounded_original_result() {
         let result = BoundedDnsCliOutput {
             success: false,
             code: Some(code),
+            signal: None,
             stdout: stdout.to_vec(),
             stderr: format!("{PREFIX}{suffix}").into_bytes(),
             output_limit,
@@ -4427,9 +4565,107 @@ fn edge_dns_guard_classifies_only_the_bounded_original_result() {
                 || panic!("nonlookup failure must not inspect again"),
                 || panic!("nonlookup failure must not retry"),
             );
-            assert_eq!(outcome, Err(category));
+            assert_eq!(outcome.map_err(|(category, _)| category), Err(category));
         }
     }
+}
+
+#[test]
+fn primary_dns_child_uses_only_complete_closed_frames() {
+    let expected = Ipv4Addr::new(192, 0, 2, 1);
+    let daemon = b"docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: unable to spawn stage-1: resource temporarily unavailable: unknown.\n";
+    for (code, stdout, stderr, output_limit, phase, class) in [
+        (125, b"".as_slice(), daemon.as_slice(), false, "create", "engine_eagain"),
+        (125, b"", b"Error response from daemon: OCI runtime start failed: start: permission denied\n", false, "start", "engine_eacces"),
+        (125, b"", b"Error response from daemon: OCI runtime create failed: start: permission denied\n", false, "create", "engine_eacces"),
+        (125, b"", b"docker: Error response from daemon: failed to create endpoint private on network private: operation not permitted.\nSee 'docker run --help'.\n", false, "unknown", "engine_eperm"),
+        (125, b"", b"Error response from daemon: No such container: private-token\n", false, "unknown", "engine_container_missing"),
+        (125, b"", b"Error response from daemon: OCI runtime create failed: unrecognized detail\n", false, "create", "engine_oci_create"),
+        (125, b"", b"", false, "unknown", "docker_exit"),
+        (125, b"", b"Error response from daemon: OCI runtime create failed: first: Error response from daemon: OCI runtime start failed: second: permission denied.\n", false, "unknown", "unknown"),
+        (125, b"", b"Error response from daemon: OCI runtime create failed: first: OCI runtime start failed: second: permission denied.\n", false, "unknown", "unknown"),
+        (125, b"", b"Error response from daemon: unrelated clause: resource temporarily unavailable\n", false, "unknown", "unknown"),
+        (125, b"", b"Error response from daemon: OCI runtime create failed: resource temporarily unavailable; contradictory record\n", false, "unknown", "unknown"),
+        (125, b"", b"Error response from daemon: OCI runtime create failed: resource temporarily unavailable", false, "unknown", "unknown"),
+        (125, b"Name: private\n", daemon, false, "unknown", "unknown"),
+        (125, b"", b"Error response from daemon: OCI runtime create failed: resource temporarily unavailable\nprivate trailer\n", false, "unknown", "unknown"),
+        (125, b"", b"\xff\0", false, "unknown", "unknown"),
+        (125, b"", daemon, true, "unknown", "unknown"),
+        (42, b"", b"DOCKERLENS_DNS_RESOLVER_GUARD: missing\n", false, "unknown", "guard_missing"),
+        (42, b"", b"DOCKERLENS_DNS_RESOLVER_GUARD: error\n", false, "unknown", "guard_error"),
+        (42, b"contradictory output", b"DOCKERLENS_DNS_RESOLVER_GUARD: error\n", false, "unknown", "unknown"),
+        (1, b";; connection timed out; no servers could be reached\n\n", b"DOCKERLENS_DNS_RESOLVER_GUARD: embedded\n", false, "unknown", "lookup_unreachable"),
+    ] {
+        let result = BoundedDnsCliOutput {
+            success: false,
+            code: Some(code),
+            signal: None,
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+            output_limit,
+        };
+        let category = edge_dns_failure_category(&result, "edge-sentinel", expected);
+        let stage = if category.starts_with("cli_resolver_") { "cli_resolver" } else { category };
+        let capture = if output_limit { "truncated" } else { "complete" };
+        assert_eq!(
+            primary_dns_child_record(stage, category, &result),
+            format!(
+                "DOCKERLENS_NATIVE_DNS_CHILD: stage={stage} termination=exit status={code} capture={capture} phase={phase} class={class}"
+            )
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn primary_dns_capture_preserves_waited_exit_signal_and_terminal_attempt() {
+    let mut signalled = Command::new("/bin/sh");
+    let result = bounded_cli_command(&mut signalled, &["-c", "kill -TERM $$"]);
+    assert_eq!(
+        (result.code, result.signal, result.output_limit),
+        (None, Some(15), false)
+    );
+    assert_eq!(
+        primary_dns_child_record("cli_unclassified", "cli_unclassified", &result),
+        "DOCKERLENS_NATIVE_DNS_CHILD: stage=cli_unclassified termination=signal status=15 capture=complete phase=unknown class=unknown"
+    );
+
+    let mut oversized = Command::new("/bin/sh");
+    let result = bounded_cli_command(&mut oversized, &["-c", "printf %08193d 0; exit 125"]);
+    assert_eq!(
+        (result.code, result.stdout.len(), result.output_limit),
+        (Some(125), 8192, true)
+    );
+    assert_eq!(
+        primary_dns_child_record("output_limit", "output_limit", &result),
+        "DOCKERLENS_NATIVE_DNS_CHILD: stage=output_limit termination=exit status=125 capture=truncated phase=unknown class=unknown"
+    );
+
+    let mut attempt = 0;
+    let Err((stage, result)) = wait_for_exact_dns_answer(
+        "edge-sentinel",
+        Ipv4Addr::new(192, 0, 2, 1),
+        4,
+        || {
+            attempt += 1;
+            let mut command = Command::new("/bin/sh");
+            let body = if attempt == 1 {
+                "printf 'NXDOMAIN\n'; exit 1"
+            } else {
+                "printf 'Error response from daemon: No such container: private-token\n' >&2; exit 125"
+            };
+            bounded_cli_command(&mut command, &["-c", body])
+        },
+        || true,
+        || {},
+    ) else {
+        panic!("terminal nonzero primary attempt must fail");
+    };
+    assert_eq!(attempt, 2);
+    assert_eq!(
+        primary_dns_child_record(stage, stage, &result),
+        "DOCKERLENS_NATIVE_DNS_CHILD: stage=cli_docker termination=exit status=125 capture=complete phase=unknown class=engine_container_missing"
+    );
 }
 
 #[test]
@@ -4438,6 +4674,7 @@ fn exact_dns_readiness_retries_only_transient_lookup_with_finite_budget() {
     let synthetic = |success: bool, stdout: &[u8]| BoundedDnsCliOutput {
         success,
         code: Some(if success { 0 } else { 1 }),
+        signal: None,
         stdout: stdout.to_vec(),
         stderr: Vec::new(),
         output_limit: false,
@@ -4459,7 +4696,7 @@ fn exact_dns_readiness_retries_only_transient_lookup_with_finite_budget() {
         || true,
         || pauses.set(pauses.get() + 1),
     );
-    assert_eq!(outcome, Ok(()));
+    assert_eq!(outcome.map_err(|(category, _)| category), Ok(()));
     assert_eq!(probes.get(), 2);
     assert_eq!(pauses.get(), 1);
 
@@ -4476,7 +4713,10 @@ fn exact_dns_readiness_retries_only_transient_lookup_with_finite_budget() {
         || true,
         || pauses.set(pauses.get() + 1),
     );
-    assert_eq!(exhausted, Err("readiness_exhausted"));
+    assert_eq!(
+        exhausted.map_err(|(category, _)| category),
+        Err("readiness_exhausted")
+    );
     assert_eq!(probes.get(), 2);
     assert_eq!(pauses.get(), 1);
 
@@ -4493,7 +4733,10 @@ fn exact_dns_readiness_retries_only_transient_lookup_with_finite_budget() {
         || true,
         || pauses.set(pauses.get() + 1),
     );
-    assert_eq!(wrong, Err("answer_wrong_ip"));
+    assert_eq!(
+        wrong.map_err(|(category, _)| category),
+        Err("answer_wrong_ip")
+    );
     assert_eq!(probes.get(), 1);
     assert_eq!(pauses.get(), 0);
 
@@ -4512,7 +4755,10 @@ fn exact_dns_readiness_retries_only_transient_lookup_with_finite_budget() {
         || true,
         || panic!("mixed wrong answer must not be retried"),
     );
-    assert_eq!(mixed_wrong, Err("answer_wrong_ip"));
+    assert_eq!(
+        mixed_wrong.map_err(|(category, _)| category),
+        Err("answer_wrong_ip")
+    );
     assert_eq!(probes.get(), 1);
 
     probes.set(0);
@@ -4527,7 +4773,10 @@ fn exact_dns_readiness_retries_only_transient_lookup_with_finite_budget() {
         || false,
         || panic!("exited fixture must not be retried"),
     );
-    assert_eq!(exited, Err("fixture_exited"));
+    assert_eq!(
+        exited.map_err(|(category, _)| category),
+        Err("fixture_exited")
+    );
     assert_eq!(probes.get(), 1);
 }
 
@@ -6023,7 +6272,8 @@ fi"#,
         || inspect_running_with_dns_budget(&format!("/v{api_version}/containers/{edge_only}/json")),
         || std::thread::sleep(Duration::from_millis(250)),
     );
-    if let Err(category) = edge_dns_outcome {
+    if let Err((category, result)) = &edge_dns_outcome {
+        let category = *category;
         let detail = match category {
             "cli_resolver_guard_missing" => Some("guard_missing"),
             "cli_resolver_guard_error" => Some("guard_error"),
@@ -6036,6 +6286,7 @@ fi"#,
             category
         };
         eprintln!("DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns_{stage}");
+        eprintln!("{}", primary_dns_child_record(stage, category, result));
         diagnose_edge_dns(&run_id, &api_version, &edge, &image, edge_ip);
         if let Some(detail) = detail {
             eprintln!("DOCKERLENS_NATIVE_DNS_CAUSE: cause={detail}");

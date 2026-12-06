@@ -9,6 +9,8 @@ struct State {
     step: usize,
     active: Option<(usize, &'static str)>,
     child: Option<&'static str>,
+    owner: Option<usize>,
+    http: Option<HttpObservation>,
 }
 
 thread_local! {
@@ -24,6 +26,16 @@ impl Run {
             slot.set(Some(State::default()));
         });
         Self
+    }
+
+    pub(super) fn for_owner(owner: usize) -> Self {
+        let run = Self::begin();
+        STATE.with(|slot| {
+            let mut state = slot.get().unwrap();
+            state.owner = Some(owner);
+            slot.set(Some(state));
+        });
+        run
     }
 }
 
@@ -120,9 +132,120 @@ pub(super) fn observe(status: ExitStatus, limited: bool) {
     });
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct HttpError {
+    pub(super) envelope: &'static str,
+    pub(super) class: &'static str,
+    pub(super) reason: &'static str,
+}
+
+impl HttpError {
+    pub(super) fn unavailable(envelope: &'static str) -> Self {
+        Self {
+            envelope,
+            class: "unavailable",
+            reason: "unavailable",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HttpObservation {
+    index: usize,
+    status: u16,
+    error: HttpError,
+}
+
+pub(super) fn http_scope(owner: usize, index: usize) -> bool {
+    STATE.with(|slot| {
+        slot.get().is_some_and(|state| {
+            index < 10
+                && state.owner == Some(owner)
+                && state.active == Some((index, "start"))
+                && state.child.is_none()
+                && state.http.is_none()
+        })
+    })
+}
+
+fn http_line(state: State, observed: HttpObservation) -> String {
+    let (case, role) = labels(observed.index, "start").unwrap();
+    let HttpError {
+        envelope,
+        class,
+        reason,
+    } = observed.error;
+    format!(
+        "DOCKERLENS_NATIVE_SUPPLEMENTARY_HTTP: step={} case={case} role={role} op=start site=lifecycle_start expected=204 actual={} envelope={envelope} class={class} reason={reason}",
+        state.step, observed.status
+    )
+}
+
+// Original parsed response only, after api_capture's success guard. No new I/O.
+pub(super) fn observe_http_start(owner: usize, index: usize, status: u16, error: HttpError) {
+    if status == 204 || !http_scope(owner, index) {
+        return;
+    }
+    STATE.with(|slot| {
+        let mut state = slot.get().unwrap();
+        let observed = HttpObservation {
+            index,
+            status,
+            error,
+        };
+        state.http = Some(observed);
+        slot.set(Some(state));
+        eprintln!("{}", http_line(state, observed));
+    });
+}
+
+#[cfg(test)]
+pub(super) fn observed_http_line() -> Option<String> {
+    STATE.with(|slot| {
+        let state = slot.get()?;
+        Some(http_line(state, state.http?))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplementary_http_scope_requires_original_owner_index_stage_and_positive_slot() {
+        let error = HttpError {
+            envelope: "message",
+            class: "identity",
+            reason: "invalid_argument",
+        };
+        observe_http_start(1, 0, 500, error);
+        assert!(observed_http_line().is_none());
+        let guard = Run::for_owner(1);
+        stage(0, "prepare");
+        observe_http_start(1, 0, 500, error);
+        assert!(observed_http_line().is_none());
+        stage(1, "start");
+        observe_http_start(1, 0, 500, error);
+        assert!(observed_http_line().is_none());
+        stage(10, "start");
+        observe_http_start(1, 10, 500, error);
+        assert!(observed_http_line().is_none());
+        stage(0, "start");
+        observe_http_start(2, 0, 500, error);
+        observe_http_start(1, 0, 204, error);
+        assert!(observed_http_line().is_none());
+        observe_http_start(1, 0, 500, error);
+        let original = observed_http_line().unwrap();
+        observe_http_start(1, 0, 409, error);
+        assert_eq!(observed_http_line().as_ref(), Some(&original));
+        drop(guard);
+        observe_http_start(1, 0, 500, error);
+        assert!(observed_http_line().is_none());
+        let _unbound = Run::begin();
+        stage(0, "start");
+        observe_http_start(1, 0, 500, error);
+        assert!(observed_http_line().is_none());
+    }
 
     #[test]
     fn labels_refuse_unreachable_operations() {

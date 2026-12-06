@@ -889,7 +889,7 @@ if [[ -n $network_marker ]]; then marker=$network_marker; fi
 dns_diag_pattern='^DOCKERLENS_NATIVE_DNS_DIAG: peer=(ready|invalid|unavailable) resolver=(unrun|unavailable|embedded_(search|plain)|other_(search|plain)) default_a=(pass|fail|unrun) explicit_a=(pass|fail|unrun) dotted_a=(pass|fail|unrun) name_http=(pass|fail|unrun) ip_http=(pass|fail|unrun) edge_app=(pass|fail|unrun) cleanup=(pass|fail)$'
 edge_dns_causal=
 if (( exact_network_rich && !raw_capture_invalid && !foreign_family && original_run_status == 101 )) &&
-   [[ $result == *'DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns_cli_resolver'* ]]; then
+   [[ $result == *'DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns_'* ]]; then
   # Read the original bounded bytes. Libtest normally prints the FAILED row
   # first and then an owned output block. Its uncaptured form prints it after
   # the panic. Bind either layout to the exact failing assertion.
@@ -906,11 +906,21 @@ failed = b"test " + selected + b" ... FAILED"
 listed = b"    " + selected
 capture = b"---- " + selected + b" stdout ----"
 stage = b"DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns"
-generic = stage + b"_cli_resolver"
 family = b"DOCKERLENS_NATIVE_DNS_CAUSE"
-if (any(lines.count(line) != 1 for line in (running, failed, listed, stage, generic))
-        or [line for line in lines if stage in line] != [stage, generic]):
+child_family = b"DOCKERLENS_NATIVE_DNS_CHILD"
+stage_rows = [line for line in lines if stage in line]
+if (any(lines.count(line) != 1 for line in (running, failed, listed))
+        or len(stage_rows) != 2 or stage_rows[0] != stage):
     sys.exit(0)
+generic = stage_rows[1]
+stage_match = re.fullmatch(
+    stage + rb"_(output_limit|cli_(?:timeout|resolver|lookup|docker|exec|answer_present|unclassified)"
+    rb"|answer_(?:missing|wrong_ip|malformed|inconsistent)|alias_missing|fixture_exited|readiness_exhausted)",
+    generic,
+)
+if stage_match is None:
+    sys.exit(0)
+failure_stage = stage_match[1]
 summaries = [i for i, line in enumerate(lines) if line.startswith(b"test result:")]
 if len(summaries) != 1:
     sys.exit(0)
@@ -954,15 +964,84 @@ if footer and footer not in ([b"error" + cargo_failure],
                              [b"\x1b[1m\x1b[91merror\x1b[0m" + cargo_failure]):
     sys.exit(0)
 details = [(i, line) for i, line in enumerate(lines) if family in line]
+cause_pattern = family + rb": cause=(guard_missing|guard_error|lookup_unreachable)"
+children = [(i, line) for i, line in enumerate(lines) if child_family in line]
+child = None
+joined_resolver = False
+if children:
+    if len(children) != 1 or children[0][0] != cause_at + 1 or children[0][0] >= panic:
+        sys.exit(0)
+    child = children[0][1]
+    observed = re.fullmatch(
+        child_family + rb": stage=([a-z_]+) termination=(exit|signal|unknown)"
+        rb" status=(0|[1-9][0-9]{0,2}|none) capture=(complete|truncated)"
+        rb" phase=(unknown|create|start) class=([a-z_]+)",
+        child,
+    )
+    if observed is None:
+        sys.exit(0)
+    child_stage, termination, status, capture_state, phase, category = observed.groups()
+    code = int(status) if status != b"none" else None
+    status_valid = (
+        (termination == b"exit" and code is not None and 0 <= code <= 255)
+        or (termination == b"signal" and code is not None and 1 <= code <= 64)
+        or (termination == b"unknown" and code is None)
+    )
+    if (child_stage != failure_stage or not status_valid
+            or (capture_state == b"truncated") != (failure_stage == b"output_limit")):
+        sys.exit(0)
+    reserved_exits = {
+        42: b"cli_resolver", 124: b"cli_timeout", 125: b"cli_docker",
+        126: b"cli_exec", 127: b"cli_exec", 137: b"cli_timeout",
+    }
+    if capture_state == b"complete":
+        reserved = reserved_exits.get(code) if termination == b"exit" else None
+        if reserved is not None and failure_stage != reserved:
+            sys.exit(0)
+        if failure_stage in (b"cli_timeout", b"cli_exec") and failure_stage != reserved:
+            sys.exit(0)
+        if (termination == b"exit" and code == 0
+                and failure_stage not in (b"answer_missing", b"answer_wrong_ip", b"answer_malformed",
+                                          b"answer_inconsistent", b"alias_missing")):
+            sys.exit(0)
+
+    resolver_causes = {b"guard_missing": 42, b"guard_error": 42, b"lookup_unreachable": 1}
+    oci_phases = {b"engine_oci_create": b"create", b"engine_oci_start": b"start"}
+    engine_errnos = {b"engine_eagain", b"engine_eacces", b"engine_eperm", b"engine_enospc", b"engine_emfile"}
+    docker_causes = {b"docker_exit", b"docker_socket_unreachable",
+                     b"engine_container_missing", b"engine_network_endpoint"}
+    docker_causes.update(oci_phases, engine_errnos)
+    if category not in engine_errnos and phase != oci_phases.get(category, b"unknown"):
+        sys.exit(0)
+    if category != b"unknown":
+        if capture_state != b"complete" or termination != b"exit" or not code:
+            sys.exit(0)
+        if category in resolver_causes:
+            if failure_stage != b"cli_resolver" or code != resolver_causes[category]:
+                sys.exit(0)
+        elif (category not in docker_causes or failure_stage != b"cli_docker"
+              or (category in (b"docker_exit", b"docker_socket_unreachable") and code != 125)):
+            sys.exit(0)
+    if category in resolver_causes:
+        if len(details) == 1:
+            index, detail = details[0]
+            legacy_cause = re.fullmatch(cause_pattern, detail)
+            joined_resolver = (legacy_cause is not None and category == legacy_cause[1]
+                               and children[0][0] < index < panic
+                               and not any(lines[index + 1:panic]))
+        if not joined_resolver:
+            # The waited status and capture bound belong to the primary child
+            # even when its typed resolver sibling could not be authenticated.
+            child = child.rsplit(b" class=", 1)[0] + b" class=unknown"
+
 returns = [(i, line) for i, line in enumerate(lines) if b"DOCKERLENS_NATIVE_DNS_DIAG" in line]
-if len(details) == len(returns) == 1:
-    index, detail = details[0]
+if joined_resolver and len(returns) == 1:
     returned, diagnostic = returns[0]
-    if (cause_at < returned and returned + 1 == index < panic
-            and not any(lines[index + 1:panic])
-            and re.fullmatch(sys.argv[1].encode(), diagnostic)
-            and re.fullmatch(family + rb": cause=(guard_missing|guard_error|lookup_unreachable)", detail)):
+    if (children[0][0] < returned and returned + 1 == index
+            and re.fullmatch(sys.argv[1].encode(), diagnostic)):
         print(detail.decode())
+if child is not None:
+    print(child.decode())
 ' "$dns_diag_pattern" 2>/dev/null) || edge_dns_causal=
 fi
 inner_topology_diag=
