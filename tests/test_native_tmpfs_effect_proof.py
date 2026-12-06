@@ -4,6 +4,8 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -38,6 +40,18 @@ def fixture(lane="debian11-rootful"):
         containers = []
         for role_number, role in enumerate(("oracle", "rendered")):
             index = 2 * number + role_number
+            partial = []
+            extras = (("/dl-tmpfs-default", None, None, 268435456, 1023),
+                      ("/dl-tmpfs-size", 1048576, None, 1048576, 1023)) if number < 2 else (
+                      ("/dl-tmpfs-mode", None, 488, 268435456, 488),)
+            for target, requested_size, requested_mode, actual_size, actual_mode in extras:
+                partial.append({"configuration":{"type":"tmpfs", "target":target,
+                    "size_bytes":requested_size, "mode":requested_mode, "read_only":readonly},
+                    "effect":{"filesystem":"tmpfs", "capacity_bytes":actual_size, "mode":actual_mode,
+                        "mount_access":"ro" if readonly else "rw",
+                        "write_outcome":"refused" if readonly else "written" if requested_size is None
+                            else "written_then_enospc",
+                        "saturation_bytes":0 if readonly else requested_size}})
             containers.append({"role": role, "id": f"{index + 1:064x}",
                                "name": f"dl-tmpfs-Ab12Cd34-{index}", "owner": "Ab12Cd34",
                                "image_id": "sha256:" + "d" * 64,
@@ -47,16 +61,16 @@ def fixture(lane="debian11-rootful"):
                                "effect": {"filesystem": "tmpfs", "capacity_bytes": size,
                                           "mode": permissions, "mount_access": "ro" if readonly else "rw",
                                           "write_outcome": "refused" if readonly else "written_then_enospc",
-                                          "saturation_bytes": 0 if readonly else size}})
+                                          "saturation_bytes": 0 if readonly else size}, "partial": partial})
         cases.append({"size_bytes": size, "mode": permissions, "read_only": readonly,
                       "containers": containers})
-    value = {"schema_version": 1, "contract": "tmpfs-effect-v1", "admission": "unadmitted",
+    value = {"schema_version": 2, "contract": "tmpfs-effect-v2", "admission": "unadmitted",
              "context": copy.deepcopy(context),
              "apis": {"fixture_cli": context["rendering_api"], "renderer": context["rendering_api"],
                       "request": context["rendering_api"]},
              "borrowed_image": {"id": "sha256:" + "d" * 64, "identity": "unchanged", "removal": "not_owned"},
              "cases": cases, "limits": {"containers": 8, "deadline_seconds": 180, "retries": 0},
-             "coverage": "explicit_1MiB_0700_and_2MiB_0750_rw_ro_only",
+             "coverage": "explicit_1MiB_0700_and_2MiB_0750_plus_omitted_size_only_mode_only_rw_ro",
              "cleanup": {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False}}
     return value, context
 
@@ -142,6 +156,54 @@ class ProofControls(unittest.TestCase):
                 value["cases"].reverse()
             self.refuse(value, context)
 
+    def test_partial_options_and_measured_effects_remain_separate(self):
+        for case, mount, group, key, wrong in (
+            (0, 0, "configuration", "size_bytes", 268435456),
+            (0, 0, "configuration", "mode", 1023),
+            (0, 0, "effect", "capacity_bytes", 0),
+            (0, 0, "effect", "mode", True),
+            (0, 0, "effect", "capacity_bytes", 2**63),
+            (0, 0, "effect", "mode", 0o10000),
+            (0, 0, "effect", "capacity_bytes", 536870912),
+            (0, 0, "effect", "saturation_bytes", 0),
+            (0, 0, "effect", "mode", 511),
+            (0, 1, "effect", "capacity_bytes", 2097152),
+            (1, 0, "effect", "write_outcome", "written"),
+            (3, 0, "effect", "mode", 448),
+        ):
+            with self.subTest(case=case, mount=mount, field=key):
+                value, context = fixture()
+                value["cases"][case]["containers"][0]["partial"][mount][group][key] = wrong
+                self.refuse(value, context)
+
+    def test_partial_options_require_both_roles_and_the_fixed_destinations(self):
+        for change in (lambda rows: rows.reverse(), lambda rows: rows.pop(),
+                       lambda rows: rows[0]["configuration"].update(target="/outside")):
+            value, context = fixture()
+            change(value["cases"][0]["containers"][0]["partial"])
+            self.refuse(value, context)
+
+    def test_private_cli_uses_independent_harness_context(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / PROOF.FILENAME
+            value, context = fixture("upstream-rootless")
+            context["outer"]["socket_source"] = str(root / "socket")
+            value["context"] = copy.deepcopy(context)
+            args = [sys.executable, "-B", str(SOURCE), directory, context["candidate_sha"],
+                    context["run_id"], context["lane"], context["engine_release"],
+                    context["rendering_api"], context["mode"], context["docker_package"],
+                    context["fixture_image"], context["outer"]["image"],
+                    context["outer"]["id"], str(context["daemon_uid"])]
+            for expected in (0, 1):
+                if expected:
+                    value["cases"][0]["containers"][1]["partial"][0]["effect"]["mode"] = 0o755
+                path.write_text(json.dumps(value))
+                path.chmod(0o600)
+                result = subprocess.run(args, capture_output=True, check=False, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (expected, b"", b"invalid private tmpfs effect proof\n" if expected else b""))
+
     def test_role_order_refuses(self):
         value, context = fixture()
         value["cases"][0]["containers"].reverse()
@@ -181,7 +243,7 @@ class ProofControls(unittest.TestCase):
 
     def test_private_reader_refuses_missing_malformed_duplicate_and_oversize(self):
         with tempfile.TemporaryDirectory(prefix="dl-tmpfs-synthetic-") as directory:
-            path = Path(directory) / "tmpfs-effect-v1.json"
+            path = Path(directory) / "tmpfs-effect-v2.json"
             with self.assertRaises(PROOF.ContractError):
                 PROOF.read_proof(str(path))
             for data in (b"{", b'{"x":1,"x":2}', b"x" * 16385, b"NaN"):
@@ -192,7 +254,7 @@ class ProofControls(unittest.TestCase):
 
     def test_private_reader_refuses_mode_symlink_hardlink_and_directory(self):
         with tempfile.TemporaryDirectory(prefix="dl-tmpfs-synthetic-") as directory:
-            path = Path(directory) / "tmpfs-effect-v1.json"
+            path = Path(directory) / "tmpfs-effect-v2.json"
             other = Path(directory) / "synthetic-only"
             other.write_bytes(b"{}")
             other.chmod(0o600)
@@ -215,7 +277,7 @@ class ProofControls(unittest.TestCase):
 
     def test_private_reader_valid_synthetic_bytes(self):
         with tempfile.TemporaryDirectory(prefix="dl-tmpfs-synthetic-") as directory:
-            path = Path(directory) / "tmpfs-effect-v1.json"
+            path = Path(directory) / "tmpfs-effect-v2.json"
             value, context = fixture()
             path.write_text(json.dumps(value), encoding="utf-8")
             path.chmod(0o600)
@@ -226,7 +288,7 @@ class ProofControls(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="dl-tmpfs-synthetic-") as directory:
             owned = Path(directory) / "owned"
             owned.mkdir(mode=0o700)
-            path = owned / "tmpfs-effect-v1.json"
+            path = owned / "tmpfs-effect-v2.json"
             path.write_bytes(b"{}")
             path.chmod(0o600)
             owned.chmod(0o755)
@@ -236,7 +298,7 @@ class ProofControls(unittest.TestCase):
             link = Path(directory) / "linked"
             link.symlink_to(owned, target_is_directory=True)
             with self.assertRaises(PROOF.ContractError):
-                PROOF.read_proof(str(link / "tmpfs-effect-v1.json"))
+                PROOF.read_proof(str(link / "tmpfs-effect-v2.json"))
 
 
 if __name__ == "__main__":

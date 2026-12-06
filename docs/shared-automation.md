@@ -91,11 +91,10 @@ queue path. Native fixture qualification remains a separate product boundary.
 
 ## Native and release limitations
 
-The current harness still requires outer Podman on local and hosted callers.
-DockerLens #127 / held PR #128 and BoxFerry #469 own the required hosted Docker
-backend rollout and fresh qualification. The Renovate test-container extractor
-separately selects Docker on GitHub and Podman locally; this proves no native
-Engine behavior.
+The [canonical native harness](native-outer-runtime.md) uses outer Podman
+locally and verifies outer Docker for admitted hosted native jobs. Every
+changed candidate needs fresh qualification. The Renovate test-container
+extractor selects its backend separately and supplies no native Engine evidence.
 
 Release validation explicitly selects published API against the canonical
 registry baseline and actual chosen manifest version. Its final required guard
@@ -107,18 +106,16 @@ DockerLens's published `0.1.0` remains the baseline. See
 [ADR 0023](decisions/0023-development-and-published-api-checks.md) and
 [release guidance](releasing.md).
 
-## Fixed qualified native fixtures
+## Fixed native fixture pins
 
-During this overhaul, routine Renovate updates are disabled only for the five
-qualified tag/digest tuples in `scripts/native-conformance.sh`: the GHCR
-`docker-29-rootful`, `docker-29-rootless`, `docker-debian-11-rootful` and
-`docker-debian-11-rootless` images under `strukturpiloten`, plus
-`docker.io/library/busybox`. This follows the same temporary qualified-fixture
-choice as the workspace's FCOS/Podman targets. Docker #127 owns separately
-reviewed replacements and fresh native qualification. No manual-review-only
-Renovate PR stream is retained. Ordinary Rust dependencies, development tools,
-shared sources, nearby image names and other paths remain automatic under the
-shared integrity, age and compatibility rules.
+Routine Renovate updates are disabled for five tag/digest tuples in
+`scripts/native-conformance.sh`. The group covers
+`docker-29-rootful`, `docker-29-8-1-conformance-rootless`,
+`docker-debian-11-rootful` and `docker-debian-11-conformance-rootless` under
+`ghcr.io/strukturpiloten`, plus `docker.io/library/busybox`. The replacements
+require separate review and fresh native qualification. Ordinary Rust
+dependencies, development tools, shared sources, nearby image names and other
+paths retain the shared integrity, age and compatibility rules.
 
 ## Admitted API source and pending consumer validation
 

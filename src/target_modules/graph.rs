@@ -1,6 +1,6 @@
 use super::{
-    HealthTest, ImageCommand, MountSource, NetworkSource, PortHostIp, PortHostPort, TargetIntent,
-    TargetResource,
+    DeviceMapping, DevicePermissions, HealthTest, ImageCommand, MountSource, NetworkSource,
+    PidsLimit, PortHostIp, PortHostPort, TargetIntent, TargetResource, UlimitValue,
 };
 use crate::observation::ResourceRef;
 use crate::version::{
@@ -69,6 +69,10 @@ pub struct OperationGraph<'a> {
 
 /// The validated source of capability claims used for this inert graph.
 /// Offline targets never acquire an observation ID.
+/// Neither context establishes destination cgroup delegation or enforcement.
+/// Finite rootless PIDs output carries a separate unresolved destination
+/// prerequisite. Observed contexts bind an explicitly selected destination;
+/// profile contexts never invent a destination observation identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlanningContext {
     Observed(CapabilityScope),
@@ -571,21 +575,74 @@ impl<'a> OperationGraph<'a> {
                     if container.settings.stop_timeout_seconds.is_some() {
                         require(TargetField::StopTimeout, Capability::StopTimeout)?;
                     }
-                    if container.settings.memory_limit.is_some() {
+                    if let Some(memory) = container.settings.memory_limit {
                         require(TargetField::MemoryLimit, Capability::MemoryLimit)?;
+                        if matches!(&context, PlanningContext::Target(_))
+                            && matches!(memory, super::MemoryLimit::Bytes(bytes) if bytes.get() != 64 * 1024 * 1024)
+                        {
+                            return Err(PlanningError::MissingCapability {
+                                resource: reference,
+                                field: TargetField::MemoryLimit,
+                                capability: Capability::MemoryLimit,
+                            });
+                        }
                     }
-                    if container.settings.pids_limit.is_some() {
+                    if let Some(pids_limit) = container.settings.pids_limit {
                         require(TargetField::PidsLimit, Capability::PidsLimit)?;
+                        // Reviewed targets cover the two control counts and explicit
+                        // unlimited CREATE. The typed request can express other counts.
+                        if matches!(&context, PlanningContext::Target(_))
+                            && matches!(pids_limit, PidsLimit::Count(value) if !matches!(value.get(), 16 | 64))
+                        {
+                            return Err(PlanningError::MissingCapability {
+                                resource: reference,
+                                field: TargetField::PidsLimit,
+                                capability: Capability::PidsLimit,
+                            });
+                        }
                     }
                     if container.settings.shm_size_bytes.is_some() {
                         require(TargetField::ShmSize, Capability::ShmSize)?;
                     }
                     if !container.settings.ulimits.is_empty() {
-                        require(TargetField::Ulimits, Capability::Ulimits)?;
+                        // Intent validation permits only nofile. An exact reviewed
+                        // profile may admit the two demonstrated finite pairs alone.
+                        let reviewed_finite_nofile = matches!(&context, PlanningContext::Target(_))
+                            && capabilities.supports(Capability::UlimitNofile)
+                            && container.settings.ulimits.iter().all(|limit| {
+                                matches!(
+                                    (limit.soft, limit.hard),
+                                    (UlimitValue::Value(64 | 128), UlimitValue::Value(128))
+                                )
+                            });
+                        if !reviewed_finite_nofile {
+                            require(TargetField::Ulimits, Capability::Ulimits)?;
+                        }
                         require(TargetField::UlimitNofile, Capability::UlimitNofile)?;
                     }
                     if !container.settings.devices.is_empty() {
                         require(TargetField::DeviceMappings, Capability::DeviceMappings)?;
+                        if matches!(&context, PlanningContext::Target(_))
+                            && !matches!(
+                                container.settings.devices.as_slice(),
+                                [DeviceMapping {
+                                    host_path,
+                                    container_path,
+                                    permissions: DevicePermissions {
+                                        read: true,
+                                        write: false,
+                                        create: false,
+                                    },
+                                }] if host_path.bytes() == b"/dev/null"
+                                    && container_path.bytes() == b"/dev/native-null"
+                            )
+                        {
+                            return Err(PlanningError::MissingCapability {
+                                resource: reference,
+                                field: TargetField::DeviceMappings,
+                                capability: Capability::DeviceMappings,
+                            });
+                        }
                     }
                     if !container.settings.cap_add.is_empty()
                         || !container.settings.cap_drop.is_empty()
@@ -626,16 +683,23 @@ impl<'a> OperationGraph<'a> {
                     if !container.settings.extra_hosts.is_empty() {
                         require(TargetField::ExtraHosts, Capability::ExtraHosts)?;
                     }
-                    if container.settings.log_config.is_some() {
+                    if let Some(log) = &container.settings.log_config {
                         require(TargetField::LogConfig, Capability::LogConfig)?;
-                    }
-                    if container
-                        .settings
-                        .log_config
-                        .as_ref()
-                        .is_some_and(|log| !log.options.is_empty())
-                    {
-                        require(TargetField::LogOptionMaxSize, Capability::LogOptionMaxSize)?;
+                        if !log.options.is_empty() {
+                            require(TargetField::LogOptionMaxSize, Capability::LogOptionMaxSize)?;
+                            if matches!(&context, PlanningContext::Target(_))
+                                && log
+                                    .options
+                                    .iter()
+                                    .any(|option| !matches!(option.value(), b"64k" | b"1m" | b"1g"))
+                            {
+                                return Err(PlanningError::MissingCapability {
+                                    resource: reference,
+                                    field: TargetField::LogOptionMaxSize,
+                                    capability: Capability::LogOptionMaxSize,
+                                });
+                            }
+                        }
                     }
                     if container.settings.userns_mode.is_some() {
                         require(TargetField::UserNamespace, Capability::UserNamespace)?;
