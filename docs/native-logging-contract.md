@@ -39,6 +39,19 @@ Full owned inspections bind actual Cmd, Tty=false, image, owner, no inserted ini
 exact configured option strings and created/exited states. Terminal PID0 is
 never described as a live identity sample. Actual wait must return exactly0 LF;
 nonzero exit, never-started timestamps, OOM, restart or State.Error fails.
+The pinned Debian 11 rootful daemon can stamp StartedAt after a one-shot
+process has already generated its exit event. Both positive terminal
+timestamps may be reversed only on that profile and only inside the same
+successful START call sampled by the owner. The two clock samples are rounded
+inward to milliseconds. The optional private `start_ms` record contains the
+first start bound and eleven ordered subrecords of six characters each.
+Each subrecord holds two three-digit base64url millisecond offsets or six
+dots for an ordered timestamp pair. The producer bounds each reported
+wall-clock interval by the same START's monotonic elapsed time. The
+producer and reader also bind the encoded extent to monotonic work.
+The reader rechecks each affected slot against its own bounds and the
+existing 134-second work limit. Timestamp values and the start envelope
+stay in private custody.
 
 The CLI oracle explicitly sets `--log-driver` in the original cases and passes
 `--log-opt max-size=1m` for the sized json-file case. The rendered path uses the

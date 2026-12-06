@@ -47,7 +47,7 @@ mod linux {
         finite16: bool,
     }
 
-    fn config(args: &[String], current: u64) -> Result<Config> {
+    fn config(args: &[String], current: impl FnOnce() -> Result<u64>) -> Result<Config> {
         if args.len() != 3
             || !matches!(
                 args[0].as_str(),
@@ -70,7 +70,7 @@ mod linux {
         }
         let deadline: u64 = args[2].parse().map_err(|_| "arguments")?;
         if deadline
-            .checked_sub(current)
+            .checked_sub(current()?)
             .is_none_or(|left| left <= CLEANUP_NS || left > MAX_RUN_NS)
         {
             return Err("deadline");
@@ -691,11 +691,11 @@ mod linux {
                 arg.into_string().map_err(|_| "arguments")
             })
             .collect::<Result<_>>()?;
-        let config = config(&args, now()?)?;
         if unsafe { libc::getpid() } != 1 || unsafe { libc::getppid() } != 0 {
             return Err("identity");
         }
         single_threaded()?;
+        let config = config(&args, || super::controller::bound_clock(now))?;
         let mut handler: libc::sigaction = unsafe { std::mem::zeroed() };
         handler.sa_sigaction = cancel as *const () as usize;
         unsafe {
@@ -827,7 +827,7 @@ mod linux {
                 "0123456789abcdef0123456789abcdef".into(),
                 "100000000000".into(),
             ];
-            assert!(config(&base, 0).unwrap().finite16);
+            assert!(config(&base, || Ok(0)).unwrap().finite16);
             for name in [
                 "cli64",
                 "cli_unlimited",
@@ -837,17 +837,32 @@ mod linux {
             ] {
                 let mut args = base.clone();
                 args[0] = name.into();
-                assert!(config(&args, 0).is_ok());
+                assert!(config(&args, || Ok(0)).is_ok());
             }
-            assert!(config(&base, 54_000_000_000).is_err());
-            assert!(config(&base, 100_000_000_001).is_err());
+            assert!(config(&base, || Ok(54_000_000_000)).is_err());
+            assert!(config(&base, || Ok(100_000_000_001)).is_err());
             let mut args = base.clone();
             args[0] = "cli-unlimited".into();
-            assert!(config(&args, 0).is_err());
+            assert!(config(&args, || Ok(0)).is_err());
             let mut args = base;
             args[1] = "A".repeat(32);
-            assert!(config(&args, 0).is_err());
+            assert!(config(&args, || Ok(0)).is_err());
         }
+        #[test]
+        fn worker_config_refuses_before_using_the_deadline() {
+            let args =
+                ["cli16", "0123456789abcdef0123456789abcdef", "90000000000"].map(str::to_owned);
+            assert_eq!(config(&args, || Err("clock-domain")), Err("clock-domain"));
+            let mut malformed = args;
+            malformed[0] = "unowned".to_owned();
+            assert_eq!(
+                config(&malformed, || panic!(
+                    "foreign worker must not reach its clock gate"
+                )),
+                Err("arguments")
+            );
+        }
+
         #[test]
         fn commands_reject_replay_extra_and_duplicate_fields() {
             assert!(command(br#"{"command":"attempt","nonce":"n"}"#, "attempt", "n").is_ok());

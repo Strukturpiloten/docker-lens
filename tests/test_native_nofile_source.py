@@ -272,19 +272,27 @@ class NofileSourceTests(unittest.TestCase):
         health = re.sub(r'\s+', '', (ROOT / 'src/native_health_metadata_tests.rs').read_text())
         ordinary = health.split('fnapi(', 1)[1].split('fnnofile_network_api(', 1)[0]
         self.assertIn('self.request_allowed_with_body(method,path,body)', ordinary)
-        bridge = health.split('fnnofile_network_api(', 1)[1].split('fnapi_response(', 1)[0]
-        self.assertIn('request.matches(self,cleanup)', bridge)
-        self.assertIn('self.api_response(method,path,body,cleanup)', bridge)
-
+        bridge = health.split('fnnofile_network_api(', 1)[1].split('fnapi_capture(', 1)[0]
+        self.assertLess(bridge.index('request.matches(self,cleanup)'), bridge.index('request.parts()'))
+        self.assertIn('self.api_response(method,path,body,cleanup,|_|{})', bridge)
+        api_capture = health.split('fnapi_capture(', 1)[1].split('fnapi_response(', 1)[0]
+        self.assertIn('self.capture_process(', api_capture)
+        response = health.split('fnapi_response(', 1)[1]
+        self.assertIn('.api_capture(method,path,body,cleanup).require_success()', response)
 
     def test_status_observation_is_disabled_elsewhere_and_cleared_before_capture_failures(self):
         shared = (ROOT / "src/native_health_metadata_tests.rs").read_text()
-        capture = shared.split("fn capture_with<", 1)[1].split("fn charge_outer_snapshot", 1)[0]
+        wrapper, capture = shared.split("fn capture_with<", 1)[1].split("fn capture_process<", 1)
+        capture = capture.split("fn charge_outer_snapshot", 1)[0]
+        success = shared.split("fn require_success(", 1)[1].split("struct HealthRun {", 1)[0]
+        self.assertRegex(wrapper, r"self\.capture_process\(launch, input, cleanup\)\s*\.require_success\(\)")
         self.assertLess(capture.index("observation.begin_capture()"), capture.index("self.command_capture_room("))
-        self.assertLess(capture.index("original native command must complete successfully"), capture.index("output\n"))
+        self.assertLess(success.index("self.status.success()"), success.index("self.output"))
         observed = capture.index("observation.observe_stderr(status, &error)")
-        self.assertLess(capture.index('"private stream budget"'), observed)
-        self.assertLess(observed, capture.index("original native command must complete successfully"))
+        guard = capture.index('"private stream budget"')
+        self.assertLess(capture.index("observation.observe_stderr_overflow(status, error_overflow || error.len() > 8192)"), guard)
+        self.assertLess(guard, observed)
+        self.assertLess(observed, capture.index("NativeCommandCapture {\n            status,"))
         self.assertEqual(capture.count("observation.observe_stderr(status, &error)"), 1)
         self.assertNotIn("observation.observe(status)", capture)
         self.assertIn("nofile_command_observation: None", shared)

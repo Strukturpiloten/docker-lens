@@ -2,6 +2,7 @@
 //! Product rendering and catalogue stay inert.
 //! Reuses the existing private fixture budgets, ownership and terminal cleanup.
 
+use super::super::HOSTNAME_CHILD;
 use super::super::ProofTarget;
 use super::*;
 use crate::target::{ContainerHostname, ExtraHost};
@@ -22,8 +23,33 @@ const RESOLVER_CASES: [(&str, &[&str]); 4] = [
 const RESOLVER_CONTRACT: &str = "resolver-files-v2";
 const RESOLVER_FILE_LIMIT: usize = 4096;
 const OWNER_SLOTS: usize = 10;
-const OWNER_CLEANUP_CALLS: usize = OWNER_SLOTS * (5 + 2 * 2);
-const OWNER_CLEANUP_BYTES: usize = OWNER_CLEANUP_CALLS * (8192 + 2048);
+const CLEANUP_CALLS_PER_SLOT: usize = 5 + 2 * 2;
+const OWNER_CLEANUP_CALLS: usize = OWNER_SLOTS * CLEANUP_CALLS_PER_SLOT;
+const CLEANUP_ENVELOPE: usize = 8192 + 2048;
+const OWNER_CLEANUP_BYTES: usize = OWNER_CLEANUP_CALLS * CLEANUP_ENVELOPE;
+
+#[derive(Clone, Copy)]
+struct ChildScope {
+    case: &'static str,
+    role: &'static str,
+}
+
+impl ChildScope {
+    fn during<T>(self, operation: &'static str, action: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                HOSTNAME_CHILD.with(|scope| scope.set(None));
+            }
+        }
+        HOSTNAME_CHILD.with(|scope| {
+            assert!(scope.get().is_none(), "one hostname child operation");
+            scope.set(Some((self.case, self.role, operation)));
+        });
+        let _reset = Reset;
+        action()
+    }
+}
 
 fn authored_hostname(run: &str, case: usize) -> Option<String> {
     (case == 1).then(|| format!("dl-hostname-{run}"))
@@ -38,9 +64,12 @@ fn process_hostname_matches(bytes: &[u8], expected: &str) -> bool {
     bytes == format!("{expected}\n").as_bytes()
 }
 
-fn create(run: &mut HealthRun, index: usize) {
+fn create(run: &mut HealthRun, index: usize, scope: ChildScope) {
     assert!(
-        run.inspect(&run.names[index], false).0 == 404,
+        scope
+            .during("name_absent", || run.inspect(&run.names[index], false))
+            .0
+            == 404,
         "hostname name initially absent"
     );
     let authored = authored_hostname(&run.run, index / 2);
@@ -62,12 +91,12 @@ fn create(run: &mut HealthRun, index: usize) {
             HOST_PROCESS.into(),
         ]);
         run.attempted[index] = true;
-        let output = docker(run, &args);
+        let output = scope.during("create", || docker(run, &args));
         let id = std::str::from_utf8(&output)
             .ok()
             .and_then(|value| value.strip_suffix('\n'))
             .unwrap_or_else(|| panic!("closed hostname CLI create output"));
-        bind(run, index, id);
+        scope.during("bind_owner", || bind(run, index, id));
         return;
     }
     let container = ContainerIntent {
@@ -118,23 +147,22 @@ fn create(run: &mut HealthRun, index: usize) {
         "independently authored hostname request"
     );
     run.attempted[index] = true;
-    let (status, value) = run.api("POST", &path, Some(&request["body"]), false);
+    let (status, value) = scope.during("create", || {
+        run.api("POST", &path, Some(&request["body"]), false)
+    });
     assert!(status == 201, "hostname create accepted");
-    bind(
-        run,
-        index,
-        value["Id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("canonical hostname create ID")),
-    );
+    let id = value["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("canonical hostname create ID"));
+    scope.during("bind_owner", || bind(run, index, id));
 }
 
-fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
-    create(run, index);
+fn observe(run: &mut HealthRun, index: usize, scope: ChildScope, image: &Value) -> Value {
+    create(run, index, scope);
     let id = run.ids[index].clone().unwrap();
     let authored = authored_hostname(&run.run, index / 2);
     let expected = expected_hostname(&id, authored.as_deref());
-    let (status, configured) = run.inspect(&id, false);
+    let (status, configured) = scope.during("configured", || run.inspect(&id, false));
     assert!(
         status == 200 && owned(run, &configured, index, Some(&id)),
         "hostname configured ownership"
@@ -143,8 +171,8 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
         configured["Config"]["Hostname"] == expected,
         "hostname configured readback"
     );
-    start(run, index);
-    let (status, before) = run.inspect(&id, false);
+    scope.during("start", || start(run, index));
+    let (status, before) = scope.during("running_before", || run.inspect(&id, false));
     assert!(
         status == 200 && owned(run, &before, index, Some(&id)) && running(&before),
         "hostname running before effect"
@@ -155,7 +183,9 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
     );
     // The borrowed image must actually supply hostname. Any missing applet,
     // permission, runtime or transport failure is refusal, never a skipped cell.
-    let output = docker(run, &["exec".into(), id.clone(), "hostname".into()]);
+    let output = scope.during("hostname", || {
+        docker(run, &["exec".into(), id.clone(), "hostname".into()])
+    });
     assert!(
         process_hostname_matches(&output, &expected),
         "hostname process effect"
@@ -164,7 +194,7 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
         .unwrap()
         .strip_suffix('\n')
         .unwrap();
-    let (status, after) = run.inspect(&id, false);
+    let (status, after) = scope.during("running_after", || run.inspect(&id, false));
     assert!(
         status == 200 && owned(run, &after, index, Some(&id)) && running(&after),
         "hostname running after effect"
@@ -256,12 +286,15 @@ fn resolver_container(name: &str, image: &str, case: usize) -> ContainerIntent {
     }
 }
 
-fn resolver_create(run: &mut HealthRun, index: usize, case: usize, role: &str) {
+fn resolver_create(run: &mut HealthRun, index: usize, case: usize, scope: ChildScope) {
     assert!(
-        run.inspect(&run.names[index], false).0 == 404,
+        scope
+            .during("name_absent", || run.inspect(&run.names[index], false))
+            .0
+            == 404,
         "resolver name initially absent"
     );
-    if role == "oracle" {
+    if scope.role == "oracle" {
         // Preserve the original independently authored CLI singleton pairs.
         let (dns, host) = match case {
             0 => ("192.0.2.53", "fixture-v4.local:192.0.2.10"),
@@ -284,12 +317,12 @@ fn resolver_create(run: &mut HealthRun, index: usize, case: usize, role: &str) {
             HOST_PROCESS.into(),
         ];
         run.attempted[index] = true;
-        let output = docker(run, &args);
+        let output = scope.during("create", || docker(run, &args));
         let id = std::str::from_utf8(&output)
             .ok()
             .and_then(|value| value.strip_suffix('\n'))
             .unwrap_or_else(|| panic!("closed resolver CLI create output"));
-        bind(run, index, id);
+        scope.during("bind_owner", || bind(run, index, id));
         return;
     }
     let mut container = resolver_container(&run.names[index], &run.base, case);
@@ -315,15 +348,14 @@ fn resolver_create(run: &mut HealthRun, index: usize, case: usize, role: &str) {
         "independently authored resolver request"
     );
     run.attempted[index] = true;
-    let (status, value) = run.api("POST", &path, Some(&request["body"]), false);
+    let (status, value) = scope.during("create", || {
+        run.api("POST", &path, Some(&request["body"]), false)
+    });
     assert!(status == 201, "resolver create accepted");
-    bind(
-        run,
-        index,
-        value["Id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("canonical resolver create ID")),
-    );
+    let id = value["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("canonical resolver create ID"));
+    scope.during("bind_owner", || bind(run, index, id));
 }
 
 fn resolver_lines(bytes: &[u8]) -> Option<Vec<Vec<&str>>> {
@@ -558,21 +590,21 @@ fn resolver_observe(
     run: &mut HealthRun,
     index: usize,
     case: usize,
-    role: &str,
+    scope: ChildScope,
     image: &Value,
 ) -> Value {
-    resolver_create(run, index, case, role);
+    resolver_create(run, index, case, scope);
     let id = run.ids[index].clone().unwrap();
     let own_hostname = expected_hostname(&id, None);
-    let (status, configured) = run.inspect(&id, false);
+    let (status, configured) = scope.during("configured", || run.inspect(&id, false));
     assert!(
         status == 200
             && owned(run, &configured, index, Some(&id))
             && resolver_configured(&configured, case).is_some(),
         "resolver configured ownership and values"
     );
-    start(run, index);
-    let (status, before) = run.inspect(&id, false);
+    scope.during("start", || start(run, index));
+    let (status, before) = scope.during("running_before", || run.inspect(&id, false));
     let configured = resolver_configured(&before, case);
     assert!(
         status == 200
@@ -585,31 +617,35 @@ fn resolver_observe(
     );
     // A sentinel byte distinguishes an exact bounded file from truncation.
     // Missing applets, permissions and command failures refuse the lane.
-    let resolv = docker(
-        run,
-        &[
-            "exec".into(),
-            id.clone(),
-            "head".into(),
-            "-c".into(),
-            (RESOLVER_FILE_LIMIT + 1).to_string(),
-            "/etc/resolv.conf".into(),
-        ],
-    );
-    let hosts = docker(
-        run,
-        &[
-            "exec".into(),
-            id.clone(),
-            "head".into(),
-            "-c".into(),
-            (RESOLVER_FILE_LIMIT + 1).to_string(),
-            "/etc/hosts".into(),
-        ],
-    );
+    let resolv = scope.during("resolv", || {
+        docker(
+            run,
+            &[
+                "exec".into(),
+                id.clone(),
+                "head".into(),
+                "-c".into(),
+                (RESOLVER_FILE_LIMIT + 1).to_string(),
+                "/etc/resolv.conf".into(),
+            ],
+        )
+    });
+    let hosts = scope.during("hosts", || {
+        docker(
+            run,
+            &[
+                "exec".into(),
+                id.clone(),
+                "head".into(),
+                "-c".into(),
+                (RESOLVER_FILE_LIMIT + 1).to_string(),
+                "/etc/hosts".into(),
+            ],
+        )
+    });
     let files = resolver_file_observations(case, &resolv, &hosts, &own_hostname)
         .unwrap_or_else(|| panic!("independently expected resolver file records"));
-    let (status, after) = run.inspect(&id, false);
+    let (status, after) = scope.during("running_after", || run.inspect(&id, false));
     assert!(
         status == 200
             && owned(run, &after, index, Some(&id))
@@ -619,7 +655,46 @@ fn resolver_observe(
             && before["State"]["StartedAt"] == after["State"]["StartedAt"],
         "resolver stable running identity and values"
     );
-    resolver_receipt(role, &run.api, &before, configured.unwrap(), files)
+    resolver_receipt(scope.role, &run.api, &before, configured.unwrap(), files)
+}
+
+fn observe_and_retire(
+    run: &mut HealthRun,
+    index: usize,
+    reserved: &mut (usize, usize),
+    retirement_uncertain: &mut bool,
+    observe: impl FnOnce(&mut HealthRun) -> Value,
+) -> Value {
+    assert!(!run.attempted.iter().any(|attempted| *attempted));
+    let observation = observe(run);
+    if index + 1 == OWNER_SLOTS {
+        return observation;
+    }
+
+    // Only the captured values and globally registered identity survive the
+    // slot. Later proof comparisons do not touch the live container.
+    *retirement_uncertain = true;
+    let (calls, bytes) = (run.calls.get(), run.bytes.get());
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkReservedRetirement {
+        ordinary: (calls - reserved.0, bytes - reserved.1),
+        terminal_calls: CLEANUP_CALLS_PER_SLOT,
+    });
+    let disposition = cleanup_range(run, index..index + 1).0;
+    let captured = run.bytes.get() - bytes;
+    assert!(
+        disposition == CleanupDisposition::VerifiedAbsent
+            && run.calls.get() - calls == CLEANUP_CALLS_PER_SLOT
+            && (1..=CLEANUP_CALLS_PER_SLOT * CLEANUP_ENVELOPE).contains(&captured),
+        "exact owner-verified hostname work retirement"
+    );
+    reserved.0 += CLEANUP_CALLS_PER_SLOT;
+    reserved.1 += captured;
+    run.attempted[index] = false;
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkAfterReservedRetirement {
+        reserved: *reserved,
+    });
+    *retirement_uncertain = false;
+    observation
 }
 
 fn combined_cleanup_room(backend: SourceOuterBackend, calls: usize, bytes: usize) -> bool {
@@ -659,12 +734,26 @@ fn live_hostname_matches_engine() {
     run.ids = vec![None; OWNER_SLOTS];
     run.attempted = vec![false; OWNER_SLOTS];
     let backend = source_outer_backend();
-    let owner = BoundOuterCleanupOwner::bind(&run);
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
+    eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_context");
+    let owner = ChildScope {
+        case: "context",
+        role: "outer",
+    }
+    .during("snapshot", || BoundOuterCleanupOwner::bind(&run));
+    let mut retirement_uncertain = false;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_context");
         let outer = owner.snapshot.clone();
-        let daemon_uid = run.context();
-        let image = image_snapshot(&run);
+        let daemon_uid = ChildScope {
+            case: "context",
+            role: "daemon",
+        }
+        .during("context_checks", || run.context());
+        let image = ChildScope {
+            case: "context",
+            role: "image",
+        }
+        .during("snapshot", || image_snapshot(&run));
         assert!(
             image["config"]["Volumes"].is_null() || image["config"]["Volumes"] == json!({}),
             "borrowed fixture has no automatic mounts"
@@ -688,59 +777,105 @@ fn live_hostname_matches_engine() {
         })
         .collect();
         let mut cases = Vec::new();
+        let mut reserved = (0, 0);
+        let mut index = 0;
         for (case, name) in CASES.into_iter().enumerate() {
             eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_effects");
-            let containers = [
-                observe(&mut run, 2 * case, &image),
-                observe(&mut run, 2 * case + 1, &image),
-            ];
+            let containers = ["oracle", "rendered"].map(|role| {
+                let proof = observe_and_retire(
+                    &mut run,
+                    index,
+                    &mut reserved,
+                    &mut retirement_uncertain,
+                    |run| observe(run, index, ChildScope { case: name, role }, &image),
+                );
+                index += 1;
+                proof
+            });
             cases.push(json!({"case":name,"authored_hostname":authored_hostname(&run.run, case),"containers":containers}));
         }
         let mut resolver_cases = Vec::new();
-        let mut index = CASES.len() * 2;
         for (case, (name, roles)) in RESOLVER_CASES.into_iter().enumerate() {
-            // Keep the established closed stage-marker vocabulary.
             eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_effects");
             let containers: Vec<_> = roles
                 .iter()
-                .map(|role| {
-                    let proof = resolver_observe(&mut run, index, case, role, &image);
+                .map(|&role| {
+                    let proof = observe_and_retire(
+                        &mut run,
+                        index,
+                        &mut reserved,
+                        &mut retirement_uncertain,
+                        |run| {
+                            resolver_observe(
+                                run,
+                                index,
+                                case,
+                                ChildScope { case: name, role },
+                                &image,
+                            )
+                        },
+                    );
                     index += 1;
                     proof
                 })
                 .collect();
             resolver_cases.push(json!({"case":name,"containers":containers}));
         }
+        assert_eq!(index, OWNER_SLOTS);
+        assert_eq!(reserved.0, OWNER_CLEANUP_CALLS - CLEANUP_CALLS_PER_SLOT);
         assert!(
-            combined_cleanup_room(backend, run.calls.get(), run.bytes.get()),
+            combined_cleanup_room(
+                backend,
+                run.calls.get() - reserved.0,
+                run.bytes.get() - reserved.1
+            ),
             "combined cleanup and final ordinary snapshot reserve"
         );
-        (outer, daemon_uid, image, cases, resolver_cases)
+        run.finish_borrowed_work();
+        (outer, daemon_uid, image, cases, resolver_cases, reserved)
     }));
     let before_cleanup = (run.calls.get(), run.bytes.get());
     eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_cleanup");
-    let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
-        .unwrap_or(CleanupDisposition::OuterTeardownRequired);
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(Instant::now()));
+    let disposition = if retirement_uncertain {
+        CleanupDisposition::OuterTeardownRequired
+    } else {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
+            .unwrap_or(CleanupDisposition::OuterTeardownRequired)
+    };
     terminal_cleanup(&mut run, &owner, disposition);
-    let (outer, daemon_uid, image, cases, resolver_cases) =
+    let (outer, daemon_uid, image, cases, resolver_cases, reserved) =
         require_verified_result(result, disposition);
+    let (cleanup_calls, cleanup_bytes) = run.begin_borrowed_final(
+        Instant::now(),
+        before_cleanup.0 - reserved.0,
+        before_cleanup.1 - reserved.1,
+    );
     assert!(
-        run.calls.get().checked_sub(before_cleanup.0) == Some(OWNER_CLEANUP_CALLS)
-            && run
-                .bytes
-                .get()
-                .checked_sub(before_cleanup.1)
-                .is_some_and(|bytes| bytes <= OWNER_CLEANUP_BYTES),
+        cleanup_calls == OWNER_CLEANUP_CALLS && cleanup_bytes <= OWNER_CLEANUP_BYTES,
         "exact closed hostname and resolver cleanup accounting"
     );
     assert!(
         !run.image_attempted && run.derived_id.is_none(),
         "borrowed hostname image never owned"
     );
-    assert!(
-        image_snapshot(&run) == image && outer_context(&run) == outer,
-        "hostname borrowed image and outer unchanged"
-    );
+    // Final child captures must still fit before the original 46-second
+    // margin. Publication retains the full original absolute deadline.
+    let publication_deadline = run.deadline;
+    run.deadline -= BorrowedOwnerPhase::CLEANUP;
+    eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_final");
+    let final_image = ChildScope {
+        case: "final",
+        role: "image",
+    }
+    .during("snapshot", || image_snapshot(&run));
+    assert!(final_image == image, "hostname borrowed image unchanged");
+    let final_outer = ChildScope {
+        case: "final",
+        role: "outer",
+    }
+    .during("snapshot", || outer_context(&run));
+    assert!(final_outer == outer, "hostname outer unchanged");
     let ordinary_calls =
         96 + usize::from(run.lane.starts_with("debian11-")) + 2 * backend.snapshot_extra_calls();
     assert!(
@@ -759,7 +894,7 @@ fn live_hostname_matches_engine() {
         "resolver":{"contract":RESOLVER_CONTRACT,"cases":resolver_cases},
         "cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: hostname_evidence");
-    target.publish_before(&proof, run.deadline);
+    target.publish_before(&proof, publication_deadline);
 }
 
 #[test]

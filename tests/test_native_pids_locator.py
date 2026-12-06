@@ -108,6 +108,9 @@ class KernelTree:
         (self.proc / "self/ns/cgroup").symlink_to(self.ns / "cgroup")
         self.source.reader_cgroup_namespace = self.source.open(str(self.ns / "cgroup"))
         self.source.reader_time_namespace = self.source.open(str(self.ns / "time"))
+        for name in ("time", "time_for_children"):
+            (self.proc / "self/ns" / name).symlink_to(self.ns / "time")
+        (self.proc / "self/timens_offsets").write_text("monotonic 0 0\nboottime 0 0\n")
         self.source.authenticated_parent_cgroup_namespace = self.source.reader_cgroup_namespace
         def mount_id(_fd, observer=None):
             if observer is None:
@@ -137,6 +140,23 @@ class KernelTree:
         (directory / "exe").symlink_to(self.rootfs / "usr/bin/dockerd")
         for name, target in (("pid", namespace), ("mnt", "mnt"), ("cgroup", "cgroup"), ("user", "user"), ("time", "time")):
             (directory / "ns" / name).symlink_to(self.ns / target)
+        (directory / "ns/time_for_children").symlink_to(self.ns / "time")
+        (directory / "timens_offsets").write_text("monotonic 0 0\nboottime 0 0\n")
+        if getattr(self, "distinct_worker_clocks", False) and namespace in l.ORDER:
+            self.worker_clock(pid, namespace)
+
+    def worker_clock(self, pid, slot):
+        clock = self.ns / ("time-" + slot)
+        clock.touch(exist_ok=True)
+        for name in ("time", "time_for_children"):
+            link = self.proc / str(pid) / "ns" / name
+            link.unlink()
+            link.symlink_to(clock)
+
+    def distinct_worker_time_domains(self):
+        self.distinct_worker_clocks = True
+        for index, slot in enumerate(l.ORDER):
+            self.worker_clock(200 + index, slot)
 
     def magic(self, fd, observer=None):
         path = os.readlink("/proc/self/fd/" + str(fd))
@@ -1098,6 +1118,7 @@ class LocatorTests(unittest.TestCase):
         lease = l.PeerLease(runtime, Connected())
         lease.close()
         runtime.inspect = lambda cid: tree.inspects[cid]
+        source.verify_reference_clock()
         return runtime
 
     def test_daemon_bind_probes_one_held_unix_peer_and_preserves_fail_closed_checks(self):
@@ -1435,6 +1456,119 @@ class LocatorTests(unittest.TestCase):
                     runtime = self.runtime(tree)
                     runtime.locate_batch(tree.ids)
             with self.subTest(pid=pid):
+                self.run_tree(True, run)
+
+    def test_distinct_zero_worker_clocks_are_bound_and_rechecked_by_role(self):
+        def run(tree):
+            tree.distinct_worker_time_domains()
+            runtime = self.runtime(tree)
+            before = frozenset(tree.source.owned)
+            result = runtime.locate_batch(tree.ids)
+            self.assertEqual(tuple(result), l.ORDER)
+            worker_domains = set()
+            for item in result.values():
+                process = item.process
+                time_fd, strict = tree.source.process_times[process]
+                self.assertFalse(strict)
+                self.assertIn(process, tree.source.zero_workers)
+                self.assertNotEqual(b.identity(time_fd), b.identity(tree.source.reader_time_namespace))
+                worker_domains.add(b.identity(time_fd))
+                self.assertEqual(tree.source.snapshot(process, item.group)["current"], 1)
+            self.assertEqual(len(worker_domains), 6)
+            item = result["cli16"]
+            before_move = frozenset(tree.source.owned)
+            tree.worker_clock(item.process.pid, "rendered16")
+            with self.assertRaises(b.Refusal):
+                tree.source.snapshot(item.process, item.group)
+            self.assertEqual(tree.source.owned, before_move)
+            tree.source.release_since(before)
+            self.assertEqual(tree.source.zero_workers, set())
+        self.run_tree(True, run)
+
+    def test_held_clock_refusals_never_publish_the_reference_or_leak_fds(self):
+        for fault in ("missing", "monotonic", "boottime", "duplicate", "malformed",
+                      "oversize", "split", "moving", "expired"):
+            with self.subTest(fault=fault):
+                def run(tree):
+                    offsets = tree.proc / "self/timens_offsets"
+                    source = tree.source
+                    before = frozenset(source.owned)
+                    children = tree.proc / "self/ns/time_for_children"
+                    def split():
+                        children.unlink()
+                        children.symlink_to(tree.ns / "mnt")
+                    if fault == "missing":
+                        offsets.unlink()
+                    elif fault == "monotonic":
+                        offsets.write_text("monotonic 1 0\nboottime 0 0\n")
+                    elif fault == "boottime":
+                        offsets.write_text("monotonic 0 0\nboottime -1 999999999\n")
+                    elif fault == "duplicate":
+                        offsets.write_text("monotonic 0 0\nmonotonic 0 0\n")
+                    elif fault == "malformed":
+                        offsets.write_text("monotonic 0 0\nboottime +0 0\n")
+                    elif fault == "oversize":
+                        offsets.write_bytes(b"x" * 129)
+                    elif fault == "split":
+                        split()
+                    original = os.read
+                    def read(fd, count):
+                        raw = original(fd, count)
+                        if count == 129:
+                            if fault == "moving":
+                                split()
+                            elif fault == "expired":
+                                source.budget.clock = lambda: source.budget.work_ns
+                        return raw
+                    with patch.object(l.os, "read", side_effect=read):
+                        with self.assertRaises((b.Refusal, FileNotFoundError)):
+                            source.verify_reference_clock()
+                    self.assertFalse(getattr(source, "zero_reference", False))
+                    self.assertEqual(source.owned, before)
+                self.run_tree(True, run)
+
+    def test_host_clock_source_byte_and_read_preflight_precedes_opens(self):
+        for missing in ("none", "bytes", "reads"):
+            with self.subTest(missing=missing):
+                def run(tree):
+                    source = tree.source
+                    budget = source.budget
+                    budget.bytes = b.SOURCE_BYTES - (129 if missing == "bytes" else 130)
+                    budget.reads = 65536 - (1 if missing == "reads" else 2)
+                    before_fds = frozenset(source.owned)
+                    before_opens = budget.opens
+                    if missing == "none":
+                        source.verify_reference_clock()
+                        self.assertTrue(source.zero_reference)
+                        self.assertEqual((budget.bytes, budget.reads), (b.SOURCE_BYTES, 65536))
+                        self.assertEqual(budget.opens - before_opens, 5)
+                    else:
+                        with patch.object(l.os, "read", wraps=os.read) as actual:
+                            with self.assertRaises(b.Refusal):
+                                source.verify_reference_clock()
+                            actual.assert_not_called()
+                        self.assertFalse(getattr(source, "zero_reference", False))
+                        self.assertEqual(budget.opens, before_opens)
+                    self.assertEqual(source.owned, before_fds)
+                self.run_tree(True, run)
+
+    def test_clock_open_ceiling_refuses_before_unreserved_open_without_fd_leak(self):
+        for remaining in (4, 5):
+            with self.subTest(remaining=remaining):
+                def run(tree):
+                    source = tree.source
+                    source.budget.opens = 32768 - remaining
+                    before = frozenset(source.owned)
+                    with patch.object(l.os, "open", wraps=os.open) as actual:
+                        if remaining == 5:
+                            source.verify_reference_clock()
+                            self.assertTrue(source.zero_reference)
+                        else:
+                            with self.assertRaises(b.Refusal):
+                                source.verify_reference_clock()
+                            self.assertFalse(getattr(source, "zero_reference", False))
+                        self.assertEqual(actual.call_count, remaining)
+                    self.assertEqual(source.owned, before)
                 self.run_tree(True, run)
 
     def test_accounted_worker_child_time_namespace_is_rechecked_too(self):

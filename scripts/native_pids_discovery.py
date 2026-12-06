@@ -230,7 +230,8 @@ class _Lease:
         previous = frozenset(self.source.owned)
         retained = False
         try:
-            process = boundary.matching_call(self._matching, self.source.process, record.pid, record.start)
+            acquire = self.source.worker_candidate if self.mode is Mode.WORKERS else self.source.process
+            process = boundary.matching_call(self._matching, acquire, record.pid, record.start)
             with boundary.matching_scope(self._matching, "mprocbind"):
                 require(type(process) is boundary.Process
                         and process.pid == record.pid and process.start == record.start

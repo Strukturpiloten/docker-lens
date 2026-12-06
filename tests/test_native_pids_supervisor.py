@@ -123,6 +123,48 @@ class ChannelTests(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_sample_sender_charges_compact_frame_before_writing(self):
+        for variant in ("success", "budget", "transport"):
+            with self.subTest(variant=variant):
+                peer_socket, server = socket.socketpair()
+                with peer_socket, server:
+                    peer = s.peer_socket(server)
+                    try:
+                        budget = b.Budget(time.monotonic_ns() + 180_000_000_000)
+                        channel = s.Channel(server, budget, peer[3])
+                        sample = {"tasks": [[419, 1190], [420, 1200]],
+                                  "task_namespace_ids": [[419, [419, 7, 1], [419, 7, 1]],
+                                                         [420, [420, 8, 2], [419, 7, 1]]],
+                                  "attribution": {"controllers": []}}
+                        reply = {"version": 1, "sequence": 1, "op": "Sample", "sample": sample}
+                        packed = {
+                            "version": 1, "sequence": 1, "op": "Sample",
+                            "sample": {"tasks": [[1190, [419, 7, 1]], [1200, [420, 8, 2], [419, 7, 1]]],
+                                       "attribution": {"controllers": []}},
+                        }
+                        payload = json.dumps(packed, separators=(",", ":"), sort_keys=True).encode("ascii")
+                        expected = struct.pack("!I", len(payload)) + payload
+                        if variant == "budget":
+                            budget.emit(64 * 1024 - len(expected) + 1)
+                            with self.assertRaises(b.Refusal):
+                                channel.response(reply)
+                            server.close()
+                            peer_socket.settimeout(1)
+                            self.assertEqual(peer_socket.recv(1), b"")
+                        elif variant == "transport":
+                            peer_socket.close()
+                            with self.assertRaises(OSError):
+                                channel.response(reply)
+                            self.assertEqual(budget.output, len(expected))
+                        else:
+                            channel.response(reply)
+                            peer_socket.settimeout(1)
+                            with peer_socket.makefile("rb") as stream:
+                                self.assertEqual(stream.read(len(expected)), expected)
+                            self.assertEqual(budget.output, len(expected))
+                    finally:
+                        os.close(peer[3])
+
     def test_literal_frame_encoding_sequence_duplicate_and_size_refusals(self):
         for payload in (b"\0\0\0\0", struct.pack("!I", 16385),
                         frame({"version": 1, "sequence": 2, "op": "LocateBatch"}),
@@ -601,7 +643,7 @@ class RootFactoryTests(unittest.TestCase):
                        "context": {"backend": "podman", "candidate": "a" * 40, "run": "run1",
                                    "lane": "upstream-rootful" if rootful else "upstream-rootless", "outer_id": "b" * 64},
                        "owner_labels": {"io.dockerlens.native-pids": "run1"},
-                       "external_source": {"bytes": 1024 * 1024, "reads": 1024}}
+                       "external_source": {"bytes": 1024 * 1024 + 910, "reads": 1024 + 14}}
             class Connected:
                 def getsockopt(_self, _level, option, *_size):
                     return os.dup(tree.pipe[0]) if option == 77 else struct.pack("3i", peer_pid, peer_uid, peer_uid)
@@ -646,6 +688,21 @@ class RootFactoryTests(unittest.TestCase):
             response = session.handle({"version": 1, "sequence": 4, "op": "Sample", "slot": "cli16", "phase": "before"}, channel)
             self.assertEqual(response["sample"]["current"], 1)
             self.assertEqual(response["sample"]["task_namespace_ids"], [[200, [200, 500, 70, 1], [200, 500, 70, 1]]])
+        self.run_factory(run)
+
+    def test_nonzero_host_never_confirms_or_admits_worker_discovery(self):
+        def run(tree, session, channel, request, _calls):
+            self.assertEqual(session.handle(request, channel)["status"], "pending")
+            retained = frozenset(tree.source.owned)
+            path = tree.proc / "self/timens_offsets"
+            path.write_text("monotonic 0 0\nboottime 1 0\n")
+            with self.assertRaises(b.Refusal):
+                session.handle({"version": 1, "sequence": 2, "op": "ConfirmRuntime"}, channel)
+            self.assertEqual(session.phase, "pending")
+            self.assertTrue(session.failed)
+            self.assertEqual(tree.source.owned, retained)
+            with self.assertRaises(b.Refusal):
+                session.handle({"version": 1, "sequence": 3, "op": "LocateBatch", "slots": tree.ids}, channel)
         self.run_factory(run)
 
     def test_rootful_direct_daemon_may_be_outer_init_in_same_pid_namespace_and_group(self):
@@ -814,8 +871,17 @@ class RootFactoryTests(unittest.TestCase):
                             (tree.cg / "owned/pids.events").write_text(f"max {failures}\n")
                         sample = call("Sample", slot=slot, phase=phase)["sample"]
                         self.assertEqual(sample["current"], count)
-                        self.assertEqual(len(sample["tasks"]), count)
+                        self.assertNotIn("task_namespace_ids", sample)
+                        self.assertEqual(sample["tasks"], [
+                            [pid * 10, [pid, 5000 + pid, 7000 + pid, index + 1]]
+                            if index else [pid * 10, [pid, 500 + slot_index, 70 + slot_index, 1]]
+                            for index, pid in enumerate(members)
+                        ])
                         self.assertTrue(sample["attribution"]["complete_chain"])
+                        self.assertEqual(sample["attribution"]["controllers"][0][1:5], [
+                            sample["cgroup_type"], "max" if slot.endswith("unlimited") else int(slot[-2:]),
+                            count, 1 if slot.endswith("16") and phase in ("after_failure", "after_release") else 0,
+                        ])
                 if include_recheck:
                     call("RecheckBatch")
                 self.assertEqual(call("SealMeasurements")["status"], "sealed")
@@ -827,8 +893,8 @@ class RootFactoryTests(unittest.TestCase):
                     "inspect_body_bytes_reserved": expected_inspect_bytes, "runtime_probe_calls_reserved": 1,
                     "runtime_probe_body_bytes_reserved": 4096})
                 ledger = final["source_ledger"]
-                self.assertEqual(ledger["external_reserved"], {"bytes": 1048576, "reads": 1024})
-                self.assertEqual(ledger["root_reserved"]["bytes"] + 1048576, ledger["total_reserved"]["bytes"])
+                self.assertEqual(ledger["external_reserved"], {"bytes": 1048576 + 910, "reads": 1024 + 14})
+                self.assertEqual(ledger["root_reserved"]["bytes"] + 1048576 + 910, ledger["total_reserved"]["bytes"])
                 self.assertLessEqual(ledger["total_reserved"]["bytes"], 33554432)
                 self.assertLessEqual(ledger["total_reserved"]["reads"], 65536)
                 self.assertEqual(ledger["fds"]["source_owned_remaining"], 0)
@@ -1102,6 +1168,14 @@ class BindObservationTests(unittest.TestCase):
         self.assertEqual(ast.dump(probe.keywords[0].value),
             "Attribute(value=Name(id='_BIND', ctx=Load()), attr='scope', ctx=Load())")
         probe.keywords.clear()
+        from ast import If, dump, parse, walk
+        confirm, = (node for node in walk(method) if isinstance(node, If)
+                    and ast.unparse(node.test) == "operation == 'ConfirmRuntime'")
+        added, = [index for index, statement in enumerate(confirm.body)
+                  if dump(statement) == dump(parse("self.source.verify_reference_clock()").body[0])]
+        self.assertEqual(ast.unparse(confirm.body[added - 1]), "self.runtime.check_daemon()")
+        self.assertEqual(ast.unparse(confirm.body[added + 1]), "self.phase = 'confirmed'")
+        del confirm.body[added]
         raw = (Path(__file__).parent / "fixtures/native_pids_pre_observer_methods.json").read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(),
             "b9b67119b1ce97aca44d7121e4f747dadcf41aa33f7d502743536838d997f46c")

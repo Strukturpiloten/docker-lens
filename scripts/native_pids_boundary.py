@@ -921,7 +921,7 @@ class LinuxSource:
                     temporary.append(fd)
                     require(identity(fd) == identity(expected))
                 if hasattr(self, "check_task_time_namespace"):
-                    self.check_task_time_namespace(directory)
+                    self.check_task_time_namespace(directory, proc)
                 require(start_from_stat(self.read(directory, "stat", 1024), tid) == first)
                 last_status = self.read(directory, "status", 4096)
                 require(process_status(last_status, tid) == task_status

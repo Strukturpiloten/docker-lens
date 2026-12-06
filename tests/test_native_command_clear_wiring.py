@@ -218,6 +218,54 @@ else:
             self.assertNotIn("DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE:", result.stderr)
             self.assertNotIn(SECRET, result.stdout + result.stderr)
 
+    def test_closed_case_child_is_bound_to_the_first_shared_status_panic(self):
+        def stage(phase, role="rendered"):
+            return f"DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case=entrypoint_clear role={role} stage={phase}\n"
+
+        def child(op, status="exit_7"):
+            return f"DOCKERLENS_NATIVE_COMMAND_CLEAR_CHILD: case=entrypoint_clear role=rendered op={op} exit={status}\n"
+
+        panic = (f"thread '{SELECTED}' (123) panicked at src/native_health_metadata_tests.rs:1267:9:\n"
+                 "original native command must complete successfully\n")
+        cleanup = "DOCKERLENS_NATIVE_CHECK: command_clear_cleanup_unverified\n"
+        for phase, op in (("create", "name_absent"), ("create", "create"),
+                          ("create", "bind_owner"), ("create", "configured"),
+                          ("create", "start"), ("effect", "marker"), ("effect", "argv"),
+                          ("effect", "running_after")):
+            with self.subTest(op=op):
+                row = child(op, "signal" if phase == "effect" else "exit_255")
+                result = self.wrapper(stage(phase) + row + "\n" + panic + cleanup + FAILED, 101)[0]
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("failed (exit 101)", result.stderr)
+                self.assertIn(row, result.stderr)
+                self.assertIn(cleanup, result.stderr)
+
+        valid = child("start")
+        for record, exit_status in (
+            (stage("create") + valid + SUCCESS, 0),
+            (stage("create") + valid + panic + FAILED, 124),
+            (stage("create", role="oracle") + valid + panic + FAILED, 101),
+            (stage("effect") + valid + panic + FAILED, 101),
+            (stage("create") + valid + valid + panic + FAILED, 101),
+            (stage("create") + valid + "COMMAND_CLEAR_CHILD_PANIC\n" + panic + FAILED, 101),
+            (stage("create") + valid + SECRET + "\n" + panic + FAILED, 101),
+            (stage("create") + valid + cleanup + panic + FAILED, 101),
+            (stage("create") + valid + panic.replace("original native", cleanup + "original native") + FAILED, 101),
+            (stage("create") + valid + panic.replace("successfully", SECRET) + FAILED, 101),
+            (stage("create") + valid + panic.replace(SELECTED, SECRET) + FAILED, 101),
+            (stage("create") + valid + panic.replace("health_metadata", "command_clear") + FAILED, 101),
+            (stage("create") + panic + valid + FAILED, 101),
+            (stage("create") + child("start", "exit_256") + panic + FAILED, 101),
+            (stage("create") + child("start", "exit_01") + panic + FAILED, 101),
+            (stage("create") + valid.rstrip() + " stderr=" + SECRET + "\n" + panic + FAILED, 101),
+        ):
+            with self.subTest(record=record, exit_status=exit_status):
+                result = self.wrapper(record, exit_status)[0]
+                self.assertEqual(result.returncode, int(exit_status != 0))
+                streams = result.stdout + result.stderr
+                self.assertNotIn("DOCKERLENS_NATIVE_COMMAND_CLEAR_CHILD", streams)
+                self.assertNotIn(SECRET, streams)
+
     def test_child_has_exact_ignored_entry_and_dedicated_environment(self):
         parent = (ROOT / "src/native_health_metadata_tests.rs").read_text()
         child = (ROOT / "src/native_command_clear_tests.rs").read_text()

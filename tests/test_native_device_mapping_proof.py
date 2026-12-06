@@ -100,6 +100,25 @@ def mutations():
     }
 
 
+def paired_refusal(positive):
+    p = deepcopy(positive)
+    p.update(contract="device-mapping-refusal-v1", scope="paired_renamed_device_start_refusal")
+    p["accounting"]["ordinary_calls"] -= 4
+    p["accounting"]["slot_calls"] = [6, 6]
+    for index, role in enumerate(p["containers"]):
+        digest = sha256(f"captured owned START {index}".encode()).hexdigest()
+        role["configured"].update(running=False, pid=0)
+        role["effect"] = {
+            "operation": "renamed_device_bind", "errno": "ENOENT",
+            "start": {"cli_exit": 1} if index == 0 else {"http_status": 400},
+            "start_error_sha256": digest,
+            "post_start": {"status": "created", "running": False, "pid": 0, "exit_code": 127,
+                           "started_at": "0001-01-01T00:00:00Z", "finished_at": "0001-01-01T00:00:00Z",
+                           "error_sha256": digest},
+        }
+    return p
+
+
 class DeviceMappingProofTests(unittest.TestCase):
     def test_four_lanes_and_independently_bound_backends(self):
         for lane in LANES:
@@ -109,6 +128,57 @@ class DeviceMappingProofTests(unittest.TestCase):
                                  {"contract": "device-mapping-v1", "capability_admission": [], "catalogue_admission": False})
                 with self.assertRaises(ValueError):
                     reader.validate_device_mapping_proof(p, p["context"], outer_backend="docker" if backend == "podman" else "podman")
+
+    def test_paired_refusal_is_exactly_profiled_and_independently_owned(self):
+        for lane in LANES:
+            for backend in ("podman", "docker"):
+                with self.subTest(lane=lane, backend=backend):
+                    proof = paired_refusal(fixture(lane, outer_backend=backend))
+                    context = deepcopy(proof["context"])
+                    if lane == "upstream-rootless":
+                        self.assertEqual(reader.validate_device_mapping_proof(proof, context, outer_backend=backend),
+                                         {"contract": "device-mapping-refusal-v1", "capability_admission": [],
+                                          "catalogue_admission": False})
+                    else:
+                        with self.assertRaises(ValueError):
+                            reader.validate_device_mapping_proof(proof, context, outer_backend=backend)
+        positive = fixture("upstream-rootless")
+        proof = paired_refusal(positive)
+        original_context = deepcopy(proof["context"])
+        variants = {
+            "one role": lambda v: v["containers"].pop(),
+            "role ID reused": lambda v: v["containers"][1].update(id=v["containers"][0]["id"]),
+            "copied CLI transport": lambda v: v["containers"][1]["effect"].update(start={"cli_exit": 1}),
+            "generic operation": lambda v: v["containers"][1]["effect"].update(operation="mount"),
+            "different errno": lambda v: v["containers"][1]["effect"].update(errno="EPERM"),
+            "timeout": lambda v: v["containers"][0]["effect"].update(start={"cli_exit": 124}),
+            "unexpected HTTP": lambda v: v["containers"][1]["effect"].update(start={"http_status": 500}),
+            "owner mismatch": mutations()["owner"],
+            "mapping mismatch": mutations()["target-path"],
+            "reported running": lambda v: v["containers"][0]["effect"]["post_start"].update(running=True),
+            "started then exited": lambda v: v["containers"][0]["effect"]["post_start"].update(
+                status="exited", started_at="2026-12-06T00:00:00Z"),
+            "boolean PID": lambda v: v["containers"][0]["effect"]["post_start"].update(pid=False),
+            "clean created state": lambda v: v["containers"][0]["effect"]["post_start"].update(exit_code=0),
+            "unrelated persisted cause": lambda v: v["containers"][1]["effect"]["post_start"].update(error_sha256="b" * 64),
+            "raw private text": lambda v: v["containers"][1]["effect"].update(stderr="PRIVATE_DEVICE_CANARY"),
+            "keep success": lambda v: v["containers"].__setitem__(1, positive["containers"][1]),
+            "missing cleanup": mutations()["not-absent"],
+            "uncertain cleanup": mutations()["unknown-cleanup"],
+            "admission": mutations()["admission"],
+            "positive scope": lambda v: v.update(contract="device-mapping-v1"),
+        }
+        for name, mutate in variants.items():
+            invalid = deepcopy(proof)
+            mutate(invalid)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                reader.validate_device_mapping_proof(invalid, original_context, outer_backend="podman")
+        for key, value in (("engine_release", "29.8.2"), ("rendering_api", "1.49"),
+                           ("acquisition_api", "1.56"), ("daemon_uid", 1001)):
+            invalid = deepcopy(proof)
+            invalid["context"][key] = value
+            with self.subTest(profile=key), self.assertRaises(ValueError):
+                reader.validate_device_mapping_proof(invalid, invalid["context"], outer_backend="podman")
 
     def test_semantics_cannot_be_replaced_by_internal_agreement_or_rebound_digest(self):
         original = fixture()

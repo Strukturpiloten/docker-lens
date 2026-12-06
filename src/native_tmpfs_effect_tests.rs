@@ -20,6 +20,10 @@ const OPTIONS: [(u64, u32, bool); 4] = [
     (2_097_152, 0o750, false),
     (2_097_152, 0o750, true),
 ];
+const SLOTS: usize = OPTIONS.len() * 2;
+const OBSERVE_CALLS: usize = 7;
+const CLEANUP_CALLS_PER_SLOT: usize = 9;
+const CLEANUP_ENVELOPE: usize = 8192 + 2048;
 
 #[derive(Clone, Copy)]
 struct MountCase {
@@ -502,15 +506,16 @@ fn live_tmpfs_effects_match_engine() {
         "NATIVE_TMPFS_EFFECT_CANDIDATE_SHA",
         "NATIVE_TMPFS_EFFECT_DEADLINE_EPOCH",
     );
-    run.names = (0..8)
+    run.names = (0..SLOTS)
         .map(|index| format!("dl-tmpfs-{}-{index}", run.run))
         .collect();
-    run.ids = vec![None; 8];
-    run.attempted = vec![false; 8];
+    run.ids = vec![None; SLOTS];
+    run.attempted = vec![false; SLOTS];
     // Lifecycle's independently bound outer owner is mandatory BEFORE mutation.
     run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
     let backend = source_outer_backend();
     let owner = BoundOuterCleanupOwner::bind(&run);
+    let mut retirement_uncertain = false;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let outer = owner.snapshot.clone();
         let daemon_uid = run.context();
@@ -519,11 +524,44 @@ fn live_tmpfs_effects_match_engine() {
         let scope = facts.capabilities[0].scope.clone();
         facts.capabilities = tmpfs_capabilities(scope);
         let before = run.calls.get();
+        let mut reserved = (0, 0);
+        let mut observe_and_retire = |index| {
+            assert!(!run.attempted.iter().any(|attempted| *attempted));
+            let observation = observe_tmpfs(&mut run, index, &base);
+            if index + 1 == SLOTS {
+                return observation;
+            }
+            // All native reads for this fixture have completed. Paired
+            // comparisons use the retained observation, which needs no live ID.
+            retirement_uncertain = true;
+            let (calls, bytes) = (run.calls.get(), run.bytes.get());
+            run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkReservedRetirement {
+                ordinary: (calls - reserved.0, bytes - reserved.1),
+                terminal_calls: CLEANUP_CALLS_PER_SLOT,
+            });
+            assert!(
+                cleanup_range(&mut run, index..index + 1).0 == CleanupDisposition::VerifiedAbsent,
+                "tmpfs work retirement requires verified absence"
+            );
+            let captured = run.bytes.get() - bytes;
+            assert!(
+                run.calls.get() - calls == CLEANUP_CALLS_PER_SLOT
+                    && (1..=CLEANUP_CALLS_PER_SLOT * CLEANUP_ENVELOPE).contains(&captured),
+                "exact bounded tmpfs work retirement"
+            );
+            reserved.0 += CLEANUP_CALLS_PER_SLOT;
+            reserved.1 += captured;
+            run.attempted[index] = false;
+            run.borrowed_owner_phase =
+                Some(BorrowedOwnerPhase::WorkAfterReservedRetirement { reserved });
+            retirement_uncertain = false;
+            observation
+        };
         let mut cases = Vec::new();
         for (case, (size, mode, read_only)) in OPTIONS.into_iter().enumerate() {
             let containers = [
-                observe_tmpfs(&mut run, 2 * case, &base),
-                observe_tmpfs(&mut run, 2 * case + 1, &base),
+                observe_and_retire(2 * case),
+                observe_and_retire(2 * case + 1),
             ];
             for (oracle, rendered) in containers[0]["partial"]
                 .as_array()
@@ -538,19 +576,32 @@ fn live_tmpfs_effects_match_engine() {
             }
             cases.push(json!({"size_bytes":size,"mode":mode,"read_only":read_only,"containers":containers}));
         }
-        assert_eq!(run.calls.get() - before, 8 * 7);
-        assert!(backend.final_snapshot_room(run.calls.get(), run.bytes.get(), 2));
+        assert_eq!(reserved.0, (SLOTS - 1) * CLEANUP_CALLS_PER_SLOT);
+        assert_eq!(run.calls.get() - before - reserved.0, SLOTS * OBSERVE_CALLS);
+        assert!(backend.final_snapshot_room(
+            run.calls.get() - reserved.0,
+            run.bytes.get() - reserved.1,
+            2
+        ));
         run.finish_borrowed_work();
-        (outer, daemon_uid, base, cases)
+        (outer, daemon_uid, base, cases, reserved)
     }));
     let (before_calls, before_bytes) = (run.calls.get(), run.bytes.get());
     run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(Instant::now()));
-    let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
-        .unwrap_or(CleanupDisposition::OuterTeardownRequired);
+    let disposition = if retirement_uncertain {
+        CleanupDisposition::OuterTeardownRequired
+    } else {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
+            .unwrap_or(CleanupDisposition::OuterTeardownRequired)
+    };
     terminal_cleanup(&mut run, &owner, disposition);
-    let (outer, daemon_uid, base, cases) = require_verified_result(result, disposition);
-    let (cleanup_calls, _) = run.begin_borrowed_final(Instant::now(), before_calls, before_bytes);
-    assert_eq!(cleanup_calls, 8 * 9);
+    let (outer, daemon_uid, base, cases, reserved) = require_verified_result(result, disposition);
+    let (cleanup_calls, _) = run.begin_borrowed_final(
+        Instant::now(),
+        before_calls - reserved.0,
+        before_bytes - reserved.1,
+    );
+    assert_eq!(cleanup_calls, SLOTS * CLEANUP_CALLS_PER_SLOT);
     assert!(!run.image_attempted && run.derived_id.is_none());
     let final_calls_at = run.calls.get();
     assert_eq!(image_snapshot(&run), base);

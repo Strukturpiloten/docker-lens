@@ -53,7 +53,19 @@ The logging subsection carries `contract: logging-v2` and seven closed labels.
 configured strings. Rotation, size enforcement, durability, other drivers
 and broad daemon default behavior remain outside the fixture.
 
+For reviewed target planning, memory requires its existing capability and
+accepts only explicit zero or 64 MiB. Logging keeps its driver and option
+capability checks. Only json-file accepts options, and its reviewed
+`max-size` values are the exact strings `64k`, `1m` and `1g`. Omitted fields
+stay omitted. These additional planning checks apply to resolved reviewed
+profiles. Intent validation and observed capability planning keep their
+existing contracts. Catalogue selection remains separate.
+
 ### Device mapping section
+
+[ADR 0066](0066-device-mapping-release-deferral.md) adds a separate current
+raw outcome for the exact upstream rootless paired refusal. The following
+positive field and proof shape remain compatible with historical evidence.
 
 `device_mapping_source` has contract `device-mapping-v1`, scope
 `owned_dev_null_read_mapping_only` and outcome

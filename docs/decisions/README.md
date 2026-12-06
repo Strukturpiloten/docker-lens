@@ -1,5 +1,9 @@
 # Architecture decisions
 
+- [0066: Device mapping release deferral](0066-device-mapping-release-deferral.md)
+  keeps the positive device proof and defines the narrowly scoped paired
+  upstream rootless refusal for 0.2.0 verification.
+- [0065: Verified zero-offset clocks for PIDs source conformance](0065-zero-clock-domain-pids-source.md)
 - [0064: Independently authored kernel settings](0064-independent-kernel-settings-source.md)
 - [0063: Independent init and read-only rootfs source matrix](0063-independent-init-rootfs-source-matrix.md)
 - [0062: Finite identity and security raw-source projection](0062-finite-identity-security-raw-source-projection.md)

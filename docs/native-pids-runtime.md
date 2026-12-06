@@ -319,9 +319,19 @@ must actually debit; a fabricated acknowledgment cannot become native proof.
 
 Normal non-sample replies have exactly version, sequence, op and status. Status
 is pending/confirmed/ok/sealed respectively. Sample has those common fields and
-`sample` only, with maximum/current/events_max/tasks/task_namespace_ids plus
-attribution/globals below;
-its slot/phase are bound by the outstanding request/sequence. OuterFinalize adds
+`sample` only, with maximum/cgroup_type/current/events_max/tasks/attribution/globals.
+On this private wire, each task row is `[start_ticks, pid_vector]`. The sender
+checks the repeated host TID against the first PID coordinate before packing. It
+adds the separately read TGID vector as the third field if it differs from the PID
+vector. The owner restores the named proof's `tasks` and `task_namespace_ids`
+arrays, preserving both vectors for the original checks.
+Each controller row carries these nine values in order: identity, cgroup_type,
+maximum, current, events_max, events_local_max, current_samples, events_samples,
+events_local_samples. Every reply carries its own samples without reference to
+an earlier reply. The slot and phase are bound by the outstanding request and
+sequence. The owner still validates the restored sample and writes the same named
+proof schema. The sender charges the actual encoded frame including its header
+before sending. OuterFinalize adds
 `reservations`: inspect_calls_reserved, inspect_body_bytes_reserved,
 runtime_probe_calls_reserved and runtime_probe_body_bytes_reserved. It also adds
 `source_ledger`: external_reserved/root_reserved/total_reserved byte/read pairs,
@@ -423,11 +433,18 @@ counters and all identities, limits, kernel, scheduler and NPROC facts still
 must agree across a barrier. Unsafe sampled headroom remains a producer refusal,
 not permission to release planned workload from a merely successful read.
 
-The reader, authenticated original parent, actual outer/daemon/inner processes
-and accounted TIDs must share the same held `ns/time` object. Role-process time
-FDs remain held/rechecked; TID time checks close their transient descriptors.
-This binds the unchanged HOST monotonic deadline to the worker's actual domain
-without an offset assumption or caller JSON flag.
+The reader, authenticated original parent, outer init and daemon must share
+the same held `ns/time` object. The [proposed ADR 0065](decisions/0065-zero-clock-domain-pids-source.md)
+permits distinct worker time namespaces for the narrow zero-offset case.
+The reader checks its host zero pair before confirmation. The actual
+controller and PID-1 workers check their own zero pair before using the
+unchanged absolute host deadline. The reader independently verifies each
+selected worker's zero monotonic and boottime offsets after the complete
+two-pass selection. The offset read requires stable active and for-children
+namespace descriptors. Each worker's active descriptor remains held and
+rechecked, and every accounted TID must match that worker's descriptor.
+TID checks close their transient descriptors. Measurements still require all
+the original PID and cgroup joins and a complete native proof.
 
 Under reviewed default hierarchical/local-enforcer semantics, the sole owned
 finite16 EAGAIN attempt needs leaf local+hierarchical delta1 and ancestor LOCAL

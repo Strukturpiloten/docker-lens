@@ -1,5 +1,6 @@
 """Independent logging private-proof semantics/custody; no native logging run."""
 from copy import deepcopy
+from base64 import urlsafe_b64encode
 from hashlib import sha256
 import json
 import os
@@ -17,6 +18,25 @@ from test_native_external_network_proof import fixture as context_fixture
 LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
 PROGRAM = 'test "$$" = 1 || exit 61; printf "%s\\n" "$1"'
 NONE_ERROR = "Error response from daemon: configured logging driver does not support reading\n"
+
+
+def encoded_clock(offset):
+    return urlsafe_b64encode((offset << 6).to_bytes(3, "big")).decode("ascii")[:3]
+
+
+def inverted_clock_fixture(lane="debian11-rootful", *, outer_backend="podman"):
+    proof = fixture(lane, outer_backend=outer_backend)
+    parts = []
+    for slot, item in enumerate(proof["containers"]):
+        state = item.get("after", item)
+        offset = slot * 200
+        seconds, milliseconds = divmod(offset, 1000)
+        prefix = f"2026-01-01T00:00:{seconds:02d}."
+        state["started_at"] = f"{prefix}{milliseconds + 3:03d}000001Z"
+        state["finished_at"] = f"{prefix}{milliseconds + 1:03d}999999Z"
+        parts.append(encoded_clock(offset) + encoded_clock(offset + 4))
+    proof["start_ms"] = [1767225600000, "".join(parts)]
+    return proof
 
 
 def compact_test_digest(ident, name, owner, image, frame):
@@ -211,6 +231,54 @@ class LoggingProofTests(unittest.TestCase):
                     if lane.startswith("debian11-"):
                         proof["context"]["engine_release"] = "20.10.5"
                         reader.validate_logging_proof(proof, deepcopy(proof["context"]), outer_backend=backend)
+
+    def test_inverted_timestamps_require_each_measured_start_window_on_exact_debian_rootful(self):
+        for backend in ("podman", "docker"):
+            proof = inverted_clock_fixture(outer_backend=backend)
+            for release in ("20.10.5+dfsg1", "20.10.5"):
+                proof["context"]["engine_release"] = release
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    leaf = root / "logging-v2.json"
+                    leaf.write_text(json.dumps(proof, separators=(",", ":")))
+                    leaf.chmod(0o600)
+                    self.assertEqual(reader.read_logging_proof(leaf, root, proof["context"], outer_backend=backend),
+                                     {"contract": "logging-v2", "capability_admission": [], "catalogue_admission": False})
+
+        proof = inverted_clock_fixture()
+        tests = {
+            "missing windows": lambda p: p.pop("start_ms"),
+            "empty windows": lambda p: p["start_ms"].__setitem__(1, "." * 66),
+            "unknown digit": lambda p: p["start_ms"].__setitem__(1, "!" + p["start_ms"][1][1:]),
+            "boolean anchor": lambda p: p["start_ms"].__setitem__(0, True),
+            "oversized anchor": lambda p: p["start_ms"].__setitem__(0, 2**64),
+            "shifted anchor": lambda p: p["start_ms"].__setitem__(0, p["start_ms"][0] + 3),
+            "unanchored origin": lambda p: p["start_ms"].__setitem__(1, encoded_clock(1) + p["start_ms"][1][3:]),
+            "duplicate bracket": lambda p: p["start_ms"].__setitem__(1, p["start_ms"][1][:6] * 2 + p["start_ms"][1][12:]),
+            "over work budget": lambda p: p["start_ms"].__setitem__(1, p["start_ms"][1][:-3] + encoded_clock(134001)),
+            "extent beyond measured ordinary work": lambda p: p["accounting"].update(
+                ordinary_elapsed_ns=2_003_999_999),
+            "finish before lower": lambda p: p["containers"][0]["after"].update(finished_at="2025-12-31T23:59:59.999999999Z"),
+            "start after upper": lambda p: p["containers"][10].update(started_at="2026-01-01T00:00:02.004000001Z"),
+            "finish zero": lambda p: p["containers"][0]["after"].update(finished_at="1970-01-01T00:00:00Z"),
+            "unnecessary bracket": lambda p: p["containers"][0]["after"].update(finished_at="2026-01-01T00:00:00.004Z"),
+            "nonterminal PID0": lambda p: p["containers"][0]["after"].update(status="created"),
+            "nonzero wait": lambda p: p["containers"][10].update(wait_exit=1),
+            "cleanup uncertainty": lambda p: p["cleanup"].update(uncertain=True),
+        }
+        for name, mutate in tests.items():
+            with self.subTest(name=name):
+                altered = deepcopy(proof)
+                mutate(altered)
+                with self.assertRaisesRegex(ValueError, "invalid private logging proof"):
+                    reader.validate_logging_proof(altered, proof["context"], outer_backend="podman")
+        proof["accounting"]["ordinary_elapsed_ns"] = 2_004_000_000
+        reader.validate_logging_proof(proof, proof["context"], outer_backend="podman")
+        for lane in LANES[1:]:
+            with self.subTest(lane=lane):
+                altered = inverted_clock_fixture(lane)
+                with self.assertRaisesRegex(ValueError, "invalid private logging proof"):
+                    reader.validate_logging_proof(altered, altered["context"], outer_backend="podman")
 
     def test_held_compact_records_bind_ids_and_image_to_the_observations(self):
         for lane in LANES:

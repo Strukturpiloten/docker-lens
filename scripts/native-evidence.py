@@ -19,7 +19,9 @@ from native_memory_proof import (
     CONTRACT as MEMORY_CONTRACT, FILENAME as MEMORY_FILENAME, read_memory_proof,
 )
 from native_device_mapping_proof import (
-    CONTRACT as DEVICE_MAPPING_CONTRACT, FILENAME as DEVICE_MAPPING_FILENAME, read_device_mapping_proof,
+    CONTRACT as DEVICE_MAPPING_CONTRACT, REFUSAL_CONTRACT as DEVICE_MAPPING_REFUSAL_CONTRACT,
+    FILENAME as DEVICE_MAPPING_FILENAME, permits_refusal as permits_device_mapping_refusal,
+    read_device_mapping_proof,
 )
 from native_pids_proof import CONTRACT as PIDS_CONTRACT, FILENAME as PIDS_FILENAME, read_pids_proof
 from native_shm_size_proof import (
@@ -479,6 +481,21 @@ def nofile_source_outcomes(result):
     }
 
 
+def device_mapping_source(result, context):
+    refused = (type(result) is dict and result.get("contract") == DEVICE_MAPPING_REFUSAL_CONTRACT
+               and permits_device_mapping_refusal(context))
+    contract = DEVICE_MAPPING_REFUSAL_CONTRACT if refused else DEVICE_MAPPING_CONTRACT
+    require_nonadmitting_resource_result(result, contract)
+    return {
+        "contract": contract,
+        "source_admission": "raw_source_only",
+        "catalogue_admission": "unadmitted",
+        "scope": "owned_dev_null_read_mapping_only",
+        "outcome": ("paired_renamed_device_bind_enoent" if refused
+                    else "configured_read_permission_and_held_character_fd_eof"),
+    }
+
+
 def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path: Path, volume_path: Path, volume_label_path: Path, identity_path: Path, port_path: Path, health_metadata_path: Path, network_attachment_path: Path, bind_relabel_path: Path, capture_dir: Path, destination: Path, lane: str, image: str,
          mode: str, package: str, candidate_sha: str, run_id: str) -> None:
     if lane not in OUTER_IMAGE_NAMES or mode != lane.rsplit("-", 1)[1]:
@@ -642,9 +659,9 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
         capture_dir / NOFILE_FILENAME, capture_dir, external_context, outer_backend=outer_backend,
         include_unlimited_outcomes=True))
 
-    device = read_device_mapping_proof(
-        capture_dir / DEVICE_MAPPING_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    require_nonadmitting_resource_result(device, DEVICE_MAPPING_CONTRACT)
+    device = device_mapping_source(read_device_mapping_proof(
+        capture_dir / DEVICE_MAPPING_FILENAME, capture_dir, external_context, outer_backend=outer_backend),
+        external_context)
     memory = read_memory_proof(
         capture_dir / MEMORY_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
     require_nonadmitting_resource_result(memory, MEMORY_CONTRACT)
@@ -834,13 +851,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
                 "none": "configured_and_read_refused",
             },
         },
-        "device_mapping_source": {
-            "contract": DEVICE_MAPPING_CONTRACT,
-            "source_admission": "raw_source_only",
-            "catalogue_admission": "unadmitted",
-            "scope": "owned_dev_null_read_mapping_only",
-            "outcome": "configured_read_permission_and_held_character_fd_eof",
-        },
+        "device_mapping_source": device,
         "shm_size_supplementary_groups_projection_contract": SHM_SIZE_SUPPLEMENTARY_GROUPS_PROJECTION_CONTRACT,
         "shm_size_contract": SHM_SIZE_CONTRACT,
         "shm_size_outcomes": {

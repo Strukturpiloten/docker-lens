@@ -462,7 +462,7 @@ fn require_verified_result<T>(
 
 // Unlike the shared context's informational CLI calls, every fixture CLI call
 // is explicitly API-pinned. No negotiated CLI API is claimed as request proof.
-fn docker(run: &HealthRun, args: &[String]) -> Vec<u8> {
+fn docker_args(run: &HealthRun, args: &[String]) -> Vec<String> {
     let mut command = vec![
         "env".into(),
         format!("DOCKER_API_VERSION={}", run.api),
@@ -471,7 +471,11 @@ fn docker(run: &HealthRun, args: &[String]) -> Vec<u8> {
         "unix:///dockerlens-native/docker.sock".into(),
     ];
     command.extend_from_slice(args);
-    run.outer(&command, false)
+    command
+}
+
+fn docker(run: &HealthRun, args: &[String]) -> Vec<u8> {
+    run.outer(&docker_args(run, args), false)
 }
 
 fn outer_context(run: &HealthRun) -> Value {

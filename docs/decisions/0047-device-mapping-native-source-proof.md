@@ -2,6 +2,10 @@
 
 Status: accepted test-only implementation contract; native qualification pending.
 
+[ADR 0066](0066-device-mapping-release-deferral.md) updates the 0.2.0
+qualification for the measured upstream rootless START refusal. This ADR
+retains the finite positive proof and its cleanup contract.
+
 ## Decision
 
 Append only device invocation 29, with independent CLI and rendered controls for

@@ -59,15 +59,17 @@ under ADR 0049; logging32/read follows under ADR 0050.
 
 [ADR 0047](decisions/0047-device-mapping-native-source-proof.md) appends the
 [finite device proof](native-device-mapping-contract.md) after unchanged
-PIDs27/read and nofile28/read. Both owned roles must match the configured
-`/dev/null:/dev/native-null:r` mapping and validate character-device identity
-through a held descriptor, with zero bytes at EOF. The mandatory private
-`device-mapping-v1` reader rechecks context, bounded measurements and cleanup
-even without emission. After repeating those checks, the emitter projects
-only the fixed `device_mapping_source` outcome under
-[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md).
-The DeviceMappings gate still requires separate admission. Exact-candidate
-four-lane evidence and measured cleanup remain pending.
+PIDs27/read and nofile28/read. Both owned roles must retain exactly the
+configured `/dev/null:/dev/native-null:r` mapping. A successful START requires
+the held character-device descriptor read with zero bytes at EOF. On the exact
+upstream rootless profile only, both roles may instead independently reproduce
+the device-bind ENOENT under [ADR 0066](decisions/0066-device-mapping-release-deferral.md).
+The mandatory private reader rechecks context, the paired effects or refusal,
+and cleanup even without emission. The emitter repeats those checks before
+projecting the fixed `device_mapping_source` outcome. Exact-candidate
+four-lane evidence and measured cleanup remain required. DeviceMappings and
+its BoxFerry promotion are outside 0.2.0 scope. Future support is tracked in
+[issue #344](https://github.com/Strukturpiloten/docker-lens/issues/344).
 
 ## Expanded invocation 22 verification
 
@@ -731,7 +733,10 @@ The proof carries no platform default size or mode forward as authored intent.
 Both hosted Docker and the supported local Podman wrapper use the same
 exact test and immediate read-only proof validation before another native
 selector runs. Cleanup keeps the original eight owner slots, per-command
-caps and two absence rounds. Work, cleanup and authenticated readback use the
+caps and two absence rounds. Each of the first seven fixtures is verified
+absent after its final configured inspection and before the next CREATE.
+The final fixture uses terminal cleanup. Pair comparisons use the retained
+observations. Work, cleanup and authenticated readback use the
 existing 112/46/22-second reservations under the original 180-second cutoff.
 The raw source coverage grants no new catalogue or numeric option domain.
 Native qualification of this increment still requires fresh evidence for
@@ -769,11 +774,12 @@ remaining absolute deadline, with their original separate reserves.
 The retained Engine UTC span must fit within measured Work. It remains a
 separate observation from the local monotonic offsets. Proof publication
 checks the real final cutoff after the recorded authentication.
-Eight-container terminal cleanup uses at most 72 reserved calls (40 owner/removal
-operations and 32 reads across two ID/name absence rounds), below the unchanged
-100-call reserve. Actual completion within the 46-second cleanup reserve is not
-established by this arithmetic. Cleanup ambiguity remains nonpositive and hands
-off to the bound outer container/storage owner; there is no unsafe Drop retry.
+Tmpfs retirement and terminal cleanup use the original 72 reserved calls
+(40 owner/removal operations and 32 reads across two ID/name absence rounds).
+The 63 early calls must fit within Work. The last nine retain the terminal
+window. Arithmetic leaves both call and byte capacity for a terminal pass.
+Actual phase timings require native measurement. Uncertain retirement hands
+off to the bound outer container/storage owner without an inner retry.
 Final borrowed-image and outer snapshots are ordinary proof work, not cleanup
 reads or renewed budgets. Genuine lanes must retain room for those reads.
 

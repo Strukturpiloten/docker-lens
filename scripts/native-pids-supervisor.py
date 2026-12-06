@@ -244,6 +244,10 @@ with _STARTUP.scope("imports"):
     import struct
     import time
 
+    if __name__ == "__main__":
+        # The isolated sudo invocation keeps the verified source tree unchanged.
+        sys.dont_write_bytecode = True
+
     _locator_path = Path(__file__).with_name("native_pids_locator.py").resolve()
     locator = sys.modules.get("native_pids_locator")
     if (locator is None or getattr(locator, "__file__", None) is None
@@ -305,6 +309,35 @@ def peer_socket(stream):
         with boundary.startup_cleanup():
             os.close(fd)
         raise
+
+
+# Private Sample layout. Keep the order paired with decode_sample_reply.
+SAMPLE_CONTROLLER_FIELDS = (
+    "identity", "cgroup_type", "maximum", "current", "events_max", "events_local_max",
+    "current_samples", "events_samples", "events_local_samples",
+)
+
+
+def compact_sample(sample):
+    source_tasks, coordinates = sample["tasks"], sample["task_namespace_ids"]
+    require(len(source_tasks) == len(coordinates))
+    tasks = []
+    for (tid, start), (coordinate_tid, pids, groups) in zip(source_tasks, coordinates):
+        # Do not let Python's numeric equality elide malformed aliases.
+        require(type(tid) is int and type(coordinate_tid) is int
+                and all(type(value) is int for value in pids)
+                and all(type(value) is int for value in groups))
+        require(pids and tid == coordinate_tid == pids[0])
+        # A distinct TGID vector must still reach the original proof checks.
+        tasks.append([start, pids] if pids == groups else [start, pids, groups])
+    attribution = sample["attribution"]
+    controllers = []
+    for row in attribution["controllers"]:
+        boundary.closed(row, SAMPLE_CONTROLLER_FIELDS)
+        controllers.append([row[field] for field in SAMPLE_CONTROLLER_FIELDS])
+    result = dict(sample, tasks=tasks, attribution=dict(attribution, controllers=controllers))
+    del result["task_namespace_ids"]
+    return result
 
 
 class Channel:
@@ -461,6 +494,8 @@ class Channel:
                 offset += size
 
     def response(self, value):
+        if value["op"] == "Sample":
+            value = dict(value, sample=compact_sample(value["sample"]))
         payload = json.dumps(value, separators=(",", ":"), sort_keys=True).encode("ascii")
         require(len(payload) <= MAX_FRAME)
         self.send_raw(struct.pack("!I", len(payload)) + payload)
@@ -619,6 +654,7 @@ class RuntimeBoundSession:
                     # selected-runtime inspection equals its original CID facts.
                     # This request itself is not evidence that those calls ran.
                     self.runtime.check_daemon()
+                    self.source.verify_reference_clock()
                     self.phase = "confirmed"
                     result = {"status": "confirmed"}
                 elif operation == "LocateBatch":

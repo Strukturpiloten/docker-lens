@@ -1617,7 +1617,7 @@ native_outer_create_daemon held'''
         )[1].split(
             'eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_volume_ro_started");', 1
         )[0]
-        self.assertIn("start_native_source(&volume_ro_id);", start)
+        self.assertIn("start_native_source(TargetStartRole::VolumeReadOnly, &volume_ro_id);", start)
 
     def test_synthetic_bind_fixture_is_writable_but_parent_stays_private(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text(encoding="utf-8")

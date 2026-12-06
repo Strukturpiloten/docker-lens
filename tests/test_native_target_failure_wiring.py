@@ -69,6 +69,57 @@ class TargetFailureWiringTests(unittest.TestCase):
                     f"required native test {TARGET}::{TEST} failed (exit {status or 1})\n",
                 )
 
+    def test_completed_rendered_server_retires_before_the_remaining_effects(self):
+        source = (ROOT / "src/native_target_tests.rs").read_text(encoding="utf-8")
+        test = source.split("fn live_target_render_matches_engine()", 1)[1]
+        ordered = (
+            "probe_traffic(&target_id, 18090, 18091, true);",
+            "read-only bind mount must reject a container write",
+            'completed_rendered.expect("rendered exec-form healthcheck must become healthy")',
+            "rendered_witness.retire_rendered",
+            "target_shape_bind_rw",
+            "target_shape_volume_ro",
+            "target_shape_restart",
+            'required("NATIVE_SHAPES_PATH")',
+        )
+        self.assertEqual(sorted(test.index(row) for row in ordered), [test.index(row) for row in ordered])
+        marker = "DOCKERLENS_NATIVE_CHECK: target_shape_rendered_retire"
+        result = self.run_wrapper([PHASE, marker, PANIC, PRIVATE])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(marker, result.stderr.splitlines())
+        self.assertNotIn(PRIVATE, result.stderr)
+
+    def test_start_failure_binds_the_actual_call_site_and_exit(self):
+        prefix = "DOCKERLENS_NATIVE_TARGET_START:"
+        for stage, role, exit_kind in (
+            ("target_traffic", "source", "cli_nonzero"),
+            ("target_shape_volume_ro_inspected", "volume_ro", "exit_125"),
+        ):
+            phase = f"DOCKERLENS_NATIVE_CHECK: {stage}"
+            valid = f"{prefix} role={role} exit={exit_kind}"
+            generic = ["DOCKERLENS_NATIVE_CHECK: target_start_runtime",
+                       "DOCKERLENS_NATIVE_CHECK: target_start_reason_unclassified"]
+            with self.subTest(role=role):
+                result = self.run_wrapper([phase, *generic, valid, PANIC, PRIVATE])
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn(valid, result.stderr.splitlines())
+                self.assertNotIn(PRIVATE, result.stderr)
+                for lines in (
+                    [*generic, valid, PANIC],
+                    [phase, valid.replace(role, "unknown"), PANIC],
+                    [phase, valid + f" {PRIVATE}", PANIC],
+                    [phase, valid, valid, PANIC],
+                    [phase, valid, PANIC, valid],
+                    [phase, valid, PANIC.replace(TEST, "other_test")],
+                    [phase, PANIC, valid],
+                ):
+                    result = self.run_wrapper(lines)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertNotIn(prefix, result.stderr)
+                    self.assertNotIn(PRIVATE, result.stderr)
+                result = self.run_wrapper([phase, valid], status=0, summary=PASSED)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+
     def test_each_affected_call_emits_the_exact_closed_pair(self):
         for stage, exit_kind in (
             ("network_create", "http_bad_request"),

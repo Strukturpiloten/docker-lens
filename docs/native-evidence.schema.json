@@ -328,6 +328,20 @@
         ]
       }
     },
+    "device_mapping_read_source": {"const": {
+      "contract": "device-mapping-v1",
+      "source_admission": "raw_source_only",
+      "catalogue_admission": "unadmitted",
+      "scope": "owned_dev_null_read_mapping_only",
+      "outcome": "configured_read_permission_and_held_character_fd_eof"
+    }},
+    "device_mapping_refusal_source": {"const": {
+      "contract": "device-mapping-refusal-v1",
+      "source_admission": "raw_source_only",
+      "catalogue_admission": "unadmitted",
+      "scope": "owned_dev_null_read_mapping_only",
+      "outcome": "paired_renamed_device_bind_enoent"
+    }},
     "current_native_lane_manifest": {
       "description": "Complete current canonical raw lane receipt. Schema validation checks the public projection and exact groups; source, artifact and cleanup authentication are separate. The root schema remains the historical reviewed envelope.",
       "type": "object",
@@ -354,6 +368,20 @@
         {
           "if": { "properties": { "lane": { "const": "upstream-rootless" } } },
           "then": { "properties": { "outer_image": { "pattern": "^ghcr\\.io/strukturpiloten/docker-29-8-1-conformance-rootless:" } } }
+        },
+        {
+          "if": {
+            "required": ["device_mapping_source"],
+            "properties": { "device_mapping_source": { "$ref": "#/$defs/device_mapping_refusal_source" } }
+          },
+          "then": { "properties": {
+            "lane": { "const": "upstream-rootless" },
+            "expected_mode": { "const": "rootless" },
+            "engine_version": { "const": "29.8.1" },
+            "rendering_api": { "const": "1.56" },
+            "acquisition_api": { "const": "1.49" },
+            "debian_docker_package": { "const": null }
+          }}
         }
       ],
       "required": [
@@ -521,13 +549,10 @@
             }}
           }
         },
-        "device_mapping_source": {"const": {
-          "contract": "device-mapping-v1",
-          "source_admission": "raw_source_only",
-          "catalogue_admission": "unadmitted",
-          "scope": "owned_dev_null_read_mapping_only",
-          "outcome": "configured_read_permission_and_held_character_fd_eof"
-        }},
+        "device_mapping_source": {"oneOf": [
+          {"$ref": "#/$defs/device_mapping_read_source"},
+          {"$ref": "#/$defs/device_mapping_refusal_source"}
+        ]},
         "shm_size_supplementary_groups_projection_contract": {"const": "shm-size-supplementary-groups-native-source-v2"},
         "shm_size_contract": {"const": "shm-size-v2"},
         "shm_size_outcomes": {

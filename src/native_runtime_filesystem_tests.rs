@@ -17,11 +17,13 @@ const CASES: [(&str, Option<bool>, Option<bool>); 9] = [
     ("init-true-rootfs-false", Some(true), Some(false)),
 ];
 const SLOTS: usize = CASES.len() * 2;
-const RETIRE_SLOTS: usize = 7;
+const ORDINARY_RETIRE_SLOTS: usize = 7;
 const OBSERVE_CALLS: usize = 12;
 const REMOVE_AND_VERIFY_CALLS: usize = 9;
-const RETIRE_CALLS: usize = RETIRE_SLOTS * REMOVE_AND_VERIFY_CALLS;
-const TERMINAL_CALLS: usize = (SLOTS - RETIRE_SLOTS) * REMOVE_AND_VERIFY_CALLS;
+const ORDINARY_RETIRE_CALLS: usize = ORDINARY_RETIRE_SLOTS * REMOVE_AND_VERIFY_CALLS;
+const RETIRE_CALLS: usize = (SLOTS - 1) * REMOVE_AND_VERIFY_CALLS;
+const RESERVED_RETIRE_CALLS: usize = RETIRE_CALLS - ORDINARY_RETIRE_CALLS;
+const TERMINAL_CALLS: usize = REMOVE_AND_VERIFY_CALLS;
 const CLEANUP_ENVELOPE: usize = 8192 + 2048;
 const PROCESS: &str = "while :; do sleep 1; done";
 // Exact NUL-delimited authored argv locates the worker, never the init binary's
@@ -410,43 +412,60 @@ fn live_runtime_filesystem_matches_engine() {
             8
         }) + backend.snapshot_extra_calls();
         assert_eq!(run.calls.get(), context_calls);
-        eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_effects");
         let mut slots = Vec::with_capacity(SLOTS);
-        for index in 0..RETIRE_SLOTS {
+        let mut retirement_offsets = Vec::with_capacity(SLOTS - 1);
+        let mut retirement_bytes = 0;
+        let mut reserved = (0, 0);
+        for index in 0..SLOTS {
+            assert!(!run.attempted.iter().any(|attempted| *attempted));
+            eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_effects");
             slots.push(observe(&mut run, index, &image, started));
+            if index == SLOTS - 1 {
+                break;
+            }
+            eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_retire");
+            retirement_uncertain = true;
+            let before = (run.calls.get(), run.bytes.get());
+            run.borrowed_owner_phase = Some(if index < ORDINARY_RETIRE_SLOTS {
+                BorrowedOwnerPhase::WorkRetirement
+            } else {
+                BorrowedOwnerPhase::WorkReservedRetirement {
+                    ordinary: (before.0 - reserved.0, before.1 - reserved.1),
+                    terminal_calls: TERMINAL_CALLS,
+                }
+            });
+            assert!(
+                cleanup_range(&mut run, index..index + 1).0 == CleanupDisposition::VerifiedAbsent,
+                "runtime work retirement requires verified absence"
+            );
+            let bytes = run.bytes.get() - before.1;
+            assert!(
+                run.calls.get() - before.0 == REMOVE_AND_VERIFY_CALLS
+                    && (1..=REMOVE_AND_VERIFY_CALLS * CLEANUP_ENVELOPE).contains(&bytes),
+                "exact bounded work retirement"
+            );
+            retirement_bytes += bytes;
+            if index >= ORDINARY_RETIRE_SLOTS {
+                reserved.0 += REMOVE_AND_VERIFY_CALLS;
+                reserved.1 += bytes;
+            }
+            retirement_offsets.push(started.elapsed().as_nanos());
+            run.attempted[index] = false;
+            run.borrowed_owner_phase =
+                Some(BorrowedOwnerPhase::WorkAfterReservedRetirement { reserved });
+            retirement_uncertain = false;
         }
-        // All observations are from the current fixture alone. We can retire
-        // seven exact slots before starting more, including the first mixed
-        // cell's CLI slot, while keeping their names and IDs bound.
-        eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_retire");
-        retirement_uncertain = true;
-        let before = (run.calls.get(), run.bytes.get());
-        run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkRetirement);
-        let retirement_started = started.elapsed().as_nanos();
-        assert!(
-            cleanup_range(&mut run, 0..RETIRE_SLOTS).0 == CleanupDisposition::VerifiedAbsent,
-            "runtime work retirement requires verified absence"
-        );
-        let retirement_finished = started.elapsed().as_nanos();
-        let retirement_bytes = run.bytes.get() - before.1;
-        assert!(
-            run.calls.get() - before.0 == RETIRE_CALLS
-                && (1..=RETIRE_CALLS * CLEANUP_ENVELOPE).contains(&retirement_bytes),
-            "exact bounded work retirement"
-        );
-        run.attempted[..RETIRE_SLOTS].fill(false);
-        run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
-        retirement_uncertain = false;
-        eprintln!("DOCKERLENS_NATIVE_CHECK: runtime_filesystem_effects");
-        for index in RETIRE_SLOTS..SLOTS {
-            slots.push(observe(&mut run, index, &image, started));
-        }
+        assert_eq!(reserved.0, RESERVED_RETIRE_CALLS);
         assert_eq!(
             run.calls.get(),
             context_calls + SLOTS * OBSERVE_CALLS + RETIRE_CALLS
         );
         assert!(
-            backend.final_snapshot_room(run.calls.get(), run.bytes.get(), 2),
+            backend.final_snapshot_room(
+                run.calls.get() - reserved.0,
+                run.bytes.get() - reserved.1,
+                2
+            ),
             "runtime work leaves both final ordinary read envelopes"
         );
         let (slots, observation_offsets): (Vec<_>, Vec<_>) = slots.into_iter().unzip();
@@ -464,8 +483,9 @@ fn live_runtime_filesystem_matches_engine() {
             image,
             cases,
             retirement_bytes,
-            [retirement_started, retirement_finished],
+            retirement_offsets,
             observation_offsets,
+            reserved,
         )
     }));
     let (before_calls, before_bytes) = (run.calls.get(), run.bytes.get());
@@ -489,14 +509,22 @@ fn live_runtime_filesystem_matches_engine() {
         retirement_bytes,
         retirement_offsets,
         observation_offsets,
+        reserved,
     ) = require_verified_result(result, disposition);
     assert!(
         cleanup_started <= BorrowedOwnerPhase::Work.cutoff(run.deadline, false),
         "completed work and terminal transition fit the reserved deadline"
     );
     let final_started = Instant::now();
-    let (cleanup_calls, cleanup_bytes) =
-        run.begin_borrowed_final(final_started, before_calls, before_bytes);
+    let (all_reserved_calls, all_reserved_bytes) = run.begin_borrowed_final(
+        final_started,
+        before_calls - reserved.0,
+        before_bytes - reserved.1,
+    );
+    let (cleanup_calls, cleanup_bytes) = (
+        all_reserved_calls - reserved.0,
+        all_reserved_bytes - reserved.1,
+    );
     assert_eq!(cleanup_calls, TERMINAL_CALLS);
     let final_calls_at = run.calls.get();
     let final_bytes_at = run.bytes.get();
@@ -516,7 +544,7 @@ fn live_runtime_filesystem_matches_engine() {
         finished < final_cutoff,
         "final authenticated reads meet the cutoff"
     );
-    let proof = json!({"schema_version":2,"contract":CONTRACT,"context":{
+    let proof = json!({"schema_version":3,"contract":CONTRACT,"context":{
         "candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":run.engine,
         "rendering_api":run.api,"acquisition_api":if run.lane.starts_with("debian11-") {"1.41"} else {"1.49"},
         "mode":if run.mode == DaemonMode::Rootless {"rootless"} else {"rootful"},
@@ -527,6 +555,7 @@ fn live_runtime_filesystem_matches_engine() {
         "borrowed_image":{"id":image["id"],"identity":"unchanged","removal":"not_owned"},"cases":cases,
         "accounting":{"before_cleanup_calls":before_calls,"before_cleanup_bytes":before_bytes,
             "retirement_calls":RETIRE_CALLS,"retirement_bytes":retirement_bytes,
+            "reserved_retirement_bytes":reserved.1,
             "cleanup_calls":cleanup_calls,"cleanup_bytes":cleanup_bytes,
             "final_calls":run.calls.get()-final_calls_at,"final_bytes":run.bytes.get()-final_bytes_at,
             "deadline_ns":(run.deadline-started).as_nanos(),"total_ns":(finished-started).as_nanos(),
@@ -586,13 +615,65 @@ fn runtime_work_retirement_preserves_terminal_reserve() {
     assert!(!phase.capture_room(ordinary_call_limit, last_start_bytes, true));
     assert!(!phase.capture_room(ordinary_call_limit - 1, last_start_bytes + 1, true));
     assert!(!phase.capture_room(ordinary_call_limit - 1, last_start_bytes, false));
-    let hosted_debian_ordinary = 10 + SLOTS * OBSERVE_CALLS + RETIRE_CALLS + 3;
+    let hosted_debian_ordinary = 10 + SLOTS * OBSERVE_CALLS + ORDINARY_RETIRE_CALLS + 3;
     assert_eq!(
-        (RETIRE_CALLS, TERMINAL_CALLS, hosted_debian_ordinary),
-        (63, 99, 292)
+        (
+            RETIRE_CALLS,
+            RESERVED_RETIRE_CALLS,
+            TERMINAL_CALLS,
+            hosted_debian_ordinary
+        ),
+        (153, 90, 9, 292)
     );
-    const { assert!(TERMINAL_CALLS <= CLEANUP_CALLS) };
-    assert!(hosted_debian_ordinary + TERMINAL_CALLS <= MAX_CALLS);
+    const { assert!(RESERVED_RETIRE_CALLS + TERMINAL_CALLS <= CLEANUP_CALLS) };
+    assert!(hosted_debian_ordinary + RESERVED_RETIRE_CALLS + TERMINAL_CALLS <= MAX_CALLS);
+
+    let phase = BorrowedOwnerPhase::WorkReservedRetirement {
+        ordinary: (200, 1_000_000),
+        terminal_calls: TERMINAL_CALLS,
+    };
+    assert_eq!(
+        phase.cutoff(deadline, true),
+        deadline - Duration::from_secs(68)
+    );
+    assert!(phase.capture_room(290, 1_000_000, true));
+    assert!(!phase.capture_room(291, 1_000_000, true));
+    let last_start = 1_000_000 + CLEANUP_BYTES - (TERMINAL_CALLS + 1) * CLEANUP_ENVELOPE;
+    assert!(phase.capture_room(290, last_start, true));
+    assert!(!phase.capture_room(290, last_start + 1, true));
+    assert!(!phase.capture_room(290, 1_000_000, false));
+    let resumed = BorrowedOwnerPhase::WorkAfterReservedRetirement {
+        reserved: (90, 700_000),
+    };
+    assert_eq!(
+        resumed.cutoff(deadline, false),
+        deadline - Duration::from_secs(68)
+    );
+    assert!(resumed.capture_room(90 + ordinary_call_limit - 1, 700_000, false));
+    assert!(!resumed.capture_room(90 + ordinary_call_limit, 700_000, false));
+    assert!(!resumed.capture_room(90, 700_000, true));
+
+    // At every possible CREATE, all earlier identities are already absent.
+    // Even with the ordinary ledger full, the sole current attempted slot has
+    // a full terminal pass after all preceding reserve-backed retirements.
+    for index in 0..SLOTS {
+        let spent = index.saturating_sub(ORDINARY_RETIRE_SLOTS) * REMOVE_AND_VERIFY_CALLS;
+        let work_cutoff = deadline - Duration::from_secs(68);
+        let cleanup = BorrowedOwnerPhase::Cleanup(work_cutoff);
+        assert_eq!(
+            cleanup.cutoff(deadline, true),
+            work_cutoff + Duration::from_secs(46)
+        );
+        for request in 0..TERMINAL_CALLS {
+            let reserved_calls = spent + request;
+            assert!(reserved_calls < CLEANUP_CALLS);
+            assert!(cleanup.capture_room(
+                ordinary_call_limit + reserved_calls,
+                MAX_BYTES - CLEANUP_BYTES + reserved_calls * CLEANUP_ENVELOPE,
+                true
+            ));
+        }
+    }
 }
 
 #[test]

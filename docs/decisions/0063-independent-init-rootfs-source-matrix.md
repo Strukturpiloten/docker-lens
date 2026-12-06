@@ -20,25 +20,33 @@ image/configuration, same-start/live readback and two absence rounds. Signal
 forwarding, reaping, other images and broader filesystem behavior remain
 outside the proof.
 
-All 18 slots use the same test and deadline. At most 11 await terminal
-cleanup. The first seven are retired after observation using the inherited
-owner/name/ID/removal and absence checks. Their 63 calls belong to ordinary
-work and retain the cleanup per-stream envelopes. No name or ID is reused.
-An uncertain retirement goes directly to the bound outer teardown owner.
-The remaining 99 terminal cleanup calls fit the original 100-call reserve.
-There is no second deadline, counter reset or retry. Final borrowed image and
-outer identity reads retain reserved time and ordinary call and byte capacity.
-The held reader checks all 18 observations and the retirement interval against
-one monotonic Work origin. It checks the completed Work, cleanup and final
+All 18 slots use the same test and deadline. After each of the first 17
+observations, the existing owner/name/ID checks, force-removal and two
+absence rounds finish before the next CREATE. The final slot uses terminal
+cleanup. At most one slot is outstanding, including on failure. Seven
+retirements charge their 63 calls to ordinary work. The next ten charge 90
+calls to the existing cleanup reserve and still finish within the Work
+cutoff. The final or partially observed fixture has nine calls and their
+full cleanup capture envelopes available. Both ledgers retain their
+reviewed limits, and the 112/46/22-second partition is preserved.
+No name or ID is reused. An uncertain retirement goes directly to the bound
+outer teardown owner. There is one deadline and no counter reset or retry.
+Final borrowed image and outer identity reads retain reserved time and ordinary
+call and byte capacity.
+The held reader checks all 18 observations and the 17 verified-absence
+offsets against one monotonic Work origin. It checks the completed Work, cleanup and final
 authentication windows against the original remaining deadline. The Engine UTC
 observations must also remain ordered and fit within measured Work. They do
 not convert the local offsets into Engine timestamps. The final time in the
 receipt ends after authentication, and publication checks the same real cutoff
 separately.
 
-Require the new private `runtime-filesystem-v2.json` before advancing to
-invocation 19 and again in the aggregate emitter. The current raw manifest
-identifies the independent matrix. This decision amends only ADR 0057's
+Require private schema 3 in `runtime-filesystem-v2.json` before
+advancing to invocation 19 and again in the aggregate emitter. The
+receipt includes the measured early bytes charged to the cleanup reserve.
+An explicit historical reader can still inspect schema 2 receipts from
+the original seven-then-eleven schedule. The public raw manifest keeps
+the same independent matrix contract and outcomes. This decision amends only ADR 0057's
 runtime-filesystem source scope. The 32 native invocations, logical shapes,
 historical receipts and compiled catalogue remain unchanged. Actual timing,
 captured bytes, full lane cleanup, four-lane qualification and independent

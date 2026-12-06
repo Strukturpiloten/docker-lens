@@ -69,10 +69,33 @@ fn seed_script() -> String {
     )
 }
 
+fn case_child<T>(index: usize, operation: &'static str, action: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            COMMAND_CLEAR_CHILD.with(|scope| scope.set(None));
+        }
+    }
+    let case = CASE_NAMES[index / 2];
+    let role = if index.is_multiple_of(2) {
+        "oracle"
+    } else {
+        "rendered"
+    };
+    COMMAND_CLEAR_CHILD.with(|scope| {
+        assert!(scope.get().is_none(), "one command-clear child operation");
+        scope.set(Some((case, role, operation)));
+    });
+    let _reset = Reset;
+    action()
+}
+
 struct CommandRun {
     native: HealthRun,
     cleanup_attempted: bool,
     cleanup_verified: bool,
+    early_removals: [Option<bool>; SEED + 1],
+    early_reserved: (usize, usize),
 }
 
 impl CommandRun {
@@ -87,6 +110,8 @@ impl CommandRun {
             native,
             cleanup_attempted: false,
             cleanup_verified: false,
+            early_removals: [None; SEED + 1],
+            early_reserved: (0, 0),
         };
         let run = &mut owned.native;
         run.names = CASE_NAMES
@@ -236,7 +261,12 @@ impl CommandRun {
     fn create(&mut self, index: usize) {
         let case = index / 2;
         let run = &self.native;
-        assert_eq!(run.inspect(&run.names[index], false).0, 404);
+        assert_eq!(
+            case_child(index, "name_absent", || run
+                .inspect(&run.names[index], false))
+            .0,
+            404
+        );
         let image = self.image_for(index).to_owned();
         let path = format!("/v{}/containers/create?name={}", run.api, run.names[index]);
         let id = if case == INHERITED_CMD_CASE && index.is_multiple_of(2) {
@@ -264,7 +294,7 @@ impl CommandRun {
                 args.extend([COMMAND.into(), "explicit-command".into()]);
             }
             self.native.attempted[index] = true;
-            let output = self.native.docker(&args, false);
+            let output = case_child(index, "create", || self.native.docker(&args, false));
             std::str::from_utf8(&output)
                 .ok()
                 .and_then(|s| s.strip_suffix('\n'))
@@ -343,12 +373,14 @@ impl CommandRun {
             assert_eq!(request, json!({"method":"POST","path":path,"body":body}));
             self.create_api(index, &path, &request["body"])
         };
-        self.bind(index, &id);
+        case_child(index, "bind_owner", || self.bind(index, &id));
     }
 
     fn create_api(&mut self, index: usize, path: &str, body: &Value) -> String {
         self.native.attempted[index] = true;
-        let (status, created) = self.native.api("POST", path, Some(body), false);
+        let (status, created) = case_child(index, "create", || {
+            self.native.api("POST", path, Some(body), false)
+        });
         if index / 2 == INHERITED_CMD_CASE && status == 400 {
             eprintln!("DOCKERLENS_NATIVE_CHECK: command_clear_inherited_cmd_bad_request");
         }
@@ -407,42 +439,46 @@ impl CommandRun {
             CASE_NAMES[case]
         );
         self.create(index);
-        let (before, _, _) = self.configured(index);
+        let (before, _, _) = case_child(index, "configured", || self.configured(index));
         assert_eq!(before["State"]["Status"], "created");
         let id = self.native.ids[index].as_deref().unwrap();
         assert_eq!(
-            self.native
-                .api(
-                    "POST",
-                    &format!("/v{}/containers/{id}/start", self.native.api),
-                    None,
-                    false
-                )
-                .0,
+            case_child(index, "start", || self.native.api(
+                "POST",
+                &format!("/v{}/containers/{id}/start", self.native.api),
+                None,
+                false
+            ))
+            .0,
             204
         );
         eprintln!(
             "DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case={} role={role} stage=effect",
             CASE_NAMES[case]
         );
-        let output = self.native.docker(&["exec".into(), id.into(), "sh".into(), "-c".into(),
-            format!("for n in 1 2 3 4 5 6 7 8 9 10; do if [ -f {MARKER} ]; then cat {MARKER}; exit 0; fi; sleep 0.2; done; exit 1")], false);
+        let output = case_child(index, "marker", || {
+            self.native.docker(&["exec".into(), id.into(), "sh".into(), "-c".into(),
+            format!("for n in 1 2 3 4 5 6 7 8 9 10; do if [ -f {MARKER} ]; then cat {MARKER}; exit 0; fi; sleep 0.2; done; exit 1")], false)
+        });
         assert_eq!(output, marker(case).as_bytes());
-        let output = self.native.docker(
-            &[
-                "exec".into(),
-                id.into(),
-                "cat".into(),
-                "/proc/1/cmdline".into(),
-            ],
-            false,
-        );
+        let output = case_child(index, "argv", || {
+            self.native.docker(
+                &[
+                    "exec".into(),
+                    id.into(),
+                    "cat".into(),
+                    "/proc/1/cmdline".into(),
+                ],
+                false,
+            )
+        });
         let expected = process_argv(case)
             .iter()
             .flat_map(|arg| arg.as_bytes().iter().copied().chain(std::iter::once(0)))
             .collect::<Vec<_>>();
         assert_eq!(output, expected);
-        let (after, entry_variant, command_variant) = self.configured(index);
+        let (after, entry_variant, command_variant) =
+            case_child(index, "running_after", || self.configured(index));
         assert!(
             after["State"]["Status"] == "running"
                 && after["State"]["Running"] == true
@@ -503,14 +539,46 @@ impl CommandRun {
             && self.native.inspect(&self.native.names[index], true).0 == 404
     }
 
+    fn retire_container(&mut self, index: usize) {
+        assert!(self.native.attempted[index] && self.early_removals[index].is_none());
+        assert!(self.early_reserved.0 < CommandClearPhase::EARLY_CALLS);
+
+        // A panic or refusal may be after the DELETE. Record uncertainty
+        // before any request so terminal cleanup cannot repeat that mutation.
+        self.early_removals[index] = Some(false);
+        let (calls, bytes) = (self.native.calls.get(), self.native.bytes.get());
+        self.native.command_clear_phase = Some(CommandClearPhase::WorkRetirement {
+            ordinary: (calls - self.early_reserved.0, bytes - self.early_reserved.1),
+        });
+        let verified = self.remove_container(index);
+        let spent = (
+            self.native.calls.get() - calls,
+            self.native.bytes.get() - bytes,
+        );
+        assert!(
+            verified
+                && spent.0 == CommandClearPhase::REMOVE_CONTAINER_CALLS
+                && (1..=spent.0 * CommandClearPhase::CLEANUP_ENVELOPE).contains(&spent.1),
+            "exact owner-verified command fixture retirement"
+        );
+        self.early_removals[index] = Some(true);
+        self.early_reserved.0 += spent.0;
+        self.early_reserved.1 += spent.1;
+        self.native.command_clear_phase = Some(CommandClearPhase::WorkAfterRetirement {
+            reserved: self.early_reserved,
+        });
+    }
+
     fn cleanup_inner(&mut self) -> bool {
         let mut verified = true;
         for index in 0..self.native.names.len() {
             if self.native.attempted[index] {
-                verified &= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.remove_container(index)
-                }))
-                .unwrap_or(false);
+                verified &= self.early_removals[index].unwrap_or_else(|| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.remove_container(index)
+                    }))
+                    .unwrap_or(false)
+                });
             }
         }
         if verified && self.native.image_attempted {
@@ -739,10 +807,16 @@ fn live_command_clear_matches_engine() {
         owned.derive(&base["id"]);
         let mut cases = Vec::new();
         for (case, name) in CASE_NAMES.into_iter().enumerate() {
-            cases.push(
-                json!({"case":name,"containers":[owned.observe(2*case),owned.observe(2*case+1)]}),
-            );
+            let containers = [2 * case, 2 * case + 1].map(|index| {
+                let observation = owned.observe(index);
+                if index + 1 < SEED {
+                    owned.retire_container(index);
+                }
+                observation
+            });
+            cases.push(json!({"case":name,"containers":containers}));
         }
+        assert_eq!(owned.early_reserved.0, CommandClearPhase::EARLY_CALLS);
         (outer, uid, base, cases)
     }));
     eprintln!("DOCKERLENS_NATIVE_CHECK: command_clear_cleanup");

@@ -267,6 +267,7 @@ class TypedDiscoveryTranscriptTests(unittest.TestCase):
                 outer_test.assertFalse(rootful)
 
                 def adapted(tree, session, channel, request, calls):
+                    tree.distinct_worker_time_domains()
                     model_write, check_model, hierarchy, directories, threaded = _typed_kernel_model(tree, self, daemon_tasks)
                     source = tree.source
                     self.assertIs(type(source), locator.LocatorSource)
@@ -287,11 +288,15 @@ class TypedDiscoveryTranscriptTests(unittest.TestCase):
 
                     matching_forwarding = {"open": 0, "mount_id": 0}
 
+                    clock_offsets = []
+
                     def checked_open(name, parent=None, *, observer=None, **options):
                         if type(observer) is boundary._MatchingObservation:
                             matching_forwarding["open"] += 1
                         parent_path = os.readlink("/proc/self/fd/" + str(parent)) if parent is not None else "/"
                         requested = Path(os.path.normpath(os.path.join(parent_path, str(name))))
+                        if requested.name == "timens_offsets":
+                            clock_offsets.append(requested.parent.name)
                         if requested.name == "cgroup.procs":
                             require(str(requested.parent) not in threaded)
                         if daemon_tasks == 3 and requested.is_relative_to(tree.proc):
@@ -377,7 +382,17 @@ class TypedDiscoveryTranscriptTests(unittest.TestCase):
                             self.assertIs(type(runtime), locator.RuntimeLocator)
                             self.assertEqual(runtime.outer.membership, ("above", "owned", "init.scope"))
                             self.assertEqual(runtime.outer_group.membership, ("above", "owned"))
+                        if value.get("op") == "ConfirmRuntime":
+                            self.assertEqual(clock_offsets, ["self"])
+                            self.assertTrue(source.zero_reference)
+                            self.assertEqual(source.owned, runtime.retained)
                         if value.get("op") == "LocateBatch":
+                            self.assertEqual(clock_offsets, ["self", "200", "201", "202", "203", "204", "205"])
+                            self.assertEqual({proc.pid for proc in source.zero_workers}, set(range(200, 206)))
+                            time_fds = {source.process_times[proc][0] for proc in source.zero_workers}
+                            self.assertEqual(len({boundary.identity(fd) for fd in time_fds}), 6)
+                            self.assertNotIn(boundary.identity(source.reader_time_namespace),
+                                             {boundary.identity(fd) for fd in time_fds})
                             self.assertIs(type(source.type_scope()), discovery.topology.TypeScope)
                             self.assertEqual(source.type_scope().phase, "measuring")
                             self.assertEqual(len(source.type_scope().frozen), 11)

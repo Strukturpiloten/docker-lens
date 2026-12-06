@@ -548,12 +548,16 @@ cat(){ command test "$FAIL_SITE" != transcript; }
         definitions += self.cases_source(nofile)
         begin = nofile.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum NofileOperation")
         definitions += self.cleanup_phase_source() + nofile[begin:nofile.index("fn number(", begin)]
+        network = nofile[nofile.index("pub(in crate::native_health_metadata_tests) struct NetworkRequest"):
+                         nofile.index("struct NofileNetwork {")]
+        definitions += network.replace("pub(in crate::native_health_metadata_tests)", "pub(crate)")
         phases = health[health.index("/// Only the five-case CommandClear owner"):health.index("// A read-only absence control")]
         functions = "\n".join(item(health, signature) for signature in
             ("fn required(", "fn stream(", "fn capture_room(")) + phases
         methods = "\n".join(item(health, signature) for signature in
             ("    fn reserve_seconds(&self", "fn timer_budget(", "fn timer(", "fn timer_at(",
-             "fn capture_timed(", "fn command_capture_room(", "fn capture_with<", "fn outer(", "fn docker("))
+             "fn capture_timed(", "fn command_capture_room(", "fn capture_with<", "fn capture_process<",
+             "fn outer_command(", "fn outer(", "fn docker(", "fn nofile_network_api("))
         timer_bridge = (ROOT / "src/native_outer_test_command.rs").read_text()
         timer_functions = "\n".join(item(timer_bridge, signature) for signature in
             ("pub(crate) fn timeout_program(", "fn accept_timeout_path("))
@@ -568,16 +572,78 @@ const CLEANUP_BYTES: usize = 2 * 1024 * 1024;
 mod native_outer_test_command {
     pub fn prefix() -> Vec<String> { vec![std::env::var("INERT_OUTER").unwrap()] }
 }
+mod lifecycle {
+    pub mod nofile { pub(crate) use crate::NetworkRequest; }
+}
+#[derive(Debug, PartialEq)]
+struct Value;
 struct HealthRun {
     command_clear_phase: Option<CommandClearPhase>,
     borrowed_owner_phase: Option<BorrowedOwnerPhase>,
     nofile_command_observation: Option<NofileCommandObservation>,
     deadline: Instant, calls: Cell<usize>, bytes: Cell<usize>,
+    run: String, lane: String, candidate: String, api: String, socket: String, outer: String,
+}
+impl HealthRun {
+    // Inert endpoint for the scope test. CLI capture below uses the real subprocess.
+    fn api_response(&self, method: &str, path: &str, body: Option<&Value>, cleanup: bool,
+                    callback: impl FnOnce(&[u8])) -> (u16, Value) {
+        self.calls.set(self.calls.get() + 1);
+        assert_eq!((method, path, body, cleanup), ("GET", "/inert-bound-network", None, false));
+        callback(b"private inert API bytes");
+        (404, Value)
+    }
+}
+fn check_network_scope(run: &HealthRun) {
+    let mut request = NetworkRequest { scope: network_scope(run), method: "GET",
+        path: "/inert-bound-network".into(), body: None, cleanup: false };
+    for index in 0..request.scope.len() {
+        request.scope[index].push('x');
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || run.nofile_network_api(&request, false))).is_err());
+        request.scope[index].pop();
+    }
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || run.nofile_network_api(&request, true))).is_err());
+    assert_eq!(run.calls.get(), 0);
+    assert_eq!(run.nofile_network_api(&request, false), (404, Value));
+    assert_eq!(run.calls.replace(0), 1);
+}
+fn check_capture_reset(run: &HealthRun) {
+    let observation = run.nofile_command_observation.as_ref().unwrap();
+    let first = observation.first_failure.get().unwrap();
+    assert_eq!(first.code(), Some(1));
+    assert!(observation.observer_capture.get().is_some());
+    let saved_calls = run.calls.replace(MAX_CALLS - CLEANUP_CALLS);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run.capture_process(|| -> Command {
+            run.calls.set(0); // Detect an erroneously reached launch.
+            panic!("budget must refuse before launch")
+        }, None, false)
+    })).is_err());
+    assert_eq!(run.calls.replace(saved_calls), MAX_CALLS - CLEANUP_CALLS);
+    assert_eq!(observation.current_failure.get(), None);
+    assert_eq!(observation.observer_capture.get(), None);
+    assert_eq!(observation.first_failure.get(), Some(first));
+    let failed = run.capture_process(|| Command::new(std::env::var_os("INERT_OUTER").unwrap()),
+                                     None, false);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(observation.current_failure.get(), Some(first));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run.capture_process(|| Command::new(std::env::var_os("MISSING_COMMAND").unwrap()),
+                            None, false)
+    })).is_err());
+    assert_eq!(observation.current_failure.get(), None);
+    assert_eq!(observation.observer_capture.get(), None);
+    assert_eq!(observation.first_failure.get(), Some(first));
 }
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
-    let run = HealthRun { command_clear_phase: None, borrowed_owner_phase: None, nofile_command_observation: Some(NofileCommandObservation::default()),
-        deadline: Instant::now() + Duration::from_secs(180), calls: Cell::new(0), bytes: Cell::new(0) };
+    let mut run = HealthRun { command_clear_phase: None, borrowed_owner_phase: None, nofile_command_observation: Some(NofileCommandObservation::default()),
+        deadline: Instant::now() + Duration::from_secs(180), calls: Cell::new(0), bytes: Cell::new(0),
+        run: "inert-run".into(), lane: "inert-lane".into(), candidate: "inert-candidate".into(),
+        api: "inert-api".into(), socket: "inert-socket".into(), outer: "inert-outer".into() };
+    check_network_scope(&run);
     let diagnostics = NofileDiagnostics::default();
     let operation = if std::env::var("OPERATION").unwrap() == "observe" {
         NofileOperation::Observe
@@ -590,14 +656,35 @@ fn main() {
         assert_eq!(*output, std::fs::read(std::env::var_os("EXPECTED_STDOUT").unwrap()).unwrap());
     }
     let frozen_line = result.as_ref().err().and_then(|_| diagnostics.failure(&run));
+    if std::env::var("CHECK_RESET").unwrap() == "1" {
+        check_capture_reset(&run);
+    }
     observation.reset();
-    // A later cleanup capture cannot supply the work termination.
-    observation.observe(std::os::unix::process::ExitStatusExt::from_raw(7 << 8));
+    assert_eq!(observation.current_failure.get(), None);
+    assert_eq!(observation.first_failure.get(), None);
+    assert_eq!(observation.observer_capture.get(), None);
     if let Some(line) = frozen_line { println!("{line}"); }
     if std::env::var("CLEANUP").unwrap() == "1" {
+        // Execute separate cleanup failures through the real bridge. The second
+        // updates the current status without replacing the first cleanup status.
+        for (command, code) in [("cleanup", 7), ("cleanup_again", 8)] {
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || run.docker(&[command.to_owned()], true))).is_err());
+            assert_eq!(observation.current_failure.get().unwrap().code(), Some(code));
+        }
         for reason in [NofileCleanupRefusal::InnerUnverified(Some(CleanupPhase::Delete)), NofileCleanupRefusal::Panic, NofileCleanupRefusal::OwnershipGuard] {
             println!("{}", reason.diagnostic(observation.first_failure.get()));
         }
+    }
+    if std::env::var("CHECK_RESET").unwrap() == "1" {
+        run.nofile_command_observation = None;
+        // Outside a nofile owner, the same capture still returns the raw exit
+        // and bounded stderr to its caller, without retaining nofile evidence.
+        let captured = run.capture_process(|| Command::new(std::env::var_os("INERT_OUTER").unwrap()),
+                                           None, false);
+        assert_eq!(captured.status.code(), Some(1));
+        assert!(NofileObserverSite::from_capture(&captured.error).is_some());
+        assert!(diagnostics.failure(&run).unwrap().ends_with("observed_termination=unknown code=none observer_entry=unknown"));
     }
 }
 '''
@@ -607,7 +694,9 @@ fn main() {
             root = Path(directory)
             fake = root / "outer"
             fake.write_text("#!/usr/bin/python3\nimport base64,json,os,sys\n"
-                "open(os.environ['ARGV'], 'w').write(json.dumps(sys.argv[1:]))\n"
+                "with open(os.environ['ARGV'], 'a') as trace: print(json.dumps(sys.argv[1:]), file=trace)\n"
+                "if sys.argv[-1:] == ['cleanup']: sys.exit(7)\n"
+                "if sys.argv[-1:] == ['cleanup_again']: sys.exit(8)\n"
                 "sys.stdout.buffer.write(base64.b64decode(os.environ['OUT']))\n"
                 "sys.stderr.buffer.write(base64.b64decode(os.environ['ERR']))\n"
                 "sys.exit(int(os.environ['STATUS']))\n")
@@ -640,16 +729,28 @@ fn main() {
                         failed = status != 0 or len(stderr) > 8192 or len(stdout) > 65550
                         expected_stdout = root / "expected-stdout"
                         expected_stdout.write_bytes(stdout)
+                        argv = root / "argv"
+                        argv.unlink(missing_ok=True)
+                        check_reset = status == 1 and operation == "observe" and stdout == b"" and stderr == marker
+                        cleanup = status == 1 and operation == "observe"
                         env = {**os.environ, "INERT_OUTER": str(fake), "ARGV": str(root / "argv"),
                             "EXPECTED_STDOUT": str(expected_stdout),
                             "NATIVE_PODMAN_USE_SUDO": "0", "NATIVE_OUTER_CONTAINER_ID": "inert-owned-outer",
                             "OUT": base64.b64encode(stdout).decode(), "ERR": base64.b64encode(stderr).decode(),
                             "STATUS": str(status), "OPERATION": operation, "EXPECT_FAILURE": str(int(failed)),
-                            "CLEANUP": str(int(status == 1 and operation == "observe"))}
+                            "CLEANUP": str(int(cleanup)), "CHECK_RESET": str(int(check_reset)),
+                            "MISSING_COMMAND": str(root / "missing")}
                         result = subprocess.run([str(root / "capture")], env=env, capture_output=True, timeout=5, check=False)
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(json.loads((root / "argv").read_text()), ["exec", "inert-owned-outer", "docker", "-H",
-                            "unix:///dockerlens-native/docker.sock", "observe"])
+                        prefix = ["exec", "inert-owned-outer", "docker", "-H", "unix:///dockerlens-native/docker.sock"]
+                        expected_argv = [prefix + ["observe"]]
+                        if check_reset:
+                            expected_argv.append([])
+                        if cleanup:
+                            expected_argv.extend([prefix + ["cleanup"], prefix + ["cleanup_again"]])
+                        if check_reset:
+                            expected_argv.append([])
+                        self.assertEqual([json.loads(line) for line in argv.read_text().splitlines()], expected_argv)
                         self.assertNotIn(b"PRIVATE_CANARY", result.stdout + result.stderr)
                         self.assertEqual(result.stderr, b"")
                         if status == 1 and operation == "observe" and expected != "stream_guard":
@@ -657,6 +758,7 @@ fn main() {
                                       else f"observer_capture={expected} observer_entry=unknown".encode())
                             lines = result.stdout.splitlines()
                             self.assertTrue(lines[0].endswith(suffix), lines)
+                            self.assertIn(b"observed_termination=exit code=1 ", lines[0])
                             self.assertEqual(len(lines), 4)
                             self.assertTrue(lines[1].endswith(b"first_observed_termination=exit code=7 first_unverified_phase=delete"))
                             self.assertTrue(lines[2].endswith(b"first_observed_termination=exit code=7 first_unverified_phase=unknown"))

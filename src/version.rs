@@ -146,6 +146,7 @@ pub enum Capability {
     ShmSize,
     Ulimits,
     UlimitNofile,
+    /// Reviewed target evidence covers only one read-only `/dev/null:/dev/native-null` mapping.
     DeviceMappings,
     LinuxCapabilities,
     CapAddNetBindService,

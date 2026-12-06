@@ -15,6 +15,10 @@
   external network and volume prerequisites as inert data. Review the
   [complete artifact](docs/complete-artifact.md) to retain its prerequisite and
   operation ordering. Request-only bytes omit the prerequisites.
+- Device mappings are deferred from 0.2.0. The product capability catalogue
+  withholds `DeviceMappings`. Follow
+  [issue #344](https://github.com/Strukturpiloten/docker-lens/issues/344)
+  for future support.
 - Finite rootless PIDs settings require `Capability::PidsLimit`, which all
   four reviewed profiles withhold. Where the capability is admitted, rendering
   a finite limit adds a typed unresolved destination prerequisite. Use

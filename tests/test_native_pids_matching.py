@@ -70,6 +70,37 @@ class MatchingTests(unittest.TestCase):
                     old = "        self.budget.fd()\n        pidfd = self.own(os.pidfd_open(pid, 0))"
                     self.assertEqual(original_source.count(old), 1)
                     original_source = original_source.replace(old, "        pidfd = self._acquire_pidfd(pid)")
+                # ADR 0065 changes only these exact expressions in the original
+                # bodies. The independently sealed historical snapshot stays intact.
+                changes = {
+                    ("LocatorSource", "process"): (
+                        ('        require(boundary.identity(time_namespace) == boundary.identity(self.reader_time_namespace))',
+                         '        strict = not getattr(self, "_acquiring_worker_candidate", False)\n'
+                         '        if strict:\n'
+                         '            require(boundary.identity(time_namespace) == boundary.identity(self.reader_time_namespace))'),
+                        ('self.process_times[process] = time_namespace', 'self.process_times[process] = (time_namespace, strict)'),
+                    ),
+                    ("LocatorSource", "check_process"): (
+                        ('    time_namespace = getattr(self, "process_times", {}).get(process)\n    if time_namespace is not None:',
+                         '    held = getattr(self, "process_times", {}).get(process)\n    if held is not None:\n        time_namespace, strict = held'),
+                        ('                require(boundary.identity(reopened) == boundary.identity(time_namespace)\n'
+                         '                        == boundary.identity(self.reader_time_namespace))',
+                         '                require(boundary.identity(reopened) == boundary.identity(time_namespace))\n'
+                         '                if strict:\n'
+                         '                    require(boundary.identity(time_namespace) == boundary.identity(self.reader_time_namespace))'),
+                    ),
+                    ("_Lease", "acquire"): (
+                        ('        process = self.source.process(record.pid, record.start)',
+                         '        acquire = self.source.worker_candidate if self.mode is Mode.WORKERS else self.source.process\n'
+                         '        process = acquire(record.pid, record.start)'),
+                    ),
+                    ("RuntimeLocator", "locate_batch"): (
+                        ('self.source.check_process(item.process)', 'self.source.verify_worker_clock(item.process)'),
+                    ),
+                }
+                for old, new in changes.get((record['owner'], record['name']), ()):
+                    self.assertEqual(original_source.count(old), 1)
+                    original_source = original_source.replace(old, new)
                 original = ast.parse(original_source).body[0]
                 current = normalized_matching_metadata(method((ROOT / record['path']).read_text(), record['owner'], record['name']))
                 # Only the fixed newly optional parameter may be erased. Existing
@@ -118,7 +149,7 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(results[0], results[1])
 
     def test_actual_trusted_callback_independent_namespace_time_and_private_init_counterexamples(self):
-        for site in ('mnamespacevector', 'mtimematch', 'mprivate', 'mnomatch', 'mambiguous'):
+        for site in ('mnamespacevector', 'mprivate', 'mnomatch', 'mambiguous'):
             fixture = SyntheticSource(workers=True)
             if site == 'mnamespacevector':
                 fixture.parents[200] = 0
@@ -128,14 +159,8 @@ class MatchingTests(unittest.TestCase):
                 fixture.processes[200][3] = (200, 99, 1)
             elif site == 'mambiguous':
                 fixture.processes[201][3] = (201, 70, 1)
-            original_open = fixture.open
-            def opened(name, flags, *, dir_fd=None):
-                fd = original_open(name, flags, dir_fd=dir_fd)
-                if site == 'mtimematch' and name == 'ns/time':
-                    fixture.objects[fd] = 'namespace', ('time', 99)
-                return fd
             observed = []
-            with self.subTest(site=site), fixture.environment(), patch.object(b.os, 'open', opened):
+            with self.subTest(site=site), fixture.environment():
                 with self.assertRaises(b.Refusal) as caught:
                     d.discover(fixture.source, fixture.outer, d.Mode.WORKERS, self.workers(fixture), failure_site=observed.append)
                 self.assertIs(type(caught.exception), l.LocatorRefusal if site in ('mnomatch', 'mambiguous') else b.Refusal)

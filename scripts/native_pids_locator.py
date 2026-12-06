@@ -17,7 +17,7 @@ import socket
 import stat
 import struct
 import sys
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 
 _boundary_path = Path(__file__).with_name("native_pids_boundary.py").resolve()
@@ -301,40 +301,110 @@ class LocatorSource(boundary.LinuxSource):
             with boundary.matching_scope(observer, "mtimeopen"):
                 time_namespace = boundary.matching_call(observer, self.open, "ns/time", process.directory, magic=True)
             with boundary.matching_scope(observer, "mtimematch"):
-                require(boundary.identity(time_namespace) == boundary.identity(self.reader_time_namespace))
+                strict = not getattr(self, "_acquiring_worker_candidate", False)
+                if strict:
+                    require(boundary.identity(time_namespace) == boundary.identity(self.reader_time_namespace))
         with boundary.startup_scope("proc_live"), boundary.matching_scope(observer, "mtimelive"):
             live(process.pidfd)
         with boundary.matching_scope(observer, "mtimeregister"):
             if not hasattr(self, "process_times"):
                 self.process_times = {}
-            self.process_times[process] = time_namespace
+            self.process_times[process] = (time_namespace, strict)
         return process
+
+    def worker_candidate(self, pid, start, observer=None):
+        """Hold an active namespace during the exhaustive worker-only traversal."""
+        require(not getattr(self, "_acquiring_worker_candidate", False))
+        self._acquiring_worker_candidate = True
+        try:
+            return boundary.matching_call(observer, self.process, pid, start)
+        finally:
+            self._acquiring_worker_candidate = False
 
     def check_process(self, process, observer=None):
         boundary.matching_call(observer, super().check_process, process)
-        time_namespace = getattr(self, "process_times", {}).get(process)
-        if time_namespace is not None:
+        held = getattr(self, "process_times", {}).get(process)
+        if held is not None:
+            time_namespace, strict = held
             with boundary.startup_scope("proc_timens"), boundary.matching_scope(observer, "mctimeopen"):
                 reopened = boundary.matching_call(observer, self.open, "ns/time", process.directory, magic=True)
             try:
                 with boundary.startup_scope("proc_timens"), boundary.matching_scope(observer, "mctimematch"):
-                    require(boundary.identity(reopened) == boundary.identity(time_namespace)
-                            == boundary.identity(self.reader_time_namespace))
+                    require(boundary.identity(reopened) == boundary.identity(time_namespace))
+                    if strict:
+                        require(boundary.identity(time_namespace) == boundary.identity(self.reader_time_namespace))
             finally:
                 with boundary.startup_cleanup(), boundary.matching_scope(observer, "mctimeclose", cleanup=True):
                     self.close_fd(reopened)
 
-    def check_task_time_namespace(self, directory):
+    def _require_zero_clock(self, directory, prefix, active):
+        """Read the actual procfs for-children offsets, joined to held active."""
+        require(directory in self.owned and active in self.owned)
+        # Charge both fixed read buffers before opening participant descriptors.
+        self.budget.read(129)
+        self.budget.read(1)
+        with ExitStack() as held:
+            def namespaces():
+                pair = []
+                for leaf in ("time", "time_for_children"):
+                    fd = self.open(prefix + "ns/" + leaf, directory, magic=True)
+                    held.callback(self.close_fd, fd)
+                    pair.append(fd)
+                return pair
+
+            before = namespaces()
+            expected = boundary.identity(active)
+            require(all(boundary.identity(fd) == expected for fd in before))
+            offset = self.open(prefix + "timens_offsets", directory)
+            try:
+                require(boundary.fs_magic(offset) == boundary.PROC_MAGIC)
+                self.budget.check()
+                raw = os.read(offset, 129)
+                require(0 < len(raw) <= 128 and raw.endswith(b"\n"))
+                self.budget.check()
+                require(os.read(offset, 1) == b"")
+            finally:
+                self.close_fd(offset)
+            after = namespaces()
+            require(all(boundary.identity(fd) == expected for fd in (*before, *after))
+                    and boundary.identity(active) == expected)
+            pattern = rb"(monotonic|boottime)[ \t]+0[ \t]+0"
+            rows = [re.fullmatch(pattern, line.strip(b" \t")) for line in raw[:-1].split(b"\n")]
+            require(len(rows) == 2 and all(row is not None for row in rows))
+            require({row[1] for row in rows} == {b"monotonic", b"boottime"})
+            self.budget.check()
+
+    def verify_reference_clock(self):
+        require(not getattr(self, "zero_reference", False))
+        self._require_zero_clock(self.proc, "self/", self.reader_time_namespace)
+        self.zero_reference = True
+
+    def verify_worker_clock(self, process):
+        require(getattr(self, "zero_reference", False))
+        active, strict = self.process_times[process]
+        require(not strict)
+        self.check_process(process)
+        self._require_zero_clock(process.directory, "", active)
+        self.check_process(process)
+        if not hasattr(self, "zero_workers"):
+            self.zero_workers = set()
+        self.zero_workers.add(process)
+
+    def check_task_time_namespace(self, directory, process):
+        active, strict = self.process_times[process]
+        require(strict or process in getattr(self, "zero_workers", ()))
         held = self.open("ns/time", directory, magic=True)
         try:
-            require(boundary.identity(held) == boundary.identity(self.reader_time_namespace))
+            require(boundary.identity(held) == boundary.identity(active))
         finally:
             self.close_fd(held)
 
     def close_fd(self, fd):
-        for process, time_namespace in tuple(getattr(self, "process_times", {}).items()):
+        for process, (time_namespace, _strict) in tuple(getattr(self, "process_times", {}).items()):
             if process.directory == fd or time_namespace == fd:
                 del self.process_times[process]
+                if hasattr(self, "zero_workers"):
+                    self.zero_workers.discard(process)
         super().close_fd(fd)
 
     def release_since(self, previous):
@@ -1254,7 +1324,7 @@ class RuntimeLocator:
             stage = "recheck"
             for slot, item in result.items():
                 require(self.inspect(item.container_id) == item.inspect_facts)
-                self.source.check_process(item.process)
+                self.source.verify_worker_clock(item.process)
                 self.source.check_group(item.group)
             self.check_daemon()
             stage = "freeze"

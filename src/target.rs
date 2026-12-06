@@ -2065,6 +2065,194 @@ mod tests {
         );
     }
 
+    fn with_reviewed_settings(available: &[Capability]) -> TargetCapabilityCatalog {
+        let mut records = crate::reviewed_catalog::records();
+        for record in &mut records {
+            for &capability in available {
+                record.capabilities.push(TargetCapabilityFact {
+                    capability,
+                    state: CapabilityState::Available,
+                });
+                record
+                    .admitted_shapes
+                    .extend_from_slice(NativeCapabilityShape::required_for(capability).unwrap());
+            }
+        }
+        TargetCapabilityCatalog::from_test_records(records).unwrap()
+    }
+
+    fn settings_body(
+        intent: &TargetIntent,
+        capabilities: &impl PlanningCapabilitySet,
+    ) -> serde_json::Value {
+        let graph = DockerPlanner.plan(intent, capabilities).unwrap();
+        let artifact = DockerApiRenderer.render(&graph).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(artifact.bytes()).unwrap();
+        request["body"].clone()
+    }
+
+    #[test]
+    fn reviewed_memory_is_limited_to_the_measured_finite_request_and_explicit_zero() {
+        let catalog = with_reviewed_settings(&[Capability::MemoryLimit]);
+        let finite = |bytes| MemoryLimit::Bytes(NonZeroU64::new(bytes).unwrap());
+        let intent = |limit| {
+            let mut container = bare_container();
+            container.settings.memory_limit = limit;
+            TargetIntent::new(vec![TargetResource::Container(Box::new(container))]).unwrap()
+        };
+        let unsupported = PlanningError::MissingCapability {
+            resource: ResourceRef::new(1),
+            field: TargetField::MemoryLimit,
+            capability: Capability::MemoryLimit,
+        };
+        for profile in catalog.profiles() {
+            let capabilities = catalog.resolve(profile).unwrap();
+            for (limit, expected) in [
+                (MemoryLimit::Unlimited, 0),
+                (finite(67_108_864), 67_108_864),
+            ] {
+                assert_eq!(
+                    settings_body(&intent(Some(limit)), &capabilities)["HostConfig"]["Memory"],
+                    serde_json::json!(expected)
+                );
+            }
+            assert!(
+                settings_body(&intent(None), &capabilities)["HostConfig"]
+                    .get("Memory")
+                    .is_none()
+            );
+            for bytes in [6_291_456, 67_108_863, 67_108_865, i64::MAX as u64] {
+                assert_eq!(
+                    DockerPlanner
+                        .plan(&intent(Some(finite(bytes))), &capabilities)
+                        .unwrap_err(),
+                    unsupported
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reviewed_logging_preserves_only_the_measured_driver_and_exact_option_requests() {
+        let catalog =
+            with_reviewed_settings(&[Capability::LogConfig, Capability::LogOptionMaxSize]);
+        let drivers_only = with_reviewed_settings(&[Capability::LogConfig]);
+        let ordinary = facts(
+            41,
+            DaemonMode::Rootful,
+            &[
+                Capability::StandaloneContainer,
+                Capability::LogConfig,
+                Capability::LogOptionMaxSize,
+            ],
+        );
+        let ordinary = ValidatedCapabilities::new(&ordinary).unwrap();
+        let intent = |config| {
+            let mut container = bare_container();
+            container.settings.log_config = config;
+            TargetIntent::new(vec![TargetResource::Container(Box::new(container))])
+        };
+        let config = |driver, max_size: Option<&str>| LogConfig {
+            driver,
+            options: max_size
+                .map(|size| {
+                    ContainerLabel::new(b"max-size".to_vec(), size.as_bytes().to_vec()).unwrap()
+                })
+                .into_iter()
+                .collect(),
+        };
+        let unsupported = PlanningError::MissingCapability {
+            resource: ResourceRef::new(1),
+            field: TargetField::LogOptionMaxSize,
+            capability: Capability::LogOptionMaxSize,
+        };
+        for profile in catalog.profiles() {
+            let capabilities = catalog.resolve(profile).unwrap();
+            let drivers_only = drivers_only.resolve(profile).unwrap();
+            assert!(
+                settings_body(&intent(None).unwrap(), &capabilities)["HostConfig"]
+                    .get("LogConfig")
+                    .is_none()
+            );
+            for (driver, name) in [
+                (LogDriver::JsonFile, "json-file"),
+                (LogDriver::Local, "local"),
+                (LogDriver::None, "none"),
+            ] {
+                let intent = intent(Some(config(driver, None))).unwrap();
+                assert_eq!(
+                    settings_body(&intent, &drivers_only)["HostConfig"]["LogConfig"],
+                    serde_json::json!({"Type": name, "Config": {}})
+                );
+            }
+            for size in ["64k", "1m", "1g"] {
+                let intent = intent(Some(config(LogDriver::JsonFile, Some(size)))).unwrap();
+                assert_eq!(
+                    settings_body(&intent, &capabilities)["HostConfig"]["LogConfig"],
+                    serde_json::json!({"Type": "json-file", "Config": {"max-size": size}})
+                );
+                assert_eq!(
+                    DockerPlanner.plan(&intent, &drivers_only).unwrap_err(),
+                    unsupported
+                );
+            }
+            for size in ["63k", "2m", "064k", "1000k"] {
+                let intent = intent(Some(config(LogDriver::JsonFile, Some(size)))).unwrap();
+                assert_eq!(
+                    DockerPlanner.plan(&intent, &capabilities).unwrap_err(),
+                    unsupported
+                );
+                assert_eq!(
+                    settings_body(&intent, &ordinary)["HostConfig"]["LogConfig"]["Config"]["max-size"],
+                    serde_json::json!(size)
+                );
+            }
+        }
+        for driver in [LogDriver::Local, LogDriver::None] {
+            assert_eq!(
+                intent(Some(config(driver, Some("1m")))).unwrap_err(),
+                IntentError::InvalidContainerSetting
+            );
+        }
+    }
+
+    #[test]
+    fn reviewed_entrypoint_clear_accepts_both_authored_command_cases_after_selection() {
+        let reviewed = TargetCapabilityCatalog::reviewed();
+        let with_entrypoint_clear = with_reviewed_settings(&[Capability::EntrypointClear]);
+        for command in [None, Some(["/bin/command", "explicit-command"])] {
+            let mut container = bare_container();
+            container.entrypoint = ImageCommand::Clear;
+            if let Some(argv) = command {
+                container.command = ImageCommand::Exec(
+                    argv.map(|arg| Argument::new(arg.as_bytes().to_vec()).unwrap())
+                        .into(),
+                );
+            }
+            let intent =
+                TargetIntent::new(vec![TargetResource::Container(Box::new(container))]).unwrap();
+            for profile in reviewed.profiles() {
+                let historical = reviewed.resolve(profile).unwrap();
+                let selected = with_entrypoint_clear.resolve(profile).unwrap();
+                assert_eq!(
+                    DockerPlanner.plan(&intent, &historical).unwrap_err(),
+                    PlanningError::MissingCapability {
+                        resource: ResourceRef::new(1),
+                        field: TargetField::EntrypointClear,
+                        capability: Capability::EntrypointClear,
+                    }
+                );
+                let body = settings_body(&intent, &selected);
+                assert_eq!(body["Entrypoint"], serde_json::json!([]));
+                if let Some(argv) = command {
+                    assert_eq!(body["Cmd"], serde_json::json!(argv));
+                } else {
+                    assert!(body.get("Cmd").is_none());
+                }
+            }
+        }
+    }
+
     #[test]
     fn typed_tmpfs_resources_and_runtime_settings_render_only_with_scoped_facts() {
         let mut container = bare_container();
@@ -2291,6 +2479,217 @@ mod tests {
                     }
                 );
             }
+        }
+    }
+
+    #[test]
+    fn exact_reviewed_nofile_pairs_do_not_require_unlimited() {
+        let advertised_api = ApiVersion::new(NonZeroU16::new(1).unwrap(), 56);
+        let acquisition_api = ApiVersion::new(NonZeroU16::new(1).unwrap(), 49);
+        let identity = crate::version::TargetProfileIdentity::new(
+            crate::version::EngineBuild::Upstream,
+            EngineRelease::new("29.8.1".into()).unwrap(),
+            advertised_api,
+            acquisition_api,
+            advertised_api,
+            DaemonMode::Rootless,
+        )
+        .unwrap();
+        let profile = TargetProfile::new(identity, CapabilityEvidenceKey::sha256([7; 32]).unwrap());
+        let target = |groups: &[Capability], admitted_shapes| {
+            TargetCapabilityCatalog::from_test_records(vec![TargetCapabilityRecord {
+                profile: profile.clone(),
+                evidence: NativeEvidenceReference::new(
+                    NativeEvidenceLane::UpstreamRootless,
+                    "https://github.com/Strukturpiloten/docker-lens/actions/runs/123/attempts/1"
+                        .into(),
+                    "0123456789abcdef0123456789abcdef01234567".into(),
+                    NativeEvidenceLane::UpstreamRootless.artifact_name().into(),
+                    profile.evidence_key().clone(),
+                    profile.evidence_key().clone(),
+                )
+                .unwrap(),
+                capabilities: groups
+                    .iter()
+                    .map(|&capability| TargetCapabilityFact {
+                        capability,
+                        state: CapabilityState::Available,
+                    })
+                    .collect(),
+                admitted_shapes,
+            }])
+        };
+        use Capability::{StandaloneContainer, UlimitNofile, Ulimits};
+        use NativeCapabilityShape::{StandaloneCreate, UlimitsFinite, UlimitsUnlimited};
+        let exact_groups = [StandaloneContainer, UlimitNofile];
+        let exact_shapes = vec![StandaloneCreate, NativeCapabilityShape::UlimitNofile];
+        let finite_catalogue = target(&exact_groups, exact_shapes.clone()).unwrap();
+        let finite = finite_catalogue.resolve(&profile).unwrap();
+        assert!(finite.supports(UlimitNofile));
+        assert!(!finite.supports(Ulimits));
+
+        let mut incomplete = exact_shapes;
+        incomplete.push(UlimitsFinite);
+        let full_groups = [StandaloneContainer, UlimitNofile, Ulimits];
+        assert!(matches!(
+            target(&full_groups, incomplete.clone()),
+            Err(crate::version::CapabilityError::IncompleteEvidenceShapes)
+        ));
+        incomplete.push(UlimitsUnlimited);
+        let full_catalogue = target(&full_groups, incomplete).unwrap();
+        let full = full_catalogue.resolve(&profile).unwrap();
+        let observed_facts = facts(49, DaemonMode::Rootless, &exact_groups);
+        let observed = ValidatedCapabilities::new(&observed_facts).unwrap();
+        let reviewed_catalogue = TargetCapabilityCatalog::reviewed();
+
+        use UlimitValue::{Unlimited, Value};
+        for (soft, hard, expected_soft, expected_hard, is_measured_finite) in [
+            (Value(64), Value(128), 64, 128, true),
+            (Value(128), Value(128), 128, 128, true),
+            (Value(64), Value(256), 64, 256, false),
+            (Value(64), Unlimited, 64, -1, false),
+            (Unlimited, Unlimited, -1, -1, false),
+        ] {
+            let mut container = bare_container();
+            container.settings.ulimits.push(Ulimit {
+                name: ContainerToken::new(b"nofile".to_vec()).unwrap(),
+                soft,
+                hard,
+            });
+            let intent =
+                TargetIntent::new(vec![TargetResource::Container(Box::new(container))]).unwrap();
+            let missing = PlanningError::MissingCapability {
+                resource: ResourceRef::new(1),
+                field: TargetField::Ulimits,
+                capability: Ulimits,
+            };
+            assert_eq!(DockerPlanner.plan(&intent, &observed).unwrap_err(), missing);
+            for current in reviewed_catalogue.profiles() {
+                let caps = reviewed_catalogue.resolve(current).unwrap();
+                assert_eq!(DockerPlanner.plan(&intent, &caps).unwrap_err(), missing);
+            }
+
+            let graph = DockerPlanner.plan(&intent, &full).unwrap();
+            let artifact = DockerApiRenderer.render(&graph).unwrap();
+            let rendered: serde_json::Value = serde_json::from_slice(artifact.bytes()).unwrap();
+            assert_eq!(
+                rendered["body"]["HostConfig"]["Ulimits"],
+                serde_json::json!([{"Name":"nofile","Soft":expected_soft,"Hard":expected_hard}])
+            );
+            let finite_graph = DockerPlanner.plan(&intent, &finite);
+            if is_measured_finite {
+                let finite_artifact = DockerApiRenderer.render(&finite_graph.unwrap()).unwrap();
+                assert_eq!(finite_artifact.bytes(), artifact.bytes());
+            } else {
+                assert_eq!(finite_graph.unwrap_err(), missing);
+            }
+        }
+    }
+
+    #[test]
+    fn reviewed_device_mapping_is_bound_to_the_owned_read_shape() {
+        let api = ApiVersion::new(NonZeroU16::new(1).unwrap(), 56);
+        let acquisition = ApiVersion::new(NonZeroU16::new(1).unwrap(), 49);
+        let identity = crate::version::TargetProfileIdentity::new(
+            crate::version::EngineBuild::Upstream,
+            EngineRelease::new("29.8.1".into()).unwrap(),
+            api,
+            acquisition,
+            api,
+            DaemonMode::Rootless,
+        )
+        .unwrap();
+        let profile = TargetProfile::new(identity, CapabilityEvidenceKey::sha256([8; 32]).unwrap());
+        let lane = NativeEvidenceLane::UpstreamRootless;
+        let groups = [Capability::StandaloneContainer, Capability::DeviceMappings];
+        let synthetic = TargetCapabilityCatalog::from_test_records(vec![TargetCapabilityRecord {
+            profile: profile.clone(),
+            evidence: NativeEvidenceReference::new(
+                lane,
+                "https://github.com/Strukturpiloten/docker-lens/actions/runs/123/attempts/1".into(),
+                "0123456789abcdef0123456789abcdef01234567".into(),
+                lane.artifact_name().into(),
+                profile.evidence_key().clone(),
+                profile.evidence_key().clone(),
+            )
+            .unwrap(),
+            capabilities: groups
+                .iter()
+                .map(|&capability| TargetCapabilityFact {
+                    capability,
+                    state: CapabilityState::Available,
+                })
+                .collect(),
+            admitted_shapes: vec![
+                NativeCapabilityShape::StandaloneCreate,
+                NativeCapabilityShape::DeviceMappings,
+            ],
+        }])
+        .unwrap();
+        let target = synthetic.resolve(&profile).unwrap();
+        let observed_facts = facts(49, DaemonMode::Rootless, &groups);
+        let observed = ValidatedCapabilities::new(&observed_facts).unwrap();
+        let catalogue = TargetCapabilityCatalog::reviewed();
+
+        let mapping = |host: &[u8], target: &[u8], access: &[u8]| DeviceMapping {
+            host_path: WorkingDirectory::new(host.to_vec()).unwrap(),
+            container_path: WorkingDirectory::new(target.to_vec()).unwrap(),
+            permissions: DevicePermissions {
+                read: access.contains(&b'r'),
+                write: access.contains(&b'w'),
+                create: access.contains(&b'm'),
+            },
+        };
+        let measured = || mapping(b"/dev/null", b"/dev/native-null", b"r");
+        let intent = |devices| {
+            let mut container = bare_container();
+            container.settings.devices = devices;
+            TargetIntent::new(vec![TargetResource::Container(Box::new(container))]).unwrap()
+        };
+        let missing = PlanningError::MissingCapability {
+            resource: ResourceRef::new(1),
+            field: TargetField::DeviceMappings,
+            capability: Capability::DeviceMappings,
+        };
+        let omitted = intent(vec![]);
+        let graph = DockerPlanner.plan(&omitted, &target).unwrap();
+        let artifact = DockerApiRenderer.render(&graph).unwrap();
+        let rendered: serde_json::Value = serde_json::from_slice(artifact.bytes()).unwrap();
+        assert!(rendered["body"]["HostConfig"].get("Devices").is_none());
+        let exact = intent(vec![measured()]);
+        let graph = DockerPlanner.plan(&exact, &target).unwrap();
+        let artifact = DockerApiRenderer.render(&graph).unwrap();
+        let rendered: serde_json::Value = serde_json::from_slice(artifact.bytes()).unwrap();
+        assert_eq!(
+            rendered["body"]["HostConfig"]["Devices"],
+            serde_json::json!([{
+                "PathOnHost": "/dev/null",
+                "PathInContainer": "/dev/native-null",
+                "CgroupPermissions": "r"
+            }])
+        );
+        for profile in catalogue.profiles() {
+            let capabilities = catalogue.resolve(profile).unwrap();
+            assert_eq!(
+                DockerPlanner.plan(&exact, &capabilities).unwrap_err(),
+                missing
+            );
+        }
+
+        for devices in [
+            vec![mapping(b"/dev/alternate", b"/dev/native-null", b"r")],
+            vec![mapping(b"/dev/null", b"/dev/alternative", b"r")],
+            vec![mapping(b"/dev/null", b"/dev/native-null", b"rw")],
+            vec![mapping(b"/dev/null", b"/dev/native-null", b"rm")],
+            vec![mapping(b"/dev/null", b"/dev/native-null", b"w")],
+            vec![measured(), mapping(b"/dev/null", b"/dev/alternative", b"r")],
+        ] {
+            let unmeasured = intent(devices);
+            assert_eq!(
+                DockerPlanner.plan(&unmeasured, &target).unwrap_err(),
+                missing
+            );
+            assert!(DockerPlanner.plan(&unmeasured, &observed).is_ok());
         }
     }
 

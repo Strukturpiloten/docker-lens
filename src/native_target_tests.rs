@@ -12,13 +12,15 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::acquisition::{Endpoint, Limits, NativeId, ReadRequest, Selector, acquire};
+use crate::acquisition::{
+    Endpoint, Limits, NativeId, ReadRequest, RootKind, SelectionReason, Selector, acquire,
+};
 use crate::decoder::decode_capture;
 use crate::evidence::CaptureRoute;
 use crate::native_network_tests::UniqueDiagnosticJson;
 use crate::observation::ResourceRef;
 use crate::target::{
-    Argument, ContainerIntent, ContainerSettings, DockerApiRenderer, DockerPlanner,
+    Argument, ContainerIntent, ContainerLabel, ContainerSettings, DockerApiRenderer, DockerPlanner,
     EnvironmentAssignment, Healthcheck, ImageCommand, ImageReference, Mount,
     NetworkAttachmentIntent, NetworkCreate, NetworkIntent, NetworkRole, NetworkSource, Planner,
     PortBinding, Protocol, Renderer, RestartPolicy, TargetIdentity, TargetIntent, TargetResource,
@@ -677,12 +679,28 @@ fn start_failure_reason(stderr: &[u8]) -> &'static str {
     }
 }
 
-fn start_native_source(container_id: &str) {
+enum TargetStartRole {
+    Source,
+    VolumeReadOnly,
+}
+
+impl TargetStartRole {
+    fn failure(&self, exit: &str) {
+        let role = match self {
+            Self::Source => "source",
+            Self::VolumeReadOnly => "volume_ro",
+        };
+        eprintln!("DOCKERLENS_NATIVE_TARGET_START: role={role} exit={exit}");
+    }
+}
+
+fn start_native_source(role: TargetStartRole, container_id: &str) {
     let mut command = inner_docker_command(&["start", container_id]);
     command.stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap_or_else(|_| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_exec");
         eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_reason_unclassified");
+        role.failure("spawn");
         panic!("isolated inner Docker start probe unavailable");
     });
     let stderr = child.stderr.take().expect("bounded Docker start stderr");
@@ -693,6 +711,7 @@ fn start_native_source(container_id: &str) {
     let status = child.wait().unwrap_or_else(|_| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_exec");
         eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_reason_unclassified");
+        role.failure("wait");
         panic!("isolated inner Docker start probe wait failed");
     });
     let error_tail = match receiver.recv_timeout(Duration::from_secs(2)) {
@@ -700,11 +719,13 @@ fn start_native_source(container_id: &str) {
         Err(RecvTimeoutError::Timeout) => {
             eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_timeout");
             eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_reason_timeout");
+            role.failure("capture_timeout");
             panic!("isolated inner Docker start stderr did not close");
         }
         Err(RecvTimeoutError::Disconnected) => {
             eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_exec");
             eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_reason_unclassified");
+            role.failure("capture_failed");
             panic!("isolated inner Docker start probe read failed");
         }
     };
@@ -721,6 +742,7 @@ fn start_native_source(container_id: &str) {
         };
         eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_{category}");
         eprintln!("DOCKERLENS_NATIVE_CHECK: target_start_reason_{reason}");
+        role.failure(target_cli_failure(status.code()));
         panic!("independent inner Docker start failed");
     }
 }
@@ -1059,12 +1081,41 @@ impl TargetHealthWitness<'_> {
         &self,
         api_version: &str,
         completed: &[u8],
+        status: impl FnMut(&str, &str) -> Option<[u8; 3]>,
+    ) -> bool {
+        self.retire_owned(
+            api_version,
+            completed,
+            &format!("dl-native-cmd-probe-{}", self.owner),
+            status,
+        )
+    }
+
+    fn retire_rendered(
+        &self,
+        api_version: &str,
+        completed: &[u8],
+        status: impl FnMut(&str, &str) -> Option<[u8; 3]>,
+    ) -> bool {
+        self.retire_owned(
+            api_version,
+            completed,
+            &format!("dl-target-{}-box", self.owner),
+            status,
+        )
+    }
+
+    fn retire_owned(
+        &self,
+        api_version: &str,
+        completed: &[u8],
+        expected_name: &str,
         mut status: impl FnMut(&str, &str) -> Option<[u8; 3]>,
     ) -> bool {
         if !matches!(api_version, "1.41" | "1.56")
             || !canonical_target_health_id(self.id)
             || !valid_target_health_owner(self.owner)
-            || self.name != format!("dl-native-cmd-probe-{}", self.owner)
+            || self.name != expected_name
             || !self
                 .inspect(completed)
                 .is_some_and(|row| row["State"]["Health"]["Status"] == "healthy")
@@ -1127,6 +1178,217 @@ fn target_health_cleanup_status(
         return None;
     }
     output.stdout.try_into().ok()
+}
+
+struct TargetSourceWitness<'a> {
+    id: &'a str,
+    owner: &'a str,
+    image: &'a str,
+    image_id: &'a str,
+    network_id: &'a str,
+}
+
+impl TargetSourceWitness<'_> {
+    fn matches_state(&self, raw: &[u8], running: bool) -> bool {
+        let Ok(UniqueDiagnosticJson(inspected)) = serde_json::from_slice(raw) else {
+            return false;
+        };
+        let network_name = format!("dl-{}-net", self.owner);
+        let Some(network) = inspected["NetworkSettings"]["Networks"][&network_name].as_object()
+        else {
+            return false;
+        };
+        let network_matches = match network.get("NetworkID") {
+            Some(Value::String(id)) => id == self.network_id || (!running && id.is_empty()),
+            None => !running,
+            _ => false,
+        };
+        inspected["Id"] == self.id
+            && inspected["Name"] == format!("/dl-{}-box", self.owner)
+            && inspected["Image"] == self.image_id
+            && inspected["Config"]["Image"] == self.image
+            && inspected["Config"]["Labels"]["io.dockerlens.fixture"] == "synthetic"
+            && inspected["Config"]["Labels"]["com.docker.compose.project"] == "source-app"
+            && inspected["State"]["Running"] == running
+            && inspected["State"]["Restarting"] == false
+            && inspected["State"]["Status"] == if running { "running" } else { "exited" }
+            && network_matches
+    }
+
+    fn quiesce(
+        &self,
+        api: &str,
+        captured: &[u8],
+        stop: impl FnOnce(&str) -> Option<[u8; 3]>,
+        inspect: impl FnOnce(&str) -> Option<Vec<u8>>,
+    ) -> bool {
+        if api != "1.56"
+            || !valid_target_health_owner(self.owner)
+            || !canonical_target_health_id(self.id)
+            || !self.matches_state(captured, true)
+        {
+            return false;
+        }
+        let base = format!("/v{api}/containers/{}", self.id);
+        stop(&format!("{base}/stop?t=1")) == Some(*b"204")
+            && inspect(&format!("{base}/json")).is_some_and(|body| self.matches_state(&body, false))
+    }
+}
+
+fn target_source_readback(deadline: Duration, socket: &str, path: &str) -> Option<Vec<u8>> {
+    const LIMIT: u64 = 65536;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    if !target_health_time_left(deadline, now, Duration::from_secs(5)) {
+        return None;
+    }
+    let mut child = Command::new(crate::native_outer_test_command::timeout_program())
+        .args([
+            "--kill-after=1",
+            "3",
+            "curl",
+            "-q",
+            "--noproxy",
+            "*",
+            "-fsS",
+            "--max-time",
+            "2",
+            "--unix-socket",
+            socket,
+            "-w",
+            "\n%{http_code}",
+            &format!("http://localhost{path}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut data = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(LIMIT + 1)
+        .read_to_end(&mut data);
+    let status = child.wait().ok()?;
+    if read.is_err() || !status.success() || data.len() as u64 > LIMIT {
+        return None;
+    }
+    data.strip_suffix(b"\n200").map(<[u8]>::to_vec)
+}
+
+#[test]
+fn completed_source_quiesce_only_stops_the_captured_listener_and_keeps_its_id() {
+    let witness = TargetSourceWitness {
+        id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        owner: "Ab12Cd34",
+        image: "docker.io/library/busybox:synthetic@sha256:example",
+        image_id: "sha256:example",
+        network_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    };
+    let baseline = json!({
+        "Id": witness.id, "Name": "/dl-Ab12Cd34-box", "Image": witness.image_id,
+        "Config": {"Image": witness.image, "Labels": {
+            "io.dockerlens.fixture": "synthetic", "com.docker.compose.project": "source-app"
+        }},
+        "State": {"Running": true, "Restarting": false, "Status": "running"},
+        "NetworkSettings": {"Networks": {"dl-Ab12Cd34-net": {"NetworkID": witness.network_id}}}
+    });
+    let raw = serde_json::to_vec(&baseline).unwrap();
+    let mut exited = baseline.clone();
+    exited["State"] = json!({"Running": false, "Restarting": false, "Status": "exited"});
+    let mut by_name = exited.clone();
+    by_name["NetworkSettings"]["Networks"]["dl-Ab12Cd34-net"] = json!({});
+    let mut empty_id = exited.clone();
+    empty_id["NetworkSettings"]["Networks"]["dl-Ab12Cd34-net"]["NetworkID"] = json!("");
+    for stopped in [exited.clone(), by_name, empty_id] {
+        let calls = std::cell::RefCell::new(Vec::new());
+        assert!(witness.quiesce(
+            "1.56",
+            &raw,
+            |path| {
+                calls.borrow_mut().push(path.to_owned());
+                Some(*b"204")
+            },
+            |path| {
+                calls.borrow_mut().push(path.to_owned());
+                Some(serde_json::to_vec(&stopped).unwrap())
+            }
+        ));
+        assert_eq!(
+            calls.into_inner(),
+            [
+                format!("/v1.56/containers/{}/stop?t=1", witness.id),
+                format!("/v1.56/containers/{}/json", witness.id),
+            ]
+        );
+    }
+
+    for (field, value) in [
+        ("/Id", json!("foreign")),
+        ("/Name", json!("/dl-other-box")),
+        ("/Image", json!("sha256:foreign")),
+        ("/Config/Image", json!("foreign")),
+        ("/Config/Labels/io.dockerlens.fixture", json!("decoy")),
+        ("/Config/Labels/com.docker.compose.project", Value::Null),
+        ("/State/Restarting", json!(true)),
+        (
+            "/NetworkSettings/Networks/dl-Ab12Cd34-net/NetworkID",
+            json!(""),
+        ),
+    ] {
+        let mut foreign = baseline.clone();
+        *foreign.pointer_mut(field).unwrap() = value;
+        assert!(!witness.quiesce(
+            "1.56",
+            &serde_json::to_vec(&foreign).unwrap(),
+            |_| panic!("foreign source must not be stopped"),
+            |_| panic!("foreign source must not be read")
+        ));
+    }
+    let mut duplicated = raw.clone();
+    duplicated.splice(1..1, b"\"Id\":\"foreign\",".iter().copied());
+    assert!(!witness.quiesce(
+        "1.56",
+        &duplicated,
+        |_| panic!("duplicate source must not be stopped"),
+        |_| panic!("duplicate source must not be read")
+    ));
+    assert!(!witness.quiesce(
+        "1.41",
+        &raw,
+        |_| panic!("unexpected API must not be contacted"),
+        |_| panic!("unexpected API must not be contacted")
+    ));
+    for stopped in [None, Some(*b"304"), Some(*b"404")] {
+        assert!(!witness.quiesce(
+            "1.56",
+            &raw,
+            |_| stopped,
+            |_| panic!("unconfirmed stop must short circuit")
+        ));
+    }
+    for (field, value) in [
+        ("/Id", json!("foreign")),
+        ("/State/Running", json!(true)),
+        ("/State/Status", json!("dead")),
+        (
+            "/NetworkSettings/Networks/dl-Ab12Cd34-net/NetworkID",
+            Value::Null,
+        ),
+    ] {
+        let mut foreign = exited.clone();
+        *foreign.pointer_mut(field).unwrap() = value;
+        assert!(!witness.quiesce(
+            "1.56",
+            &raw,
+            |_| Some(*b"204"),
+            |_| Some(serde_json::to_vec(&foreign).unwrap())
+        ));
+    }
+    assert!(!witness.quiesce("1.56", &raw, |_| Some(*b"204"), |_| None));
 }
 
 fn inert_target_health_witness() -> TargetHealthWitness<'static> {
@@ -1271,6 +1533,60 @@ fn target_health_retirement_is_one_id_delete_and_two_exact_absence_reads() {
 }
 
 #[test]
+fn rendered_retirement_requires_exact_healthy_ownership_and_verifies_absence() {
+    let witness = TargetHealthWitness {
+        name: "dl-target-Ab12Cd34-box",
+        ..inert_target_health_witness()
+    };
+    let healthy = inert_target_health_inspect(&witness);
+    for (field, replacement) in [
+        ("Id", json!("b".repeat(64))),
+        ("Name", json!("/dl-target-Other123-box")),
+        ("Image", json!("sha256:different")),
+        ("Config", json!({"Image": witness.image, "Labels": {}})),
+        ("State", json!({"Health": {"Status": "starting"}})),
+    ] {
+        let mut changed = healthy.clone();
+        changed[field] = replacement;
+        assert!(
+            !witness.retire_rendered("1.41", changed.to_string().as_bytes(), |_, _| {
+                panic!("must not mutate a foreign or incomplete rendered witness")
+            })
+        );
+    }
+
+    let mut requests = Vec::new();
+    assert!(
+        witness.retire_rendered("1.56", healthy.to_string().as_bytes(), |method, path| {
+            requests.push((method.to_owned(), path.to_owned()));
+            Some(if method == "DELETE" { *b"204" } else { *b"404" })
+        })
+    );
+    assert_eq!(
+        requests,
+        [
+            (
+                "DELETE".to_owned(),
+                format!("/v1.56/containers/{}?force=1", witness.id)
+            ),
+            (
+                "GET".to_owned(),
+                format!("/v1.56/containers/{}/json", witness.id)
+            ),
+            (
+                "GET".to_owned(),
+                format!("/v1.56/containers/{}/json", witness.name)
+            ),
+        ]
+    );
+    assert!(
+        !witness.retire("1.56", healthy.to_string().as_bytes(), |_, _| {
+            panic!("rendered container cannot be retired as the health witness")
+        })
+    );
+}
+
+#[test]
 #[ignore = "requires isolated rootful/rootless inner Engine and exact test-only resources"]
 fn live_target_render_matches_engine() {
     let socket = PathBuf::from(required("NATIVE_ENGINE_SOCKET"));
@@ -1342,7 +1658,7 @@ fn live_target_render_matches_engine() {
     assert!(source_env.iter().any(|entry| entry == "EMPTY="));
     assert!(source_env.iter().any(|entry| entry == "QUOTED=a\"b\\c"));
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_traffic");
-    start_native_source(&source_id);
+    start_native_source(TargetStartRole::Source, &source_id);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_traffic_probe");
     probe_traffic(&source_id, 18080, 18081, false);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_health_create");
@@ -1460,7 +1776,7 @@ fn live_target_render_matches_engine() {
     eprintln!("DOCKERLENS_NATIVE_CHECK: read_only_acquire");
     let capture = acquire(
         &Endpoint::unix_socket(socket),
-        Selector::ContainerIds(vec![NativeId::new(source_id).unwrap()]),
+        Selector::ContainerIds(vec![NativeId::new(source_id.clone()).unwrap()]),
         Limits {
             max_requests: 16,
             max_selected_resources: 2,
@@ -1515,6 +1831,44 @@ fn live_target_render_matches_engine() {
             )
         }))
         .expect("capture must bind one consistent negotiated acquisition API");
+
+    if required("NATIVE_LANE") == "upstream-rootless" {
+        // Later owners still reacquire the source by ID. Stop its completed
+        // listeners before making the rendered service, retaining the object.
+        let [root] = capture.selected_roots() else {
+            panic!("exact source capture root required")
+        };
+        assert!(root.kind == RootKind::Container && root.reason == SelectionReason::ExactId);
+        let mut inspections = capture.exchanges().iter().filter(|exchange| {
+            matches!(exchange.request(), ReadRequest::InspectContainer(id) if id.as_str() == source_id)
+        });
+        let inspected = inspections.next().expect("exact source inspect required");
+        assert!(inspections.next().is_none() && inspected.resource() == Some(root.resource));
+        let source_witness = TargetSourceWitness {
+            id: &source_id,
+            owner: run_id,
+            image: &image,
+            image_id,
+            network_id: &source_network,
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("native source stop time");
+        assert!(target_health_time_left(
+            deadline,
+            now,
+            Duration::from_secs(10)
+        ));
+        assert!(
+            source_witness.quiesce(
+                &api_version,
+                inspected.body().as_bytes(),
+                |path| target_health_cleanup_status(deadline, &engine_socket, "POST", path),
+                |path| target_source_readback(deadline, &engine_socket, path),
+            ),
+            "completed source fixture stop could not be verified"
+        );
+    }
 
     let target_network = format!("dl-target-{run_id}-net");
     let target_volume = format!("dl-target-{run_id}-vol");
@@ -1581,7 +1935,16 @@ fn live_target_render_matches_engine() {
                 .unwrap(),
             ),
             restart: Some(RestartPolicy::OnFailure { maximum_retries: 3 }),
-            settings: ContainerSettings::default(),
+            settings: ContainerSettings {
+                labels: vec![
+                    ContainerLabel::new(
+                        TARGET_HEALTH_OWNER.as_bytes().to_vec(),
+                        run_id.as_bytes().to_vec(),
+                    )
+                    .unwrap(),
+                ],
+                ..ContainerSettings::default()
+            },
         })),
     ])
     .unwrap();
@@ -1610,6 +1973,7 @@ fn live_target_render_matches_engine() {
         Capability::Entrypoint,
         Capability::Healthcheck,
         Capability::RestartPolicy,
+        Capability::ContainerLabels,
     ]
     .into_iter()
     .map(|capability| CapabilityFact {
@@ -1699,14 +2063,18 @@ fn live_target_render_matches_engine() {
         let (status, response) =
             target_api(Some(stage), "POST", &expected_path, Some(&record["body"]));
         assert_eq!(status, 201, "Engine must create the test-only resource");
-        let created: Value = serde_json::from_slice(&response).expect("native create response");
         if expected_path.contains("containers/create") {
-            target_id = Some(
-                created["Id"]
-                    .as_str()
-                    .expect("created container ID")
-                    .to_owned(),
+            let created =
+                target_health_created_id(&response).expect("canonical rendered container ID");
+            assert!(
+                created != source_id
+                    && created != cmd_probe_id
+                    && created != required("NATIVE_OUTER_CONTAINER_ID"),
+                "rendered container ID distinct from other fixtures"
             );
+            target_id = Some(created);
+        } else {
+            let _: Value = serde_json::from_slice(&response).expect("native create response");
         }
     }
     let target_id = target_id.expect("rendered container created");
@@ -1813,7 +2181,7 @@ fn live_target_render_matches_engine() {
         Some(1),
         "read-only bind mount must reject a container write"
     );
-    let mut healthy = false;
+    let mut completed_rendered = None;
     for _ in 0..10 {
         let (status, response) = api(
             "GET",
@@ -1823,14 +2191,31 @@ fn live_target_render_matches_engine() {
         assert_eq!(status, 200);
         let current: Value = serde_json::from_slice(&response).unwrap();
         if current["State"]["Health"]["Status"] == "healthy" {
-            healthy = true;
+            completed_rendered = Some(response);
             break;
         }
         thread::sleep(Duration::from_secs(1));
     }
+    let completed = completed_rendered.expect("rendered exec-form healthcheck must become healthy");
+    let rendered_witness = TargetHealthWitness {
+        id: &target_id,
+        name: &target_container,
+        owner: run_id,
+        image: &image,
+        image_id,
+    };
+    // All rendered-server effects are complete. Keep the separately used
+    // source, target network and target volume for the following checks.
+    eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_rendered_retire");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("native rendered retirement time");
     assert!(
-        healthy,
-        "rendered exec-form healthcheck must become healthy"
+        target_health_time_left(deadline, now, HEALTH_RETIRE_RESERVE)
+            && rendered_witness.retire_rendered(&api_version, &completed, |method, path| {
+                target_health_cleanup_status(deadline, &engine_socket, method, path)
+            }),
+        "rendered server retirement could not be verified"
     );
 
     // Exercise renderer branches that the primary container does not cover.
@@ -1898,7 +2283,7 @@ fn live_target_render_matches_engine() {
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_volume_ro_inspected");
     // This API-created variant uses the independent CLI start probe so a
     // failed older rootless Engine start yields a closed failure category.
-    start_native_source(&volume_ro_id);
+    start_native_source(TargetStartRole::VolumeReadOnly, &volume_ro_id);
     eprintln!("DOCKERLENS_NATIVE_CHECK: target_shape_volume_ro_started");
     inner_docker(&[
         "exec",

@@ -10,9 +10,11 @@ from native_shm_size_proof import exact, integer
 from native_source_accounting import outer_snapshot_cost
 
 CONTRACT = "device-mapping-v1"
+REFUSAL_CONTRACT = "device-mapping-refusal-v1"
 FILENAME = CONTRACT + ".json"
 MAPPING = [{"PathOnHost": "/dev/null", "PathInContainer": "/dev/native-null", "CgroupPermissions": "r"}]
 RESULT = {"contract": CONTRACT, "capability_admission": [], "catalogue_admission": False}
+ZERO_TIME = "0001-01-01T00:00:00Z"
 
 
 def fail():
@@ -45,6 +47,28 @@ def validate_effect(effect):
     exact(lines[4], "after " + suffix)
 
 
+def permits_refusal(context):
+    return (
+        context["lane"], context["mode"], context["engine_release"],
+        context["rendering_api"], context["acquisition_api"],
+        context["docker_package"], context["daemon_uid"]
+    ) == ("upstream-rootless", "rootless", "29.8.1", "1.56", "1.49", "", 1000)
+
+
+def validate_refusal(effect, role):
+    keys(effect, ("operation", "errno", "start", "start_error_sha256", "post_start"))
+    exact(effect["operation"], "renamed_device_bind")
+    exact(effect["errno"], "ENOENT")
+    exact(effect["start"], {"cli_exit": 1} if role == "oracle" else {"http_status": 400})
+    digest = effect["start_error_sha256"]
+    if not canonical(digest):
+        fail()
+    exact(effect["post_start"], {
+        "status": "created", "running": False, "pid": 0, "started_at": ZERO_TIME,
+        "finished_at": ZERO_TIME, "exit_code": 127, "error_sha256": digest,
+    })
+
+
 def validate_device_mapping_proof(proof, expected_context, *, outer_backend):
     """Require caller-bound context/backend; never infer authority from proof."""
     try:
@@ -54,8 +78,13 @@ def validate_device_mapping_proof(proof, expected_context, *, outer_backend):
             fail()
         keys(proof, ("schema_version", "contract", "capability_admission", "catalogue_admission", "scope", "outer_backend",
                      "context", "borrowed_image", "containers", "daemon_health", "accounting", "cleanup"))
-        for key, value in (("schema_version", 1), ("contract", CONTRACT), ("capability_admission", []),
-                           ("catalogue_admission", False), ("scope", "configured_mapping_and_character_read_only"),
+        refused = proof["contract"] == REFUSAL_CONTRACT
+        if refused and not permits_refusal(expected_context):
+            fail()
+        contract = REFUSAL_CONTRACT if refused else CONTRACT
+        scope = "paired_renamed_device_start_refusal" if refused else "configured_mapping_and_character_read_only"
+        for key, value in (("schema_version", 1), ("contract", contract), ("capability_admission", []),
+                           ("catalogue_admission", False), ("scope", scope),
                            ("outer_backend", outer_backend), ("context", expected_context),
                            ("daemon_health", "version_matches_after_controls"),
                            ("cleanup", {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False})):
@@ -80,17 +109,23 @@ def validate_device_mapping_proof(proof, expected_context, *, outer_backend):
                 exact(item[key], value)
             configured = item["configured"]
             keys(configured, ("devices", "process", "running", "pid", "restarts"))
-            for key, value in (("devices", MAPPING), ("process", "owned_pid1_loop"), ("running", True), ("restarts", 0)):
+            for key, value in (("devices", MAPPING), ("process", "owned_pid1_loop"), ("running", not refused), ("restarts", 0)):
                 exact(configured[key], value)
-            integer(configured["pid"], 1, 2**31 - 1)
-            validate_effect(item["effect"])
+            if refused:
+                exact(configured["pid"], 0)
+                validate_refusal(item["effect"], role)
+            else:
+                integer(configured["pid"], 1, 2**31 - 1)
+                validate_effect(item["effect"])
         a = proof["accounting"]
         keys(a, ("context_calls", "slot_calls", "daemon_health_calls", "final_readback_calls", "ordinary_calls", "ordinary_bytes",
                  "cleanup_calls", "cleanup_bytes", "deadline_seconds", "cleanup_reserve_seconds", "ordinary_elapsed_ns",
                  "cleanup_elapsed_ns", "elapsed_ns", "initial_context_acquisition"))
         context_calls = (9 if expected_context["lane"].startswith("debian11-") else 8) + extra_calls
-        for key, value in (("context_calls", context_calls), ("slot_calls", [8, 8]), ("daemon_health_calls", 1),
-                           ("final_readback_calls", 2 + extra_calls), ("ordinary_calls", context_calls + 19 + extra_calls),
+        slot_calls = [6, 6] if refused else [8, 8]
+        for key, value in (("context_calls", context_calls), ("slot_calls", slot_calls), ("daemon_health_calls", 1),
+                           ("final_readback_calls", 2 + extra_calls),
+                           ("ordinary_calls", context_calls + sum(slot_calls) + 3 + extra_calls),
                            ("cleanup_calls", 18), ("deadline_seconds", 180), ("cleanup_reserve_seconds", 46),
                            ("initial_context_acquisition", {"max_requests": 16, "max_total_bytes": 2097152,
                             "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})):
@@ -102,7 +137,7 @@ def validate_device_mapping_proof(proof, expected_context, *, outer_backend):
         total = integer(a["elapsed_ns"], 1, 180 * 10**9)
         if work + cleanup > total:
             fail()
-        return dict(RESULT)
+        return {**RESULT, "contract": contract}
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, IndexError, AttributeError):
         fail()
 

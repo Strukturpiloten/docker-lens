@@ -14,7 +14,7 @@ use crate::target::{
 use crate::version::{
     Capability, CapabilityFact, CapabilityScope, CapabilityState, DaemonFacts, EngineRelease,
     FactProvenance, NativeCapabilityShape, ObservationId, TargetCapabilityCatalog,
-    TargetCapabilityFact, ValidatedCapabilities,
+    TargetCapabilityFact, TargetCapabilityRecord, ValidatedCapabilities,
 };
 use serde_json::{Value, json};
 use std::num::NonZeroU16;
@@ -642,20 +642,12 @@ fn observed_context_rejects_missing_changed_identity_ranges_and_unbounded_versio
 
 #[test]
 fn offline_context_checks_observable_projection_without_claiming_build_authentication() {
-    for mut record in crate::reviewed_catalog::records()
+    for record in crate::reviewed_catalog::records()
         .into_iter()
         .filter(|record| record.profile.mode() == DaemonMode::Rootless)
     {
-        // Local complete-shape positive control only, never a native admission.
-        record.capabilities.push(TargetCapabilityFact {
-            capability: Capability::PidsLimit,
-            state: CapabilityState::Available,
-        });
-        record
-            .admitted_shapes
-            .extend(NativeCapabilityShape::required_for(Capability::PidsLimit).unwrap());
         let profile = record.profile.clone();
-        let catalog = TargetCapabilityCatalog::from_test_records(vec![record]).unwrap();
+        let catalog = catalogue_with_test_pids(record);
         let capabilities = catalog.resolve(&profile).unwrap();
         let artifact = DockerApiRenderer
             .render(
@@ -701,6 +693,77 @@ fn offline_context_checks_observable_projection_without_claiming_build_authentic
             assert_eq!(
                 obligation.assess(&inventory, inventory.observation_id),
                 Err(DestinationPidsPrerequisiteError::ApiRangeMismatch)
+            );
+        }
+    }
+}
+
+fn catalogue_with_test_pids(mut record: TargetCapabilityRecord) -> TargetCapabilityCatalog {
+    // Test-local complete-shape control, independent of production selection.
+    let pids_shapes = NativeCapabilityShape::required_for(Capability::PidsLimit).unwrap();
+    record
+        .capabilities
+        .retain(|fact| fact.capability != Capability::PidsLimit);
+    record
+        .admitted_shapes
+        .retain(|shape| !pids_shapes.contains(shape));
+    record.capabilities.push(TargetCapabilityFact {
+        capability: Capability::PidsLimit,
+        state: CapabilityState::Available,
+    });
+    record.admitted_shapes.extend(pids_shapes);
+    TargetCapabilityCatalog::from_test_records(vec![record]).unwrap()
+}
+
+#[test]
+fn offline_pids_profile_selects_only_measured_count_or_authored_unlimited() {
+    for record in crate::reviewed_catalog::records() {
+        let is_rootless = record.profile.mode() == DaemonMode::Rootless;
+        let profile = record.profile.clone();
+        let pids_error = crate::target::PlanningError::MissingCapability {
+            resource: ResourceRef::new(1),
+            field: crate::target::TargetField::PidsLimit,
+            capability: Capability::PidsLimit,
+        };
+        let catalogue = catalogue_with_test_pids(record);
+        let selected = catalogue.resolve(&profile).unwrap();
+        for (limit, wire, count) in [
+            (None, Value::Null, None),
+            (Some(PidsLimit::Unlimited), json!(-1), None),
+            (finite(), json!(16), Some(16)),
+            (
+                Some(PidsLimit::Count(NonZeroU64::new(64).unwrap())),
+                json!(64),
+                Some(64),
+            ),
+        ] {
+            let intent = target(1, limit);
+            let graph = DockerPlanner.plan(&intent, &selected).unwrap();
+            let artifact = DockerApiRenderer.render(&graph).unwrap();
+            let body: Value = serde_json::from_slice(&artifact.complete_bytes().unwrap()).unwrap();
+            let observed = body["requests"][0]["body"]["HostConfig"].get("PidsLimit");
+            assert_eq!(observed, limit.as_ref().map(|_| &wire));
+            let obligation_count = count.filter(|_| is_rootless);
+            assert_eq!(
+                artifact
+                    .destination_pids_prerequisites()
+                    .first()
+                    .map(|row| row.pids_limit().get()),
+                obligation_count
+            );
+            assert_eq!(
+                body["schema_version"],
+                if obligation_count.is_some() { 4 } else { 1 }
+            );
+        }
+        for unproved in [1, 15, 17, 63, 65, i64::MAX as u64] {
+            let intent = target(
+                1,
+                Some(PidsLimit::Count(NonZeroU64::new(unproved).unwrap())),
+            );
+            assert_eq!(
+                DockerPlanner.plan(&intent, &selected).unwrap_err(),
+                pids_error
             );
         }
     }

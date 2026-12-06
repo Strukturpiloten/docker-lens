@@ -12,7 +12,8 @@ const CASES: [(&str, Option<u64>); 4] = [
     ("two_mib", Some(2_097_152)),
     ("one_mib_plus_byte", Some(1_048_577)),
 ];
-const SHM_PROCESS: &str = "while :; do sleep 1; done";
+// Direct PID 1 holds the private IPC namespace past the test deadline.
+const SHM_COMMAND: [&str; 2] = ["sleep", "180"];
 const ORIGINAL_ACQUISITION_SLOTS: usize = 6;
 const OWNER_SLOTS: usize = CASES.len() * 2;
 const CONTROL_BYTES: u64 = 3_145_728;
@@ -85,12 +86,8 @@ fn create_shm(run: &mut HealthRun, index: usize) {
             // oracle argv from a rendered request or assume a daemon default.
             args.extend(["--shm-size".into(), size.to_string()]);
         }
-        args.extend([
-            run.base.clone(),
-            "sh".into(),
-            "-c".into(),
-            SHM_PROCESS.into(),
-        ]);
+        args.push(run.base.clone());
+        args.extend(SHM_COMMAND.map(String::from));
         run.attempted[index] = true;
         let bytes = docker(run, &args);
         let id = std::str::from_utf8(&bytes)
@@ -110,7 +107,7 @@ fn create_shm(run: &mut HealthRun, index: usize) {
         networks: vec![],
         entrypoint: ImageCommand::Inherit,
         command: ImageCommand::Exec(
-            ["sh", "-c", SHM_PROCESS]
+            SHM_COMMAND
                 .map(|text| Argument::new(text.as_bytes().to_vec()).unwrap())
                 .into(),
         ),
@@ -135,7 +132,8 @@ fn create_shm(run: &mut HealthRun, index: usize) {
     let request: Value =
         serde_json::from_slice(DockerApiRenderer.render(&graph).unwrap().bytes()).unwrap();
     let path = format!("/v{}/containers/create?name={}", run.api, run.names[index]);
-    let mut body = json!({"Image":run.base,"Cmd":["sh","-c",SHM_PROCESS],"Labels":{(OWNER):run.run},"HostConfig":{}});
+    let mut body =
+        json!({"Image":run.base,"Cmd":["sleep","180"],"Labels":{(OWNER):run.run},"HostConfig":{}});
     if let Some(size) = authored {
         body["HostConfig"]["ShmSize"] = json!(size);
     }
@@ -159,6 +157,130 @@ fn create_shm(run: &mut HealthRun, index: usize) {
     );
 }
 
+fn start_reason(body: &[u8]) -> &'static str {
+    if body.len() > 8192 {
+        return "unknown";
+    }
+    let Ok(payload) = pids::unique_json(body) else {
+        return "unknown";
+    };
+    let Some(message) = payload
+        .as_object()
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.get("message"))
+        .and_then(Value::as_str)
+        .filter(|text| text.bytes().all(|byte| matches!(byte, b' '..=b'~')))
+    else {
+        return "unknown";
+    };
+
+    fn category(phrase: &str) -> Option<&'static str> {
+        Some(match phrase {
+            "resource temporarily unavailable" | "EAGAIN" => "resource_unavailable",
+            "permission denied" => "permission_denied",
+            "operation not permitted" => "operation_not_permitted",
+            "invalid argument" => "invalid_argument",
+            "no such file or directory" => "missing_path",
+            "read-only file system" | "read-only filesystem" => "read_only_filesystem",
+            "no space left on device" | "disk quota exceeded" => "storage_exhausted",
+            "cannot allocate memory" => "allocation_failed",
+            _ => return None,
+        })
+    }
+
+    // Attribute only the daemon's exact reported reason. It proves no host cause.
+    let message = message.trim_end_matches(' ');
+    let message = message.strip_suffix('.').unwrap_or(message);
+    let message = message.strip_suffix(": unknown").unwrap_or(message);
+    if let Some(reason) = category(message) {
+        return reason;
+    }
+    if ![
+        "failed to create task for container: ",
+        "OCI runtime create failed: ",
+    ]
+    .iter()
+    .any(|prefix| message.starts_with(prefix))
+    {
+        return "unknown";
+    }
+    let Some((envelope, phrase)) = message.rsplit_once(": ") else {
+        return "unknown";
+    };
+    if envelope.split(": ").any(|part| category(part).is_some()) {
+        return "unknown";
+    }
+    category(phrase).unwrap_or("unknown")
+}
+
+fn start_shm(run: &HealthRun, index: usize) {
+    let id = run.ids[index].as_deref().unwrap();
+    let path = format!("/v{}/containers/{id}/start", run.api);
+    let mut reason = "unknown";
+    let (status, _) = run.api_with_error_body("POST", &path, None, false, |body| {
+        reason = start_reason(body);
+    });
+    if (100..=599).contains(&status) && status != 204 {
+        let case = CASES[index / 2].0;
+        let role = if index.is_multiple_of(2) {
+            "oracle"
+        } else {
+            "rendered"
+        };
+        eprintln!(
+            "DOCKERLENS_NATIVE_SHM_START: case={case} role={role} status={status} reason={reason}"
+        );
+    }
+    assert!(status == 204, "shm START requires HTTP 204");
+}
+
+#[test]
+fn shm_start_reason_uses_only_bounded_unambiguous_daemon_envelopes() {
+    for (message, expected) in [
+        ("resource temporarily unavailable", "resource_unavailable"),
+        (
+            "OCI runtime create failed: fork: EAGAIN: unknown",
+            "resource_unavailable",
+        ),
+        (
+            "failed to create task for container: OCI runtime create failed: mount: permission denied.",
+            "permission_denied",
+        ),
+        ("cannot allocate memory", "allocation_failed"),
+        ("unrelated: resource temporarily unavailable", "unknown"),
+        (
+            "OCI runtime create failed: permission denied: EAGAIN",
+            "unknown",
+        ),
+        (
+            "OCI runtime create failed: fork: EAGAIN or permission denied",
+            "unknown",
+        ),
+        (
+            "OCI runtime create failed: fork: EAGAIN\nprivate",
+            "unknown",
+        ),
+    ] {
+        assert_eq!(
+            start_reason(&serde_json::to_vec(&json!({"message":message})).unwrap()),
+            expected
+        );
+    }
+    for body in [
+        b"permission denied".as_slice(),
+        br#"{"message":"permission denied","message":"EAGAIN"}"#,
+        br#"{"message":"permission denied","extra":"data"}"#,
+        br#"{"message":400}"#,
+    ] {
+        assert_eq!(start_reason(body), "unknown");
+    }
+    let mut body = br#"{"message":"permission denied"}"#.to_vec();
+    body.resize(8192, b' ');
+    assert_eq!(start_reason(&body), "permission_denied");
+    body.push(b' ');
+    assert_eq!(start_reason(&body), "unknown");
+}
+
 fn configured_shm(run: &HealthRun, index: usize, image: &Value) -> u64 {
     let id = run.ids[index].as_deref().unwrap();
     let (status, value) = run.inspect(id, false);
@@ -167,7 +289,7 @@ fn configured_shm(run: &HealthRun, index: usize, image: &Value) -> u64 {
         "owned shm inspect"
     );
     assert!(
-        value["Image"] == image["id"] && value["Config"]["Cmd"] == json!(["sh", "-c", SHM_PROCESS]),
+        value["Image"] == image["id"] && value["Config"]["Cmd"] == json!(SHM_COMMAND),
         "shm image and argv"
     );
     assert!(
@@ -175,7 +297,7 @@ fn configured_shm(run: &HealthRun, index: usize, image: &Value) -> u64 {
         "borrowed shm entrypoint"
     );
     assert!(
-        value["Path"] == "sh" && value["Args"] == json!(["-c", SHM_PROCESS]),
+        value["Path"] == "sleep" && value["Args"] == json!(["180"]),
         "actual shm worker argv"
     );
     assert!(
@@ -494,7 +616,7 @@ fn live_shm_size_effects_match_engine() {
         let mut configured_sizes = Vec::new();
         for index in 0..OWNER_SLOTS {
             create_shm(&mut run, index);
-            start(&run, index);
+            start_shm(&run, index);
             let configured = configured_shm(&run, index, &image);
             let observed = seed_shm(&run, index);
             assert!(

@@ -205,11 +205,11 @@ sys.exit(int(os.environ["STATUS"]))
         self.assertIn('false,', snapshot)
         self.assertNotIn('true,', snapshot)
         self.assertEqual(8 * (5 + 2 * 2), 72)
-        for file, slots in (("native_runtime_filesystem_tests.rs", "SLOTS"), ("native_tmpfs_effect_tests.rs", 8)):
+        for file, fact_start in (("native_runtime_filesystem_tests.rs", "facts.capabilities ="),
+                                 ("native_tmpfs_effect_tests.rs", "fn tmpfs_capabilities(")):
             source = (ROOT / "src" / file).read_text()
-            self.assertIn(f'run.ids = vec![None; {slots}]', source)
-            self.assertIn(f'run.attempted = vec![false; {slots}]', source)
-            fact_start = 'fn tmpfs_capabilities(' if slots == 8 else 'facts.capabilities ='
+            self.assertIn('run.ids = vec![None; SLOTS]', source)
+            self.assertIn('run.attempted = vec![false; SLOTS]', source)
             facts = source.split(fact_start, 1)[1].split('.collect()', 1)[0]
             self.assertIn('Command', re.findall(r'Capability::(\w+)', facts))
             self.assertIn('ImageCommand::Exec', source)
@@ -220,9 +220,55 @@ sys.exit(int(os.environ["STATUS"]))
             self.assertIn('assert_eq!(image_snapshot(&run),', source)
             self.assertIn('assert_eq!(outer_context(&run), outer)', source)
         runtime = (ROOT / "src/native_runtime_filesystem_tests.rs").read_text()
-        self.assertIn('cleanup_range(&mut run, 0..RETIRE_SLOTS)', runtime)
-        self.assertIn('run.attempted[..RETIRE_SLOTS].fill(false)', runtime)
-        self.assertIn('if retirement_uncertain', runtime)
+        serial = runtime.split('for index in 0..SLOTS {', 1)[1].split('assert_eq!(reserved.0,', 1)[0]
+        ordered = (
+            'assert!(!run.attempted.iter().any',
+            'slots.push(observe(&mut run, index, &image, started))',
+            'if index == SLOTS - 1',
+            'retirement_uncertain = true',
+            'cleanup_range(&mut run, index..index + 1).0 == CleanupDisposition::VerifiedAbsent',
+            'run.attempted[index] = false',
+            'retirement_uncertain = false',
+        )
+        positions = [serial.index(step) for step in ordered]
+        self.assertEqual(positions, sorted(positions))
+        final = runtime.split('let disposition = if retirement_uncertain {', 1)[1].split(
+            'terminal_cleanup(&mut run, &owner, disposition)', 1)[0]
+        uncertain, verified = final.split('} else {', 1)
+        self.assertEqual(uncertain.strip(), 'CleanupDisposition::OuterTeardownRequired')
+        self.assertIn('cleanup(&mut run)', verified)
+
+    def test_tmpfs_retires_each_completed_fixture_before_the_next_create(self):
+        source = (ROOT / "src/native_tmpfs_effect_tests.rs").read_text()
+        observe = source.split('fn observe_tmpfs(', 1)[1].split('fn tmpfs_capabilities(', 1)[0]
+        self.assertLess(observe.index('create_tmpfs(run, index);'), observe.index('configured_tmpfs(run, index, base);'))
+        self.assertEqual(observe.count('configured_tmpfs(run, index, base);'), 2)
+        self.assertLess(observe.index('let effects = parse_tmpfs_effects('),
+                        observe.rindex('configured_tmpfs(run, index, base);'))
+        self.assertLess(observe.rindex('configured_tmpfs(run, index, base);'), observe.index('json!({"role":'))
+        live = source.split('fn live_tmpfs_effects_match_engine()', 1)[1].split('\n#[test]', 1)[0]
+        ordered = (
+            'BoundOuterCleanupOwner::bind(&run)',
+            'assert!(!run.attempted.iter().any',
+            'observe_tmpfs(&mut run, index, &base)',
+            'if index + 1 == SLOTS',
+            'retirement_uncertain = true',
+            'BorrowedOwnerPhase::WorkReservedRetirement',
+            'cleanup_range(&mut run, index..index + 1)',
+            'run.attempted[index] = false',
+            'BorrowedOwnerPhase::WorkAfterReservedRetirement',
+            'retirement_uncertain = false;\n            observation',
+            'observe_and_retire(2 * case),\n                observe_and_retire(2 * case + 1)',
+            'matching independent tmpfs observations',
+            'let disposition = if retirement_uncertain {\n        CleanupDisposition::OuterTeardownRequired',
+            'terminal_cleanup(&mut run, &owner, disposition)',
+            'require_verified_result(result, disposition)',
+            'before_calls - reserved.0',
+            'SLOTS * CLEANUP_CALLS_PER_SLOT',
+            'target.publish_before(&proof',
+        )
+        positions = [live.index(step) for step in ordered]
+        self.assertEqual(positions, sorted(positions))
 
 
 class RuntimeCohortEvidenceTests(unittest.TestCase):

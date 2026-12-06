@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import test_native_nofile_wiring as nofile
 from test_native_nofile_wiring import ORIGINAL27, SUCCESS, HANDOFF
-from test_native_device_mapping_proof import LANES
+from test_native_device_mapping_proof import LANES, paired_refusal
 from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +129,29 @@ else:
                     self.assertEqual(events[5]["owner"], "native_conformance_outer_v1")
                     self.assertEqual(events[6]["backend"], backend)
 
+    def test_paired_refusal_must_pass_the_same_immediate_reader(self):
+        def mutate(proof):
+            proof.update(paired_refusal(proof))
+
+        def mismatch(proof):
+            mutate(proof)
+            proof["containers"][1]["effect"]["errno"] = "EACCES"
+
+        for lane, rewrite, passes in (
+                ("upstream-rootless", mutate, True),
+                ("upstream-rootless", mismatch, False),
+                ("debian11-rootless", mutate, False),
+                ("upstream-rootful", mutate, False)):
+            with self.subTest(lane=lane, rewrite=rewrite.__name__):
+                result, events, _ = self.tail(lane, "podman", device_mutate=rewrite)
+                sequence = [item["event"] for item in events]
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+                self.assertEqual("memory_child" in sequence, passes)
+                self.assertEqual(sequence[-1], "teardown")
+                if not passes:
+                    self.assertEqual(sequence[-2], "device_reader")
+                    self.assertEqual(result.stderr, b"invalid private device mapping proof\n")
+
     def test_source_has_fixed_read_mapping_liability_and_original_budget_owners(self):
         source = (ROOT / "src/native_device_mapping_tests.rs").read_text()
         self.assertIn('"/dev/null:/dev/native-null:r".into()', source)
@@ -147,9 +170,12 @@ else:
         # captures, 11 inspect/API-create, 5 short captures, health and 2 final
         # reads, with two selected-Docker 65536-byte extras.
         self.assertEqual(23 * (65550 + 8192) + 5 * (1024 + 8192) + 2 * 65536, 1873218)
-        self.assertLess(1873218, 2097152)
+        ceiling = 23 * (65550 + 8192) + 4 * (1024 + 8192) + (8192 + 4 + 8192) + 2 * 65536
+        self.assertEqual(ceiling, 1880390)
+        self.assertLess(ceiling, 2097152)
         self.assertEqual(18 * (8192 + 2048), 184320)
         self.assertEqual((8 + 16 + 1 + 2, 9 + 16 + 1 + 2, 9 + 16 + 1 + 3, 10 + 16 + 1 + 3), (27, 28, 29, 30))
+        self.assertEqual((8 + 12 + 1 + 2, 9 + 12 + 1 + 3), (23, 25))
 
 
 if __name__ == "__main__":

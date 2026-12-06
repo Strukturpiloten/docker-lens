@@ -83,13 +83,21 @@ exact_memory=0
 exact_capabilities=0
 exact_logging=0
 exact_command_clear=0
+exact_shm_size=0
+exact_hostname=0
 exact_network_rich=0
 capture_directory=
+if [[ $target == native_hostname && $test_name == live_hostname_matches_engine ]]; then
+  exact_hostname=1
+fi
 if [[ $target == native_memory ]]; then exact_memory=1; fi
 if [[ $target == native_capabilities ]]; then exact_capabilities=1; fi
 if [[ $target == native_logging ]]; then exact_logging=1; fi
 if [[ $target == native_command_clear && $test_name == live_command_clear_matches_engine ]]; then
   exact_command_clear=1
+fi
+if [[ $target == native_shm_size && $test_name == live_shm_size_effects_match_engine ]]; then
+  exact_shm_size=1
 fi
 if [[ $target == native_network && $test_name == live_network_render_matches_engine ]]; then
   exact_network_rich=1
@@ -99,7 +107,7 @@ if [[ $target == native_pids && $test_name == live_pids_limits_and_effects_match
   exact_pids=1
 fi
 if [[ $target == native_nofile ]]; then exact_nofile=1; fi
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging || exact_command_clear || exact_network_rich )) ||
+if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging || exact_command_clear || exact_hostname || exact_network_rich || exact_shm_size )) ||
    [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
   capture_directory=$(mktemp -d 2>/dev/null) || {
     echo "required native test private capture unavailable" >&2
@@ -182,7 +190,7 @@ except (OSError, ValueError):
 run_exact_native_test() {
 prepare_exact_native_test "$@"
 local capture_shell_stderr=2
-if (( exact_network_rich )); then
+if (( exact_network_rich || exact_hostname || exact_shm_size )); then
   exec {capture_shell_stderr}>/dev/null
 fi
 # Resolve once in this wrapper, before either independently bounded child. The
@@ -871,7 +879,7 @@ native_last_marker() {
 native_last_marker summary 'test result: ' '^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored; [0-9]+ measured; [0-9]+ filtered out;'
 # Only constant markers authored by the native tests may pass this boundary.
 # Never print arbitrary assertion, compiler, daemon, or captured API output.
-native_last_marker marker 'DOCKERLENS_NATIVE_CHECK: ' '^DOCKERLENS_NATIVE_CHECK: (capture_(input|decode|daemon|counts|image|ports|mounts|environment|command|privacy)|acquire_(input|oracle|socket|route|network|decode|mode|settings|replay)|target_(daemon_uid|mode|ports|mounts|settings|traffic(_probe)?|health_(create|start|wait)|shape_(network_attach|bind_rw|volume_ro(_created|_inspected|_started|_accessible|_write_(zero|one|other))?|restart)|uid_(probe_failed|shape|count)|rootless_uid_zero|rootful_uid_nonzero|start_(uidmap|userns|cgroup|network|mount|storage|runtime|permission|unclassified|timeout|exec))|read_only_(acquire|route|status|decode|daemon|mode|api))$'
+native_last_marker marker 'DOCKERLENS_NATIVE_CHECK: ' '^DOCKERLENS_NATIVE_CHECK: (capture_(input|decode|daemon|counts|image|ports|mounts|environment|command|privacy)|acquire_(input|oracle|socket|route|network|decode|mode|settings|replay)|target_(daemon_uid|mode|ports|mounts|settings|traffic(_probe)?|health_(create|start|wait)|shape_(network_attach|rendered_retire|bind_rw|volume_ro(_created|_inspected|_started|_accessible|_write_(zero|one|other))?|restart)|uid_(probe_failed|shape|count)|rootless_uid_zero|rootful_uid_nonzero|start_(uidmap|userns|cgroup|network|mount|storage|runtime|permission|unclassified|timeout|exec))|read_only_(acquire|route|status|decode|daemon|mode|api))$'
 native_last_marker source_marker 'DOCKERLENS_NATIVE_CHECK: ' '^DOCKERLENS_NATIVE_CHECK: (source_(fixture_oracles|discovery|narrow_selectors|all_and_resource_roots|multiple_bindings|typed_oracle|network_membership)|membership_cleanup_unverified)$'
 if [[ -n $source_marker ]]; then marker=$source_marker; fi
 native_last_marker network_marker 'DOCKERLENS_NATIVE_CHECK: network_' '^DOCKERLENS_NATIVE_CHECK: network_(identity|oracle(_((primary|alternate)_(create|inspect|assert)|external_(create|inspect)))?|render|apply|inspect|aliases|traffic|isolation(_(edge_fixture(_exited)?|edge_alias_missing|backend_alias_missing|edge_dns(_(output_limit|cli_(timeout|resolver|lookup|docker|exec|answer_present|unclassified)|answer_(missing|wrong_ip|malformed|inconsistent)|alias_missing|fixture_exited|readiness_exhausted))?|edge_http|local_dns|local_http|collision_dns|collision_http|foreign_route|cleanup_unverified))?|internal_(oracle|render|sidecar|peers|cli_control|control|blocked|cleanup|topology)|external|negative|evidence)$'
@@ -926,15 +934,87 @@ if [[ $target == native_health_start_interval_boundary ]]; then
   if [[ -n $boundary_marker ]]; then marker=$boundary_marker; fi
   lifecycle_causal_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: health_start_interval_boundary_(context|configuration|cleanup|evidence)$' <<<"$result" | awk '/^DOCKERLENS_NATIVE_CHECK: health_start_interval_boundary_cleanup$/ { exit } { last=$0 } END { if (last != "") print last }' || true)
 fi
+hostname_child=
 if [[ $target == native_hostname ]]; then
-  hostname_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: hostname_(context|effects|cleanup|evidence)$' <<<"$result" | tail -n 1 || true)
+  hostname_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: hostname_(context|effects|cleanup|final|evidence)$' <<<"$result" | tail -n 1 || true)
   if [[ -n $hostname_marker && $marker != 'DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified' ]]; then marker=$hostname_marker; fi
-  lifecycle_causal_marker=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: hostname_cleanup$/ { exit } /^DOCKERLENS_NATIVE_CHECK: hostname_(context|effects|evidence)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
+  lifecycle_causal_marker=$(awk '/^thread .* panicked at / { exit } /^DOCKERLENS_NATIVE_CHECK: hostname_(context|effects|final|evidence)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
 fi
+if (( exact_hostname && !raw_capture_invalid && !foreign_family && original_run_status == 101 )); then
+  # The first panic must be the waited-child status guard immediately after
+  # the one closed row. No cleanup row, HTTP status or raw child stream is read.
+  hostname_child=$(sed -nE \
+    -e "s/^thread '${selected}'( \([0-9]{1,10}\))? panicked at src\/native_health_metadata_tests\.rs:[1-9][0-9]{0,5}:[1-9][0-9]{0,3}:$/HOSTNAME_CHILD_PANIC/p; t" \
+    -e 's/^HOSTNAME_CHILD_PANIC$/HOSTNAME_CHILD_OTHER/; p' <<<"$result" | awk '
+      /^DOCKERLENS_NATIVE_CHECK: hostname_/ { phase=$0; candidate=""; next }
+      /DOCKERLENS_NATIVE_HOSTNAME_CHILD/ {
+        seen++
+        candidate=""
+        if (panic) next
+        if ($0 !~ /^DOCKERLENS_NATIVE_HOSTNAME_CHILD: case=[a-z0-9_]+ role=[a-z]+ op=[a-z_]+ exit=(signal|exit_[1-9][0-9]?[0-9]?)$/)
+          next
+        if ($5 ~ /^exit=exit_/ && (substr($5, 11) + 0) > 255) next
+        if ((phase == "DOCKERLENS_NATIVE_CHECK: hostname_context" &&
+              ($0 ~ /case=context role=(image|outer) op=snapshot / ||
+               $0 ~ /case=context role=daemon op=context_checks /)) ||
+            (phase == "DOCKERLENS_NATIVE_CHECK: hostname_final" &&
+              $0 ~ /case=final role=(image|outer) op=snapshot /) ||
+            (phase == "DOCKERLENS_NATIVE_CHECK: hostname_effects" &&
+              ($0 ~ /case=(omitted|explicit) role=(oracle|rendered) op=(name_absent|create|bind_owner|configured|start|running_before|hostname|running_after) / ||
+               $0 ~ /case=(ipv4|ipv6) role=(oracle|rendered) op=(name_absent|create|bind_owner|configured|start|running_before|resolv|hosts|running_after) / ||
+               $0 ~ /case=(dns_only|extra_hosts_only) role=rendered op=(name_absent|create|bind_owner|configured|start|running_before|resolv|hosts|running_after) /)))
+          candidate=$0
+        next
+      }
+      /^HOSTNAME_CHILD_PANIC$/ || /^thread .* panicked at / {
+        if (!panic && $0 == "HOSTNAME_CHILD_PANIC") awaiting=candidate
+        panic=1
+        next
+      }
+      {
+        if (awaiting != "" && $0 == "original native command must complete successfully") causal=awaiting
+        awaiting=""
+        if ($0 != "") candidate=""
+      }
+      END { if (seen == 1 && causal != "") print causal }
+    ')
+fi
+shm_start=
 if [[ $target == native_shm_size ]]; then
   shm_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: shm_size_(context|seed|effects|capture|cleanup|proof)$' <<<"$result" | tail -n 1 || true)
   if [[ -n $shm_marker && $marker != 'DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified' ]]; then marker=$shm_marker; fi
   lifecycle_causal_marker=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: shm_size_cleanup$/ { exit } /^DOCKERLENS_NATIVE_CHECK: shm_size_(context|seed|effects|capture|proof)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
+fi
+if (( exact_shm_size && !raw_capture_invalid && !foreign_family && original_run_status == 101 )); then
+  shm_start=$(awk '
+    index($0, "DOCKERLENS_NATIVE_SHM_START") { seen++ }
+    awaiting {
+      if ($0 == "shm START requires HTTP 204") causal=candidate
+      awaiting=0
+    }
+    /^thread .* panicked at / {
+      if (!panic && seed && candidate != "" &&
+          (NR == record_line + 1 || (NR == record_line + 2 && blank_line == NR - 1)) &&
+          $0 ~ /^thread \047native_health_metadata_tests::lifecycle::shm_size::live_shm_size_effects_match_engine\047( \([0-9]{1,10}\))? panicked at src\/native_shm_size_tests\.rs:[1-9][0-9]{0,5}:[1-9][0-9]{0,3}:$/)
+        awaiting=1
+      panic=1
+      next
+    }
+    /^$/ { blank_line=NR }
+    /^DOCKERLENS_NATIVE_CHECK: / {
+      seed=($0 == "DOCKERLENS_NATIVE_CHECK: shm_size_seed")
+      if (seed) seed_count++
+      next
+    }
+    !panic && seed &&
+      /^DOCKERLENS_NATIVE_SHM_START: case=(omitted|one_mib|two_mib|one_mib_plus_byte) role=(oracle|rendered) status=[1-5][0-9]{2} reason=(unknown|resource_unavailable|permission_denied|operation_not_permitted|invalid_argument|missing_path|read_only_filesystem|storage_exhausted|allocation_failed)$/ {
+      split($4, status, "=")
+      if (status[2] == 204 || ($5 != "reason=unknown" && status[2] < 400)) next
+      candidate=$0
+      record_line=NR
+    }
+    END { if (seen == 1 && seed_count == 1 && causal != "") print causal }
+  ' <<<"$result")
 fi
 if [[ $target == native_supplementary_groups || $target == native_kernel_settings || $target == native_pids || $target == native_nofile || $target == native_device_mapping || $target == native_memory || $target == native_capabilities || $target == native_logging ]]; then
   family=${target#native_}
@@ -1071,11 +1151,50 @@ native_last_marker internal_cleanup 'DOCKERLENS_NATIVE_CLEANUP: internal_proof='
 # A panic's selected test source and numeric location identify an assertion
 # without disclosing its message, compared values, or an absolute build path.
 panic_site=
+command_clear_child=
 if (( exact_command_clear && !raw_capture_invalid )); then
   command_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: command_clear_(context|derive|inherited_cmd_bad_request|cleanup|cleanup_unverified|evidence)$' <<<"$result" | tail -n 1 || true)
   if [[ -n $command_marker ]]; then marker=$command_marker; fi
   lifecycle_causal_marker=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup(_unverified)?$/ { exit } /^DOCKERLENS_NATIVE_CHECK: command_clear_(context|derive|inherited_cmd_bad_request|evidence)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
   lifecycle_stage=$(awk '/^thread .* panicked at / || /^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup(_unverified)?$/ { exit } /^DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case=(image_defaults|entrypoint_inherit|command_clear|entrypoint_clear|entrypoint_clear_inherited_cmd) role=(oracle|rendered) stage=(create|effect)$/ { last=$0 } END { if (last != "") print last }' <<<"$result")
+  if (( !foreign_family && original_run_status == 101 )); then
+    # Admit only the original bounded child status for the exact active
+    # case/role and its first adjacent shared guard, never a cleanup status.
+    command_clear_child=$(sed -nE \
+      -e "s/^thread '${selected}'( \\([0-9]{1,10}\\))? panicked at src\/native_health_metadata_tests\\.rs:[1-9][0-9]{0,5}:[1-9][0-9]{0,3}:$/COMMAND_CLEAR_CHILD_PANIC/p; t" \
+      -e 's/^COMMAND_CLEAR_CHILD_PANIC$/COMMAND_CLEAR_CHILD_OTHER/; p' <<<"$result" | awk '
+        {
+          if (awaiting != "" && $0 == "original native command must complete successfully") causal=awaiting
+          awaiting=""
+        }
+        /^DOCKERLENS_NATIVE_CHECK: command_clear_/ { stage=""; candidate=""; next }
+        /^DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE:/ {
+          stage=""; candidate=""
+          if ($0 ~ /^DOCKERLENS_NATIVE_COMMAND_CLEAR_STAGE: case=(image_defaults|entrypoint_inherit|command_clear|entrypoint_clear|entrypoint_clear_inherited_cmd) role=(oracle|rendered) stage=(create|effect)$/) {
+            active_case=$2; active_role=$3; stage=$4
+          }
+          next
+        }
+        /DOCKERLENS_NATIVE_COMMAND_CLEAR_CHILD/ {
+          seen++; candidate=""
+          if (panic || $2 != active_case || $3 != active_role) next
+          if ($0 !~ /^DOCKERLENS_NATIVE_COMMAND_CLEAR_CHILD: case=[a-z_]+ role=[a-z]+ op=[a-z_]+ exit=(signal|exit_[1-9][0-9]?[0-9]?)$/)
+            next
+          if ($5 ~ /^exit=exit_/ && (substr($5, 11) + 0) > 255) next
+          if ((stage == "stage=create" && $4 ~ /^op=(name_absent|create|bind_owner|configured|start)$/) ||
+              (stage == "stage=effect" && $4 ~ /^op=(marker|argv|running_after)$/))
+            candidate=$0
+          next
+        }
+        /^COMMAND_CLEAR_CHILD_PANIC$/ || /^thread .* panicked at / {
+          if (!panic && $0 == "COMMAND_CLEAR_CHILD_PANIC") awaiting=candidate
+          panic=1
+          next
+        }
+        $0 != "" { candidate="" }
+        END { if (seen == 1 && causal != "") print causal }
+      ')
+  fi
   if grep -Eq '^DOCKERLENS_NATIVE_CHECK: command_clear_cleanup_unverified$' <<<"$result" ||
       grep -Fxq 'DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified' <<<"$result" ||
       grep -Fxq 'DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_v1 scope=outer_container_and_data_volume state=required' <<<"$result"; then
@@ -1189,6 +1308,27 @@ if (( run_status != 0 )); then
   if [[ -n $memory_context_failure ]]; then printf '%s\n' "$memory_context_failure" >&2; fi
   if [[ -n $port_causal_marker && $port_causal_marker != "$marker" ]]; then echo "$port_causal_marker" >&2; fi
   if [[ -n $marker ]]; then echo "$marker" >&2; fi
+  if [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
+    awk '
+      /^thread .* panicked at / {
+        if (!panic_seen &&
+            $0 ~ /^thread \047native_target_tests::live_target_render_matches_engine\047( \([0-9]{1,10}\))? panicked at src\/native_target_tests\.rs:[0-9]{1,6}:[0-9]{1,4}:$/)
+          causal = candidate
+        panic_seen = 1
+        next
+      }
+      $0 == "DOCKERLENS_NATIVE_CHECK: target_traffic" { role = "source"; candidate = ""; next }
+      $0 == "DOCKERLENS_NATIVE_CHECK: target_shape_volume_ro_inspected" { role = "volume_ro"; candidate = ""; next }
+      /^DOCKERLENS_NATIVE_CHECK: target_start_/ { next }
+      /^DOCKERLENS_NATIVE_CHECK: / { role = ""; candidate = ""; next }
+      /^[[:space:]]*DOCKERLENS_NATIVE_TARGET_START/ {
+        seen++
+        if (!panic_seen && role != "" && $0 ~ ("^DOCKERLENS_NATIVE_TARGET_START: role=" role " exit=(spawn|wait|capture_timeout|capture_failed|exit_124|exit_125|exit_126_or_127|exit_137|cli_nonzero|signal)$"))
+          candidate = $0
+      }
+      END { if (seen == 1 && causal != "") print causal }
+    ' <<<"$result" >&2
+  fi
   if [[ $target == native_target && $test_name == live_target_render_matches_engine &&
         $result == *DOCKERLENS_NATIVE_TARGET_RENDER* ]]; then
     # Project one closed target operation in the phase of its first native panic.
@@ -1246,6 +1386,9 @@ if (( run_status != 0 )); then
   if [[ -n $internal_cleanup ]]; then echo "$internal_cleanup" >&2; fi
     if [[ -n $inner_topology_diag ]]; then echo "$inner_topology_diag" >&2; fi
   if [[ -n $network_attachment_transport ]]; then echo "$network_attachment_transport" >&2; fi
+  if [[ -n $hostname_child ]]; then echo "$hostname_child" >&2; fi
+  if [[ -n $command_clear_child ]]; then echo "$command_clear_child" >&2; fi
+  if [[ -n $shm_start ]]; then echo "$shm_start" >&2; fi
   if [[ -n $panic_site ]]; then echo "$panic_site" >&2; fi
   if [[ -n $summary ]]; then
     echo "$summary" >&2

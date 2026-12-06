@@ -30,7 +30,7 @@ CALLS = {
     'read': ('self.open', 'fs_magic', 'self.read_fd'),
     'fd_mount_id': ('self.read',), 'status_vectors': ('boundary.process_status',),
     'namespace_chain': ('self.budget.fd',),
-    'acquire': ('self.source.process', 'locator.status_vectors', 'self.source.read', 'self.source.namespace_chain'),
+    'acquire': ('acquire', 'locator.status_vectors', 'self.source.read', 'self.source.namespace_chain'),
 }
 
 def normalized_matching_metadata(method):

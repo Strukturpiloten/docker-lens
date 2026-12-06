@@ -41,7 +41,7 @@ def integer(value, low, high):
     return value
 
 
-def validate_timing(accounting):
+def validate_timing(accounting, *, historical):
     # All measured offsets use the same local monotonic origin. The wrapper's
     # remaining deadline at that origin can be shorter than its absolute cap.
     deadline = integer(accounting["deadline_ns"], 68 * SECOND + 1, 180 * SECOND)
@@ -60,56 +60,73 @@ def validate_timing(accounting):
     observations = accounting["observation_offsets_ns"]
     if type(observations) is not list or len(observations) != 18:
         fail()
+    retirements = accounting["retirement_offsets_ns"]
+    if not historical and (type(retirements) is not list or len(retirements) != 17):
+        fail()
     previous = 0
     for index, slot in enumerate(observations):
-        if index == 7:
-            previous = interval(accounting["retirement_offsets_ns"], previous)
+        if historical and index == 7:
+            previous = interval(retirements, previous)
         previous = interval(slot, previous)
+        if not historical and index < 17:
+            # Verified absence is strictly after the effects and must
+            # precede entry into the next observation (including its CREATE).
+            previous = integer(retirements[index], previous + 1, work)
     return work
 
 
-def validate_accounting(accounting, lane, backend):
+def validate_accounting(accounting, lane, backend, *, historical):
+    reserved_field = () if historical else ("reserved_retirement_bytes",)
     keys(accounting, ("before_cleanup_calls", "before_cleanup_bytes", "retirement_calls",
                       "retirement_bytes", "cleanup_calls", "cleanup_bytes", "final_calls",
                       "final_bytes", "deadline_ns", "total_ns", "work_ns", "cleanup_ns", "final_ns",
-                      "observation_offsets_ns", "retirement_offsets_ns"))
+                      "observation_offsets_ns", "retirement_offsets_ns", *reserved_field))
     extra_calls, extra_bytes = outer_snapshot_cost(backend)
-    before_calls = (9 if lane.startswith("debian11-") else 8) + extra_calls + 18 * 12 + 7 * 9
+    ordinary_calls = (9 if lane.startswith("debian11-") else 8) + extra_calls + 18 * 12 + 7 * 9
+    reserved_calls = 0 if historical else 10 * 9
+    before_calls = ordinary_calls + reserved_calls
+    retire_calls = 7 * 9 + reserved_calls
     final_calls = 2 + extra_calls
-    cleanup_calls = 11 * 9
-    for key, value in (("before_cleanup_calls", before_calls), ("retirement_calls", 63),
+    cleanup_calls = 11 * 9 - reserved_calls
+    for key, value in (("before_cleanup_calls", before_calls), ("retirement_calls", retire_calls),
                        ("cleanup_calls", cleanup_calls), ("final_calls", final_calls)):
         exact(accounting[key], value)
     small = 8192 + 2048
     ordinary_limit = 2 * 1024 * 1024
     final_reserve = 2 * (65_550 + 8192) + extra_bytes
-    retirement = integer(accounting["retirement_bytes"], 1, 63 * small)
+    if historical:
+        reserved = 0
+        retirement = integer(accounting["retirement_bytes"], 1, 7 * 9 * small)
+    else:
+        reserved = integer(accounting["reserved_retirement_bytes"], 10, reserved_calls * small)
+        retirement = integer(accounting["retirement_bytes"], reserved + 7, reserved + 7 * 9 * small)
     before = integer(accounting["before_cleanup_bytes"], retirement + extra_bytes + 1,
-                     ordinary_limit - final_reserve)
+                     ordinary_limit - final_reserve + reserved)
     terminal = integer(accounting["cleanup_bytes"], 1, cleanup_calls * small)
     final = integer(accounting["final_bytes"], 1 + extra_bytes, final_reserve)
-    if (before + final > ordinary_limit or terminal > ordinary_limit
+    if (before - reserved + final > ordinary_limit or reserved + terminal > ordinary_limit
             or before + terminal + final > 2 * ordinary_limit
-            or before_calls + final_calls > 300 or before_calls + cleanup_calls + final_calls > 400):
+            or ordinary_calls + final_calls > 300 or before_calls + cleanup_calls + final_calls > 400):
         fail()
-    return validate_timing(accounting)
+    return validate_timing(accounting, historical=historical)
 
 
-def validate_runtime_filesystem_proof(proof, expected_context, *, outer_backend):
+def validate_runtime_filesystem_proof(proof, expected_context, *, outer_backend, historical=False):
     """Verify all 18 controls and accounting against independent harness facts."""
     try:
         validate_context(expected_context)
         keys(proof, ("schema_version", "contract", "context", "capability_admission",
                      "catalogue_admission", "init_effect_scope", "rootfs_probe_path", "cli_api",
                      "borrowed_image", "cases", "accounting", "cleanup"))
-        for key, value in (("schema_version", 2), ("contract", CONTRACT),
+        for key, value in (("schema_version", 2 if historical else 3), ("contract", CONTRACT),
                            ("context", expected_context), ("capability_admission", []),
                            ("catalogue_admission", False), ("init_effect_scope", "pid1_indirection_only"),
                            ("cli_api", expected_context["rendering_api"]),
                            ("rootfs_probe_path", "/dockerlens-rootfs-canary")):
             exact(proof[key], value)
         validate_context(proof["context"])
-        work = validate_accounting(proof["accounting"], expected_context["lane"], outer_backend)
+        work = validate_accounting(proof["accounting"], expected_context["lane"], outer_backend,
+                                   historical=historical)
         image = proof["borrowed_image"]
         keys(image, ("id", "identity", "removal"))
         if type(image["id"]) is not str or not image["id"].startswith("sha256:") or not canonical(image["id"][7:]):
@@ -185,12 +202,12 @@ def validate_runtime_filesystem_proof(proof, expected_context, *, outer_backend)
         fail()
 
 
-def read_runtime_filesystem_proof(path, capture_dir, expected_context, *, outer_backend):
+def read_runtime_filesystem_proof(path, capture_dir, expected_context, *, outer_backend, historical=False):
     """Borrow the existing stable, bounded owner-private direct-child reader."""
     try:
         return read_private_proof(path, capture_dir, FILENAME, expected_context,
                                   lambda proof, context: validate_runtime_filesystem_proof(
-                                      proof, context, outer_backend=outer_backend))
+                                      proof, context, outer_backend=outer_backend, historical=historical))
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         fail()
 

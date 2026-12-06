@@ -28,6 +28,15 @@ remain distinct; neither adds this finite-enforcement obligation. Rootful
 settings do not acquire a rootless-specific obligation. All sealed profiles and
 capability gates remain unchanged.
 
+For a future reviewed offline profile with the complete PIDs group, the finite
+selection covers exactly 16 and 64. Call 27 measures attributed leaf EAGAIN
+and reuse at 16, and exact leaf configuration plus capacity above 16 and reuse
+at 64. The authored Unlimited CREATE sends numeric `-1` and measures an
+uncapped fixture leaf with bounded higher capacity and reuse. Engine inspect's
+explicit null remains an effective observation. Authored unlimited still
+requires explicit typed input, and ancestor limits can still apply. A selected
+rootless finite count still carries the unresolved destination prerequisite.
+
 Use `destination_pids_prerequisites()` for typed obligations and
 `complete_bytes()` for complete review output. `bytes()` remains the unchanged,
 incomplete request-only stream. An artifact containing a finite rootless PIDs

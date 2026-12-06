@@ -144,7 +144,8 @@ class LoggingCoreWiringTests(unittest.TestCase):
         for forbidden in ("run.calls.set(", "run.bytes.set(", "run.cleanup()", "LogPath", "--follow", "max-file", "--privileged"):
             # Unsupported max-file appears only in offline refusal tests below unit_facts.
             self.assertNotIn(forbidden, live)
-        for token in ("Duration::from_secs(134)", "Duration::from_secs(46)", "Duration::from_secs(180)",
+        self.assertIn("const WORK_SECONDS: u64 = 134;", source)
+        for token in ("Duration::from_secs(WORK_SECONDS)", "Duration::from_secs(46)", "Duration::from_secs(180)",
                       "cleanup_calls == CLEANUP_UNITS", "run.calls.get() - before_calls == 7", "!run.image_attempted"):
             self.assertIn(token, live)
 

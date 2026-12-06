@@ -17,6 +17,9 @@ LIMIT = 16384
 FULL = 73742
 SMALL = 9216
 CLEANUP = 1013760
+WORK_SECONDS = 134
+MILLIS_IN_NS = 1_000_000
+CLOCK_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 PROCESS = 'test "$$" = 1 || exit 61; printf "%s\\n" "$1"'
 REFUSAL = "Error response from daemon: configured logging driver does not support reading\n"
 DELIMITER = "\nDOCKERLENS_LOG_EXIT:"
@@ -71,7 +74,61 @@ def validate_read(value, context, driver, role, ident):
     exact(raw, REFUSAL if driver == "none" else expected_token(context, driver, role) + "\n")
 
 
-def configured(value, context, driver, role, terminal):
+def start_windows(proof, context, work_ns):
+    slots = len(ORIGINAL_SLOTS) + len(EXTRA_SLOTS)
+    if "start_ms" not in proof:
+        return [None] * slots
+    if (context["lane"], context["mode"], context["acquisition_api"], context["rendering_api"],
+            context["docker_package"]) != ("debian11-rootful", "rootful", "1.41", "1.41",
+                                           "20.10.5+dfsg1-1+deb11u2") or context["engine_release"] not in (
+                                               "20.10.5", "20.10.5+dfsg1"):
+        fail()
+    value = proof["start_ms"]
+    if type(value) is not list or len(value) != 2:
+        fail()
+    anchor = integer(value[0], 1, 2**64 - 1)
+    digits = value[1]
+    if type(digits) is not str or len(digits) != slots * 6:
+        fail()
+    windows = []
+    previous_upper = anchor
+    for pos in range(0, len(digits), 6):
+        pair = digits[pos:pos + 6]
+        if pair == "......":
+            windows.append(None)
+            continue
+        bounds = []
+        for offset in (pair[:3], pair[3:]):
+            high, middle, low = (CLOCK_DIGITS.index(digit) for digit in offset)
+            milliseconds = integer((high << 12) | (middle << 6) | low, 0, WORK_SECONDS * 1000)
+            bounds.append(integer(anchor + milliseconds, 1, 2**64 - 1))
+        lower, upper = bounds
+        if not previous_upper <= lower < upper:
+            fail()
+        previous_upper = upper
+        windows.append(bounds)
+    if (next((window[0] for window in windows if window is not None), 0) != anchor
+            or (previous_upper - anchor) * MILLIS_IN_NS > work_ns):
+        fail()
+    return windows
+
+
+def terminal_clock(started_at, finished_at, window):
+    start, finish = timestamp_ns(started_at), timestamp_ns(finished_at)
+    if start <= 0 or finish <= 0:
+        fail()
+    if start <= finish:
+        if window is not None:
+            fail()
+    else:
+        if window is None:
+            fail()
+        lower, upper = window
+        if not lower * MILLIS_IN_NS <= finish < start <= upper * MILLIS_IN_NS:
+            fail()
+
+
+def configured(value, context, driver, role, terminal, window=None):
     keys(value, ("log_config", "cmd", "tty", "entrypoint", "init", "status", "pid", "running", "exit", "oom", "restarts", "error_empty", "started_at", "finished_at"))
     config = expected_config(driver)
     for key, expected in (("log_config", config), ("cmd", ["sh", "-c", PROCESS, "dl-log", expected_token(context, driver, role)]),
@@ -80,15 +137,13 @@ def configured(value, context, driver, role, terminal):
                           ("exit", 0), ("oom", False), ("restarts", 0), ("error_empty", True)):
         exact(value[key], expected)
     if terminal:
-        start, finish = timestamp_ns(value["started_at"]), timestamp_ns(value["finished_at"])
-        if not 0 < start <= finish:
-            fail()
+        terminal_clock(value["started_at"], value["finished_at"], window)
     else:
         exact(value["started_at"], "0001-01-01T00:00:00Z")
         exact(value["finished_at"], "0001-01-01T00:00:00Z")
 
 
-def validate_extra(item, context, case, role, options, image_id):
+def validate_extra(item, context, case, role, options, image_id, window):
     keys(item, ("case", "role", "id", "name", "wire", "requested", "created", "exited",
                 "started_at", "finished_at", "frame", "bound_sha256", "wait_exit", "cleanup"))
     effective = {"Type": "json-file", "Config": {} if options is None else options}
@@ -98,8 +153,7 @@ def validate_extra(item, context, case, role, options, image_id):
                        ("requested", None if options is None else effective), ("created", effective), ("exited", effective),
                        ("wait_exit", 0), ("cleanup", "absent")):
         exact(item[key], value)
-    if not 0 < timestamp_ns(item["started_at"]) <= timestamp_ns(item["finished_at"]):
-        fail()
+    terminal_clock(item["started_at"], item["finished_at"], window)
     status, payload = parse_frame(item["frame"])
     exact(status, 0)
     exact(payload, expected_token(context, case, role) + "\n")
@@ -116,7 +170,10 @@ def validate_logging_proof(proof, expected_context, *, outer_backend):
         validate_context(expected_context)
         if not expected_context["fixture_image"].startswith("docker.io/library/busybox:"):
             fail()
-        keys(proof, ("schema_version", "contract", "capability_admission", "catalogue_admission", "scope", "context", "outer_backend", "borrowed_image", "containers", "default_driver", "daemon_health", "accounting", "cleanup"))
+        proof_keys = ("schema_version", "contract", "capability_admission", "catalogue_admission", "scope", "context",
+                      "outer_backend", "borrowed_image", "containers", "default_driver", "daemon_health", "accounting",
+                      "cleanup")
+        keys(proof, proof_keys + (("start_ms",) if "start_ms" in proof else ()))
         for key, value in (("schema_version", 2), ("contract", CONTRACT), ("capability_admission", []), ("catalogue_admission", False),
                            ("scope", "json_file_omitted_empty_k_m_g_and_local_none_canary"), ("default_driver", "json-file"), ("context", expected_context), ("outer_backend", outer_backend),
                            ("daemon_health", "version_matches_after_controls"), ("cleanup", {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False})):
@@ -129,8 +186,10 @@ def validate_logging_proof(proof, expected_context, *, outer_backend):
         exact(image["removal"], "not_owned")
         if type(proof["containers"]) is not list or len(proof["containers"]) != len(ORIGINAL_SLOTS) + len(EXTRA_SLOTS):
             fail()
+        work = integer(proof["accounting"]["ordinary_elapsed_ns"], 1, WORK_SECONDS * 10**9)
+        windows = start_windows(proof, expected_context, work)
         ids = {expected_context["outer"]["id"]}
-        for item, (driver, role) in zip(proof["containers"][:len(ORIGINAL_SLOTS)], ORIGINAL_SLOTS):
+        for item, (driver, role), window in zip(proof["containers"][:len(ORIGINAL_SLOTS)], ORIGINAL_SLOTS, windows):
             keys(item, ("driver", "role", "id", "name", "owner", "image_id", "wire", "requested", "before", "after", "wait_exit", "read", "cleanup"))
             if not canonical(item["id"]) or item["id"] in ids:
                 fail()
@@ -141,12 +200,13 @@ def validate_logging_proof(proof, expected_context, *, outer_backend):
                                ("requested", expected_config(driver)), ("wait_exit", 0), ("cleanup", "absent")):
                 exact(item[key], value)
             configured(item["before"], expected_context, driver, role, False)
-            configured(item["after"], expected_context, driver, role, True)
+            configured(item["after"], expected_context, driver, role, True, window)
             validate_read(item["read"], expected_context, driver, role, item["id"])
-        for item, (case, role, options) in zip(proof["containers"][len(ORIGINAL_SLOTS):], EXTRA_SLOTS):
+        for item, (case, role, options), window in zip(proof["containers"][len(ORIGINAL_SLOTS):], EXTRA_SLOTS,
+                                                       windows[len(ORIGINAL_SLOTS):]):
             if not canonical(item["id"]) or item["id"] in ids:
                 fail()
-            validate_extra(item, expected_context, case, role, options, image["id"])
+            validate_extra(item, expected_context, case, role, options, image["id"], window)
             ids.add(item["id"])
         a = proof["accounting"]
         keys(a, ("context_calls", "context_bytes", "slot_calls", "slot_bytes", "daemon_health_calls", "daemon_health_bytes",
@@ -180,7 +240,6 @@ def validate_logging_proof(proof, expected_context, *, outer_backend):
         cleanup_bytes = integer(a["cleanup_bytes"], 1, CLEANUP)
         if a["ordinary_calls"] + a["cleanup_calls"] > 400 or a["ordinary_bytes"] + cleanup_bytes > 4194304:
             fail()
-        work = integer(a["ordinary_elapsed_ns"], 1, 134 * 10**9)
         cleanup = integer(a["cleanup_elapsed_ns"], 1, 46 * 10**9)
         if work + cleanup > integer(a["elapsed_ns"], 1, 180 * 10**9):
             fail()

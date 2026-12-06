@@ -118,11 +118,12 @@ phase still runs the original cleanup and terminal handoff.
 Each ordinary capture admits at most 65,550 stdout plus 8,192 stderr bytes.
 The aggregate guard counts actual bytes. Twelve bounded resolver file payloads
 can contribute at most 49,152 successful bytes. Engine context/inspect sizes and
-timing require genuine measurements. The original timer allows ordinary and
-post-cleanup authentication captures only while the 46-second margin remains.
-The ten-slot calculation does not establish that the work, cleanup and final
-authentication complete in that window. Publication also stays inside the
-original absolute deadline.
+timing require genuine measurements. The existing borrowed-owner phases cap
+work and early retirement at the absolute deadline minus 68 seconds, terminal
+cleanup at 46 seconds and final authentication at 22 seconds. Final child
+captures also retain the original absolute deadline minus 46 seconds. The
+per-child timeouts, kill grace, 180-second publication deadline and lane
+watchdog are unchanged.
 
 The initial context acquisition remains separately bounded by 16 requests,
 256 KiB per response, 2 MiB total bodies, two selected resources, eight
@@ -132,10 +133,21 @@ direct reads do not charge the HealthRun capture ledger.
 All ten distinct IDs differ from the authenticated outer ID. Names use
 `dl-host-<run>-{omitted,explicit}-{oracle,rendered}` and
 `dl-resolver-<run>-<case>-<role>`. The borrowed image is never owned.
-Before once-only removal, recheck ID, name, image and owner. Two complete
-ID/name absence rounds precede publication. Unknown ownership or cleanup
-uncertainty preserves failure and requests the bound outer teardown. The
-final image and outer snapshots must match the initial reads.
+After its last live assertion, retire each of the first nine before creating
+the next. The tenth uses terminal cleanup. Before once-only removal, recheck
+ID, name, image and owner. Each slot must pass two complete ID/name absence
+rounds, and retired IDs remain registered for uniqueness. The 81 early calls
+draw from the existing 90-call cleanup budget and preserve nine calls for
+the outstanding slot. Unknown ownership or cleanup uncertainty preserves
+failure and requests the bound outer teardown. The final image and outer
+snapshots must match the initial reads.
+
+On a waited child failure, the exact selector may report a closed case, role,
+operation and numeric child exit or signal. It can distinguish a final image
+read from a final outer inspection. The child exit is independent of the test
+process exit, and neither reflects a parsed HTTP status. Cleanup diagnostics
+retain their existing closed form. The wrapper never publishes child output,
+fixture identities, private paths or raw response text.
 
 ## Exclusive private v2 and raw resolver projection
 

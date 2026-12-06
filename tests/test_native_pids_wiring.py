@@ -754,16 +754,19 @@ exit "$STATUS"
         wrapper_sites = re.search(r'startup_sites = set\(b"([a-z_0-9 ]+)"\.split\(\)\)', wrapper)[1].split()
         self.assertEqual(rust_sites, sites)
         self.assertEqual(wrapper_sites, sites)
-        used = set()
-        for name in ("native-pids-supervisor.py", "native_pids_boundary.py", "native_pids_locator.py",
-                     "native_pids_discovery.py", "native_pids_topology.py"):
-            for node in ast.walk(ast.parse((ROOT / "scripts" / name).read_text())):
-                if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
-                    called = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""
-                    if called in ("scope", "fault", "startup_scope", "startup_fault", "startup_require"):
-                        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "_BIND":
-                            continue
-                        used.add(node.args[0].value)
+        # Read the actual startup hooks. The local Sample recorder is absent
+        # from this source, and bind-only scopes do not declare startup sites.
+        hooks = {"_STARTUP.scope", "_STARTUP.fault", "startup_scope", "startup_fault",
+                 "startup_require", "STARTUP_OBSERVER.fault"}
+        hooks |= {"boundary." + hook for hook in hooks if not hook.startswith("_")}
+        used = {
+            node.args[0].value
+            for name in ("native-pids-supervisor.py", "native_pids_boundary.py",
+                         "native_pids_locator.py", "native_pids_discovery.py", "native_pids_topology.py")
+            for node in ast.walk(ast.parse((ROOT / "scripts" / name).read_text()))
+            if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+            and ast.unparse(node.func) in hooks
+        }
         declared = set(values["SUPERVISOR_SITES"] + values["WORKER_SITES"] + values["PEER_SITES"])
         self.assertEqual(used, declared)
         for site in sites:

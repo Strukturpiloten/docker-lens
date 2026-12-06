@@ -24,9 +24,10 @@ Inspect before start and twice while running binds canonical unique ID,
 name/run/owner label, image reference and immutable image ID, exact configured
 command and inherited entrypoint, exact Devices array, running status and
 positive stable PID. Privileged, extra capabilities, mounts, restart, pause,
-dead, OOM and error states cannot pass. Start failure, unknown state and transport
-uncertainty are failures, including in rootless lanes; there is no refusal-to-pass
-conversion.
+dead, OOM and error states cannot pass the positive check. Start failure,
+unknown state and transport uncertainty fail qualification. The paired refusal
+in [ADR 0066](decisions/0066-device-mapping-release-deferral.md) is the sole
+profiled exception.
 
 Each API-pinned `docker exec --user 0:0` runs the same fixed bounded observation.
 It requires source and target to be nonsymlink character devices, observes
@@ -43,6 +44,33 @@ cannot legitimize a false report. At most 1024 report bytes are accepted.
 This proves configured retention and a character-device read only. It does not
 prove denial of writes or device creation, general device access enforcement,
 arbitrary devices or broader DeviceMappings support.
+
+An exact reviewed target with separately selected `DeviceMappings` may plan
+only one `/dev/null:/dev/native-null:r` entry in a container. Different
+paths, extra mappings, and write or device-creation permissions remain outside
+the reviewed target scope. Observed capability planning retains its existing
+behavior. For 0.2.0, ADR 0066 withholds the capability from the release
+catalogue and BoxFerry promotion, including on profiles that prove the read.
+The planner and proposal do not select evidence.
+
+## Upstream rootless paired refusal
+
+The unchanged CLI and independently authored rendered request are both
+required. On Engine 29.8.1, rendering API 1.56, acquisition API 1.49 and daemon
+UID 1000 in the upstream rootless lane, the CLI must exit 1 and name the held
+ID in its START error trailer. The rendered empty START POST must return HTTP
+400 and the full single-message Engine JSON body over a successful transport.
+Each error must establish the pinned runc device-node bind of the renamed
+source to a held procfd destination and terminal ENOENT. An owned post-START
+inspect must retain the exact configured request, created state, PID zero,
+zero start and finish timestamps, exit 127 and the same measured error.
+Individual errors and matching inspect digests stay within private custody.
+
+Both positive reads and both independently measured refusals are distinct
+completed outcomes. A mixed pair, generic START/output failure, unmatched
+transport or inspect, and unverified cleanup fail. A successful role performs
+the same held-descriptor live read before deciding the pair outcome. Both
+rootful lanes and Debian rootless require the positive reads.
 
 ## Liability, custody and fixed accounting
 
@@ -65,9 +93,11 @@ No counters, deadline or cleanup reserve are reset.
 | Terminal cleanup | Separate 18 = 2*(5+2*2) | At most 18*(8192+2048) = 184320 |
 
 Ordinary totals are 27/28 calls for Podman upstream/Debian and 29/30 for Docker
-upstream/Debian. Existing snapshot code alone charges the selected backend; its
-two 65536-byte extras remain in actual ordinary accounting. Before mutation a
-checked guard reserves the complete pending success-path work and final reads
+upstream/Debian on the positive route. The paired upstream refusal uses six
+calls per role and four fewer ordinary calls. Its rendered START error body
+is bounded to 8192 bytes. Existing snapshot code alone charges the selected
+backend. Its two 65536-byte extras remain in actual ordinary accounting.
+Before mutation a checked guard reserves the pending positive and refusal work
 within the existing 300-call/2-MiB ordinary ceiling. A second checked guard
 reserves final ordinary reads before cleanup. Eighteen cleanup calls and their
 184320-byte envelope fit the unchanged 100-call/2-MiB cleanup reserve. Unexpected
@@ -101,9 +131,12 @@ runs whether or not public evidence is requested. The unchanged 19-argument
 emitter repeats device custody/context/semantic validation and accepts only the
 exact typed three-key unadmitted reader result before any raw output. The
 current raw manifest then includes the fixed `device_mapping_source` disposition
-for this owned read from the held character-device descriptor. It carries no
-paths, IDs, transcripts, device numbers or timings. The capability map,
-planner gate and historical reviewed envelopes retain their prior scope.
+for either the owned read or the profiled paired refusal. The positive
+`device-mapping-v1` shape is preserved for historical evidence. The refusal
+uses the `device-mapping-refusal-v1` contract within the same private file
+and emits only `paired_renamed_device_bind_enoent` as its outcome. Neither raw
+label grants capability or catalogue admission. The 0.2.0 scope and future
+work are recorded in [issue #344](https://github.com/Strukturpiloten/docker-lens/issues/344).
 
 Independent synthetic controls cover all four lanes and both selected backends,
 rebound hashes, false configuration/role/device/rdev/read/process/context,

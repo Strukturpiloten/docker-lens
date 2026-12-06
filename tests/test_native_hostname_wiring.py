@@ -234,6 +234,52 @@ sys.exit(int(os.environ["READER_STATUS"]))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn(SECRET, result.stdout + result.stderr)
 
+    def test_only_the_failed_native_child_and_closed_scope_are_reported(self):
+        def row(case, role, operation, status):
+            return f"DOCKERLENS_NATIVE_HOSTNAME_CHILD: case={case} role={role} op={operation} exit={status}"
+
+        panic = (f"thread '{SELECTED}' (123) panicked at src/native_health_metadata_tests.rs:1257:9:\n"
+                 "original native command must complete successfully\n")
+        effect = "DOCKERLENS_NATIVE_CHECK: hostname_effects\n"
+        final = "DOCKERLENS_NATIVE_CHECK: hostname_final\n"
+        cleanup = "DOCKERLENS_NATIVE_CHECK: hostname_cleanup\n"
+        samples = ((effect, row("omitted", "oracle", "hostname", "exit_125")),
+                   (effect, row("ipv6", "rendered", "hosts", "signal")),
+                   (final, row("final", "image", "snapshot", "exit_28")),
+                   (final, row("final", "outer", "snapshot", "exit_255")))
+        for stage, record in samples:
+            with self.subTest(stage=stage, record=record):
+                result, _, _, _ = self.wrapper(stage + record + "\n\n" + panic + cleanup + FAILED, 101)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("failed (exit 101)", result.stderr)
+                self.assertIn(record, result.stderr)
+                self.assertIn("source=native_health_metadata_tests line=1257 column=9", result.stderr)
+
+        valid = samples[0][1] + "\n"
+        for output, status in (
+            (effect + valid + SUCCESS, 0),
+            (effect + valid + panic + FAILED, 124),
+            (effect + valid + valid + panic + FAILED, 101),
+            (effect + valid + f"{SECRET}\n" + panic + FAILED, 101),
+            (effect + valid + "HOSTNAME_CHILD_PANIC\n" + panic + FAILED, 101),
+            (effect + valid + panic.replace("successfully", SECRET) + FAILED, 101),
+            (effect + valid + panic.replace(SELECTED, SECRET) + FAILED, 101),
+            (effect + valid + panic.replace("health_metadata", "hostname") + FAILED, 101),
+            (effect + panic + valid + FAILED, 101),
+            (cleanup + valid + panic + FAILED, 101),
+            (effect + row("dns_only", "oracle", "resolv", "exit_1") + "\n" + panic + FAILED, 101),
+            (effect + row("omitted", "oracle", "resolv", "exit_1") + "\n" + panic + FAILED, 101),
+            (effect + row("ipv6", "rendered", "hosts", "exit_256") + "\n" + panic + FAILED, 101),
+            (effect + row("ipv6", "rendered", "hosts", "exit_01") + "\n" + panic + FAILED, 101),
+            (effect + valid.rstrip() + f" stderr={SECRET}\n" + panic + FAILED, 101),
+        ):
+            with self.subTest(output=output, status=status):
+                result, _, _, _ = self.wrapper(output, status)
+                self.assertEqual(result.returncode, int(status != 0))
+                streams = result.stdout + result.stderr
+                self.assertNotIn("DOCKERLENS_NATIVE_HOSTNAME_CHILD", streams)
+                self.assertNotIn(SECRET, streams)
+
     def test_resolver_extends_one_original_owner_before_the_same_terminal_cleanup(self):
         source = (ROOT / "src/native_hostname_tests.rs").read_text()
         self.assertEqual(source.count("let mut run = HealthRun::new_for("), 1)
@@ -243,9 +289,9 @@ sys.exit(int(os.environ["READER_STATUS"]))
         self.assertIn('run.attempted = vec![false; OWNER_SLOTS]', source)
         self.assertLess(source.index(".extend(RESOLVER_CASES"),
                         source.index("BoundOuterCleanupOwner::bind(&run)"))
-        self.assertLess(source.index("observe(&mut run, 2 * case, &image)"),
-                        source.index("resolver_observe(&mut run, index, case, role, &image)"))
-        self.assertLess(source.index("combined_cleanup_room(backend, run.calls.get(), run.bytes.get())"),
+        self.assertLess(source.index("observe(run, index, ChildScope { case: name, role }, &image)"),
+                        source.index("resolver_observe(", source.index("fn live_hostname_matches_engine")))
+        self.assertLess(source.index("combined_cleanup_room(", source.index("fn live_hostname_matches_engine")),
                         source.index("cleanup(&mut run)"))
         for required in ('"/etc/resolv.conf"', '"/etc/hosts"', 'RESOLVER_FILE_LIMIT + 1',
                          'resolver_file_observations(case, &resolv, &hosts, &own_hostname)',
@@ -257,7 +303,9 @@ sys.exit(int(os.environ["READER_STATUS"]))
                      '("dns_only", &["rendered"])', '("extra_hosts_only", &["rendered"])'):
             self.assertIn(name, source)
         self.assertIn("run.calls.get() == ordinary_calls + OWNER_CLEANUP_CALLS", source)
-        self.assertIn("target.publish_before(&proof, run.deadline)", source)
+        self.assertIn("let publication_deadline = run.deadline;", source)
+        self.assertIn("run.deadline -= BorrowedOwnerPhase::CLEANUP;", source)
+        self.assertIn("target.publish_before(&proof, publication_deadline)", source)
         self.assertIn('"schema_version":2', source)
         self.assertIn('const FILENAME: &str = "hostname-v2.json";', source)
         self.assertIn('const CONTRACT: &str = "hostname-v1";', source)
@@ -271,7 +319,7 @@ sys.exit(int(os.environ["READER_STATUS"]))
         for required in ('"--hostname"', '"hostname".into()', 'process_hostname_matches(&output, &expected)',
                          'before["Config"]["Hostname"]', 'before["State"]["StartedAt"] == after["State"]["StartedAt"]',
                          'BoundOuterCleanupOwner::bind(&run)', 'cleanup(&mut run)', 'terminal_cleanup(&mut run, &owner, disposition)',
-                         'require_verified_result(result, disposition)', 'image_snapshot(&run) == image && outer_context(&run) == outer'):
+                         'require_verified_result(result, disposition)', 'assert!(final_image == image', 'assert!(final_outer == outer'):
             self.assertIn(required, source)
         self.assertIn('body["Hostname"] = json!(hostname)', source)
         self.assertIn('if let Some(hostname) = authored', source)

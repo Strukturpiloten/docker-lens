@@ -5,10 +5,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +29,139 @@ const BINARY: usize = 8 * 1024 * 1024;
 const COPY_CHUNK: usize = 65536;
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 type Result<T> = std::result::Result<T, &'static str>;
+
+fn zero_offsets(raw: &[u8]) -> Option<()> {
+    if raw.len() > 128 || !raw.ends_with(b"\n") || !raw.is_ascii() {
+        return None;
+    }
+    let mut offsets = [false; 2];
+    for line in std::str::from_utf8(raw).ok()?.split_terminator('\n') {
+        let mut words = line.split([' ', '\t']).filter(|word| !word.is_empty());
+        let index = match words.next()? {
+            "monotonic" => 0,
+            "boottime" => 1,
+            _ => return None,
+        };
+        // The kernel prints canonical zero for seconds and nanoseconds.
+        if words.next()? != "0" || words.next()? != "0" || words.next().is_some() || offsets[index]
+        {
+            return None;
+        }
+        offsets[index] = true;
+    }
+    offsets.into_iter().all(|seen| seen).then_some(())
+}
+
+// The host reserves seven copies in PreparedWorker before RootBindRuntime.
+// Guest descriptor operations are local; they consume no root-owned FD slots.
+#[derive(Clone, Copy)]
+struct ClockProbeBudget {
+    bytes: usize,
+    reads: usize,
+    opens: usize,
+    stats: usize,
+}
+
+const CLOCK_PROBE: ClockProbeBudget = ClockProbeBudget {
+    bytes: 130,
+    reads: 2,
+    opens: 5,
+    stats: 7,
+};
+
+impl ClockProbeBudget {
+    fn admit<T>(mut self, work: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.bytes < CLOCK_PROBE.bytes
+            || self.reads < CLOCK_PROBE.reads
+            || self.opens < CLOCK_PROBE.opens
+            || self.stats < CLOCK_PROBE.stats
+        {
+            return None;
+        }
+        work(&mut self)
+    }
+
+    fn open(&mut self, name: &CStr, namespace: bool) -> Option<File> {
+        self.opens = self.opens.checked_sub(1)?;
+        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        if !namespace {
+            flags |= libc::O_NOFOLLOW;
+        }
+        // Fixed procfs paths only. One syscall, including on interruption.
+        let fd = unsafe { libc::open(name.as_ptr(), flags) };
+        (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
+    }
+
+    fn identify(&mut self, pair: &[File; 2]) -> Option<[(u64, u64); 2]> {
+        let mut one = |file: &File| {
+            self.stats = self.stats.checked_sub(1)?;
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: File owns the live descriptor and stat is writable.
+            if unsafe { libc::fstat(file.as_raw_fd(), &mut stat) } != 0 {
+                return None;
+            }
+            Some((stat.st_dev as u64, stat.st_ino as u64))
+        };
+        Some([one(&pair[0])?, one(&pair[1])?])
+    }
+
+    fn procfs(&mut self, file: &File) -> Option<()> {
+        self.stats = self.stats.checked_sub(1)?;
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: File owns the live descriptor and stat is writable.
+        (unsafe { libc::fstatfs(file.as_raw_fd(), &mut stat) } == 0 && stat.f_type == 0x9fa0)
+            .then_some(())
+    }
+
+    fn read(&mut self, file: &File, buffer: &mut [u8]) -> Option<usize> {
+        self.bytes = self.bytes.checked_sub(buffer.len())?;
+        self.reads = self.reads.checked_sub(1)?;
+        // SAFETY: the held file is live and buffer is writable for this read.
+        usize::try_from(unsafe {
+            libc::read(file.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len())
+        })
+        .ok()
+    }
+
+    fn namespaces(&mut self) -> Option<[File; 2]> {
+        Some([
+            self.open(c"/proc/self/ns/time", true)?,
+            self.open(c"/proc/self/ns/time_for_children", true)?,
+        ])
+    }
+}
+
+// These bounded calls run before the first local reading of the host's
+// absolute deadline. The original host owner timeouts bound this bootstrap.
+fn require_zero_clock() -> Result<()> {
+    CLOCK_PROBE
+        .admit(|io| {
+            let held = io.namespaces()?;
+            let before = io.identify(&held)?;
+            if before[0] != before[1] {
+                return None;
+            }
+            let mut raw = [0; 129];
+            let offsets = io.open(c"/proc/self/timens_offsets", false)?;
+            io.procfs(&offsets)?;
+            let count = io.read(&offsets, &mut raw)?;
+            if count > 128 || io.read(&offsets, &mut [0; 1])? != 0 {
+                return None;
+            }
+            drop(offsets);
+            let reopened = io.namespaces()?;
+            if before != io.identify(&reopened)? || before != io.identify(&held)? {
+                return None;
+            }
+            zero_offsets(&raw[..count])
+        })
+        .ok_or("clock-domain")
+}
+
+pub(super) fn bound_clock<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
+    require_zero_clock()?;
+    read()
+}
 
 // This is the guest portion of the original owner's physical-source reserve.
 // Charge requested bytes and operations before I/O. Short and interrupted
@@ -349,7 +482,9 @@ impl Controller {
             return Err("controller-deadline");
         }
         let terminal = args[4].parse::<u64>().map_err(|_| "controller-deadline")?;
-        let remaining = terminal.checked_sub(now()?).ok_or("controller-deadline")?;
+        let remaining = terminal
+            .checked_sub(bound_clock(now)?)
+            .ok_or("controller-deadline")?;
         if remaining <= RESERVE_NS || remaining > 180_000_000_000 {
             return Err("controller-deadline");
         }
@@ -924,6 +1059,56 @@ pub fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zero_offsets_require_two_closed_rows() {
+        assert_eq!(zero_offsets(b"monotonic 0 0\nboottime 0 0\n"), Some(()));
+        assert_eq!(zero_offsets(b" boottime\t0  0\nmonotonic 0 0\n"), Some(()));
+        for record in [
+            b"monotonic 1 0\nboottime 0 0\n".as_slice(),
+            b"monotonic 0 0\nboottime -1 999999999\n",
+            b"monotonic 0 0\nboottime +0 0\n",
+            b"monotonic 0 0\nmonotonic 0 0\n",
+            b"monotonic 0 0\nboottime 0 0",
+            b"monotonic 0 0\nboottime 0 0\ntrailer",
+            b"monotonic\x0c0 0\nboottime 0 0\n",
+        ] {
+            assert_eq!(zero_offsets(record), None);
+        }
+    }
+
+    #[test]
+    fn guest_probe_requires_all_reservations_before_io() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let work = |_: &mut ClockProbeBudget| {
+            calls.set(calls.get() + 1);
+            Some(())
+        };
+        for budget in [
+            ClockProbeBudget {
+                bytes: 129,
+                ..CLOCK_PROBE
+            },
+            ClockProbeBudget {
+                reads: 1,
+                ..CLOCK_PROBE
+            },
+            ClockProbeBudget {
+                opens: 4,
+                ..CLOCK_PROBE
+            },
+            ClockProbeBudget {
+                stats: 6,
+                ..CLOCK_PROBE
+            },
+        ] {
+            assert_eq!(budget.admit(work), None);
+        }
+        assert_eq!(calls.get(), 0);
+        assert_eq!(CLOCK_PROBE.admit(work), Some(()));
+        assert_eq!(calls.get(), 1);
+    }
+
     #[test]
     fn copy_receipt_counts_requested_eof_and_actual_fixed_chunk_operations() {
         for size in [1, 65536, 65537] {

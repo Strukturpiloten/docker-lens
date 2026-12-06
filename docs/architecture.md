@@ -56,12 +56,13 @@ PIDs27/read and nofile28/read. Its independent CLI and rendered cases bind
 nonsymlink character-device descriptor whose bounded read returns EOF.
 The immediate private `device-mapping-v1` reader is mandatory even without
 emission. After repeating validation, the nineteen-argument emitter adds
-`device_mapping_source` for that one owned read with raw-source-only and
-unadmitted scope under
-[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md).
-The fixture covers configured read permission and EOF. It leaves write and
-device creation outside its scope. Fresh exact-candidate four-lane
-qualification, measured fit and verified cleanup remain pending.
+`device_mapping_source` for the owned read or the exact upstream rootless
+paired device-bind ENOENT under
+[ADR 0066](decisions/0066-device-mapping-release-deferral.md). Both outcomes
+are source-only and unadmitted. The fixture covers configured read permission
+and EOF. It leaves write and device creation outside its scope. Fresh
+exact-candidate four-lane qualification, measured fit and verified cleanup
+remain pending.
 
 ## Hostname/resolver private proof v2
 

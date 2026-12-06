@@ -159,14 +159,27 @@ container/storage owner remains responsible for final cleanup after failure.
 
 Eleven exact run-owned slots comprise ten case containers and the seed.
 Cleanup rechecks name/ID/image/run ownership, deletes only bound exact IDs,
-and verifies immediate ID/name absence. It removes the sole derived image
+and verifies immediate ID/name absence. The first nine effect containers retire
+after their final running assertion, before the next creation. Their registered
+identities remain available to prevent reuse and for the same two terminal
+readback rounds. The exited seed and final effect container retain their
+terminal removal. An uncertain early removal is never retried, prevents
+further creation and keeps the cleanup result unverified.
+
+The derived image stays available until every case finishes. Cleanup removes it
 by canonical ID with `force=0` only after all container removals verify and
 tag/ID/default/owner checks agree. Two subsequent complete direct ID/name and
 image ID/tag absence rounds are mandatory. Ownership ambiguity retains
 resources and fails. Cleanup never deletes the borrowed image. The complete
-path uses 106 calls: 55 container removal and immediate reads, 44 subsequent
-container absence reads, three image removal calls and four image absence
-reads.
+path still uses 106 calls. The 45 early captures consume existing cleanup
+reserve under the work cutoff. The remaining 61 calls include terminal role
+and seed removal, 44 container absence reads, and seven image operations.
+
+On a failed role, the exact selector may report a closed case, role, operation
+and waited child exit or signal only next to the first child-status assertion.
+Child status, Cargo exit and verified cleanup remain independent. The wrapper
+keeps private output, paths, response bodies and fixture identities out of
+that diagnostic.
 
 This invocation retains the 180-second wall limit, 400-call limit and 4-MiB
 stream limit. Its ordinary work admits at most 291 calls and holds 106 calls,

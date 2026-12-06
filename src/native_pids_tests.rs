@@ -26,6 +26,18 @@ const PROOF_FILENAME: &str = "pids-v2.json";
 const CANDIDATE_MEMBERSHIP: &str = "typed_procs_local_membership_v1";
 const FRAME: usize = 16 * 1024;
 const HELPER_CAPTURE: usize = 64 * 1024;
+// Private controller row order and the matching named proof fields.
+const SAMPLE_CONTROLLER_FIELDS: [&str; 9] = [
+    "identity",
+    "cgroup_type",
+    "maximum",
+    "current",
+    "events_max",
+    "events_local_max",
+    "current_samples",
+    "events_samples",
+    "events_local_samples",
+];
 const SLOTS: [&str; 6] = [
     "cli16",
     "cli64",
@@ -2415,6 +2427,17 @@ impl SourceCost {
         Self::default().add(Self { bytes, reads })
     }
 
+    fn with_guest_clocks(self) -> PidsResult<Self> {
+        // One controller and the six fixed workers verify before deadline use. In each guest probe the
+        // two read buffers are 129 and 1 bytes, charged before first I/O.
+        // Keep this paired with the local CLOCK_PROBE in the worker binary.
+        const PROBES: u64 = SLOTS.len() as u64 + 1;
+        self.add(Self {
+            bytes: PROBES * 130,
+            reads: PROBES * 2,
+        })
+    }
+
     fn value(self) -> Value {
         json!({"bytes":self.bytes,"reads":self.reads})
     }
@@ -2738,7 +2761,8 @@ impl PreparedWorker {
             .add(SourceCost {
                 bytes: 3 * 4097 + 16,
                 reads: 7,
-            })?;
+            })?
+            .with_guest_clocks()?;
         let read = |path: &std::path::Path, maximum: usize, mode: Option<u32>| {
             let planned = sizes.get(path).copied().ok_or("pids-artifact")?;
             owned_bytes(
@@ -3374,20 +3398,7 @@ fn validate_case(
         }
         let mut groups = BTreeSet::new();
         for (index, row) in rows.iter().enumerate() {
-            closed(
-                row,
-                &[
-                    "identity",
-                    "cgroup_type",
-                    "maximum",
-                    "current",
-                    "events_max",
-                    "events_local_max",
-                    "current_samples",
-                    "events_samples",
-                    "events_local_samples",
-                ],
-            )?;
+            closed(row, &SAMPLE_CONTROLLER_FIELDS)?;
             let kind = cgroup_kind(&row["cgroup_type"])?;
             if let Some(parent) = rows.get(index + 1) {
                 let parent = cgroup_kind(&parent["cgroup_type"])?;
@@ -4250,13 +4261,81 @@ impl NativeProducer {
     }
 }
 
+// Decode the private reply only. Evidence and proof readers still use the
+// fully named sample with both independently acquired coordinate vectors.
+fn decode_sample_reply(mut sample: Value) -> PidsResult<Value> {
+    closed(
+        &sample,
+        &[
+            "maximum",
+            "cgroup_type",
+            "current",
+            "events_max",
+            "tasks",
+            "attribution",
+            "globals",
+        ],
+    )?;
+    let packed = sample["tasks"].as_array().ok_or("pids-tasks")?;
+    // The held source caps tasks at 96; the existing proof caps coordinates at 32.
+    if packed.is_empty() || packed.len() > 96 {
+        return Err("pids-tasks");
+    }
+    let mut tasks = Vec::with_capacity(packed.len());
+    let mut coordinates = Vec::with_capacity(packed.len());
+    for row in packed {
+        let (start, pids, groups) = match row.as_array().map(Vec::as_slice) {
+            Some([start, pids]) => (start, pids, pids),
+            Some([start, pids, groups])
+                if groups != pids
+                    && groups
+                        .as_array()
+                        .is_some_and(|ids| (3..=32).contains(&ids.len())) =>
+            {
+                (start, pids, groups)
+            }
+            _ => return Err("pids-tasks"),
+        };
+        let vector = pids
+            .as_array()
+            .filter(|ids| (3..=32).contains(&ids.len()))
+            .ok_or("pids-tasks")?;
+        let tid = &vector[0];
+        tasks.push(json!([tid, start]));
+        coordinates.push(json!([tid, pids, groups]));
+    }
+    let rows = sample["attribution"]
+        .get_mut("controllers")
+        .and_then(Value::as_array_mut)
+        .filter(|rows| (1..=32).contains(&rows.len()))
+        .ok_or("pids-ancestors")?;
+    for row in rows {
+        let Value::Array(values) = row.take() else {
+            return Err("pids-ancestors");
+        };
+        if values.len() != SAMPLE_CONTROLLER_FIELDS.len() {
+            return Err("pids-ancestors");
+        }
+        *row = Value::Object(
+            SAMPLE_CONTROLLER_FIELDS
+                .into_iter()
+                .map(str::to_owned)
+                .zip(values)
+                .collect(),
+        );
+    }
+    sample["tasks"] = Value::Array(tasks);
+    sample["task_namespace_ids"] = Value::Array(coordinates);
+    Ok(sample)
+}
+
 impl NativeProducer {
     fn sample(&mut self, slot: &str, phase: &str) -> PidsResult<Value> {
-        let response =
+        let mut response =
             self.root
                 .request(&self.run, "Sample", json!({"slot":slot,"phase":phase}))?;
         closed(&response, &["version", "sequence", "op", "sample"])?;
-        Ok(response["sample"].clone())
+        decode_sample_reply(response["sample"].take())
     }
 
     fn event(&mut self, slot: &str, command: &str) -> PidsResult<Value> {
@@ -6991,6 +7070,61 @@ fn pids_all_measurements_allow_different_depths_and_outer_indices() {
         sample["attribution"]["outer_index"] = json!(2);
     }
     assert_eq!(validate_measurement_cases(&cases, nonce), Ok(()));
+}
+
+#[test]
+fn pids_sample_wire_round_trip_preserves_effect_proof_for_all_slots() {
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+    for slot in SLOTS {
+        let (events, samples) = authored_case(slot);
+        let mut decoded = Vec::new();
+        for sample in &samples {
+            let mut packed = sample.clone();
+            packed.as_object_mut().unwrap().remove("task_namespace_ids");
+            packed["tasks"] = Value::Array(
+                sample["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .zip(sample["task_namespace_ids"].as_array().unwrap())
+                    .map(|(task, ids)| json!([task[1], ids[1]]))
+                    .collect(),
+            );
+            packed["attribution"]["controllers"] = Value::Array(
+                sample["attribution"]["controllers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| {
+                        json!([
+                            row["identity"],
+                            row["cgroup_type"],
+                            row["maximum"],
+                            row["current"],
+                            row["events_max"],
+                            row["events_local_max"],
+                            row["current_samples"],
+                            row["events_samples"],
+                            row["events_local_samples"]
+                        ])
+                    })
+                    .collect(),
+            );
+
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            let wire = json!({"version":1,"sequence":1,"op":"Sample","sample":packed});
+            let body = serde_json::to_vec(&wire).unwrap();
+            std::io::Write::write_all(&mut writer, &(body.len() as u32).to_be_bytes()).unwrap();
+            std::io::Write::write_all(&mut writer, &body).unwrap();
+            let mut root =
+                RootWire::new(reader, Instant::now() + Duration::from_secs(180)).unwrap();
+            let mut reply = root.object().unwrap();
+            decoded.push(decode_sample_reply(reply["sample"].take()).unwrap());
+        }
+        assert_eq!(decoded, samples);
+        let expected = validate_case(slot, NONCE, &events, &samples).unwrap();
+        assert_eq!(validate_case(slot, NONCE, &events, &decoded), Ok(expected));
+    }
 }
 
 #[test]

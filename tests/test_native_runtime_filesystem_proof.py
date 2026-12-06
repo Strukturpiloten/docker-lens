@@ -17,7 +17,7 @@ import native_runtime_filesystem_proof as reader
 SECRET = "PRIVATE_RUNTIME_FILESYSTEM_CANARY"
 
 
-def fixture(lane="upstream-rootful", *, outer_backend="podman"):
+def fixture(lane="upstream-rootful", *, outer_backend="podman", historical=False):
     context = context_fixture(lane)["context"]
     image = "sha256:" + "e" * 64
     cases = []
@@ -49,7 +49,7 @@ def fixture(lane="upstream-rootful", *, outer_backend="podman"):
             })
         cases.append({"case": name, "authored_init": init, "authored_readonly": readonly, "containers": controls})
     hosted = outer_backend == "docker"
-    return {"schema_version": 2, "contract": "runtime-filesystem-v2", "context": context,
+    proof = {"schema_version": 2, "contract": "runtime-filesystem-v2", "context": context,
             "capability_admission": [], "catalogue_admission": False, "init_effect_scope": "pid1_indirection_only",
             "rootfs_probe_path": "/dockerlens-rootfs-canary", "cli_api": context["rendering_api"],
             "borrowed_image": {"id": image, "identity": "unchanged", "removal": "not_owned"}, "cases": cases,
@@ -63,6 +63,18 @@ def fixture(lane="upstream-rootful", *, outer_backend="podman"):
                                                       for slot in range(18)],
                            "retirement_offsets_ns": [14_000_000_000, 15_000_000_000]},
             "cleanup": {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False}}
+    if not historical:
+        proof["schema_version"] = 3
+        accounting = proof["accounting"]
+        accounting["before_cleanup_calls"] += 90
+        accounting.update(retirement_calls=153, retirement_bytes=70_000,
+                          reserved_retirement_bytes=38_000, cleanup_calls=9,
+                          total_ns=65_000_000_000, work_ns=60_000_000_000,
+                          observation_offsets_ns=[[(3 * slot + 1) * 10**9, (3 * slot + 2) * 10**9]
+                                                  for slot in range(18)],
+                          retirement_offsets_ns=[(3 * slot + 3) * 10**9
+                                                 for slot in range(17)])
+    return proof
 
 
 class RuntimeFilesystemProofTests(unittest.TestCase):
@@ -183,11 +195,12 @@ class RuntimeFilesystemProofTests(unittest.TestCase):
 
     def test_retirement_terminal_and_final_ledgers_refuse_cross_phase_leakage(self):
         for field, invalid in (("before_cleanup_calls", 300), ("before_cleanup_bytes", 2 * 1024 * 1024),
-                               ("retirement_calls", 62), ("retirement_bytes", 645121),
-                               ("cleanup_calls", 100), ("cleanup_bytes", 1013761),
+                               ("retirement_calls", 152), ("retirement_bytes", 683121),
+                               ("reserved_retirement_bytes", 70_000),
+                               ("cleanup_calls", 10), ("cleanup_bytes", 92161),
                                ("final_calls", 3), ("final_bytes", 147485), ("work_ns", 112000000001),
                                ("cleanup_ns", 46000000001), ("final_ns", 22000000001),
-                               ("total_ns", 44_999_999_999), ("deadline_ns", 107_999_999_999)):
+                               ("total_ns", 64_999_999_999), ("deadline_ns", 127_999_999_999)):
             with self.subTest(field=field):
                 bad = fixture()
                 bad["accounting"][field] = invalid
@@ -197,14 +210,26 @@ class RuntimeFilesystemProofTests(unittest.TestCase):
         for field, mutation in (
             ("observation_offsets_ns", lambda values: values.pop()),
             ("observation_offsets_ns", lambda values: values.reverse()),
-            ("observation_offsets_ns", lambda values: values[-1].__setitem__(1, 40_000_000_001)),
+            ("observation_offsets_ns", lambda values: values[-1].__setitem__(1, 60_000_000_001)),
             ("observation_offsets_ns", lambda values: values[-1].__setitem__(0, True)),
-            ("retirement_offsets_ns", lambda values: values.__setitem__(0, 13_999_999_999)),
-            ("retirement_offsets_ns", lambda values: values.__setitem__(1, 15_000_000_001)),
+            ("retirement_offsets_ns", lambda values: values.pop()),
+            ("retirement_offsets_ns", lambda values: values.reverse()),
+            ("retirement_offsets_ns", lambda values: values.__setitem__(0, 2_000_000_000)),
+            ("retirement_offsets_ns", lambda values: values.__setitem__(0, 4_000_000_001)),
         ):
             bad = fixture()
             mutation(bad["accounting"][field])
             self.reject(bad)
+
+    def test_historical_reader_requires_an_explicit_schema_choice(self):
+        baseline = fixture(historical=True)
+        reader.validate_runtime_filesystem_proof(
+            baseline, baseline["context"], outer_backend="podman", historical=True)
+        self.reject(baseline)
+        with self.assertRaises(ValueError):
+            current = fixture()
+            reader.validate_runtime_filesystem_proof(
+                current, current["context"], outer_backend="podman", historical=True)
 
     def test_immediate_cli_requires_all_new_cells_and_the_independent_backend(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -269,7 +294,7 @@ class RuntimeFilesystemProofTests(unittest.TestCase):
                 return reader.read_runtime_filesystem_proof(path, root, value["context"], outer_backend="podman")
             write()
             self.assertFalse(read()["catalogue_admission"])
-            for text in ("", "{", payload.replace('"schema_version":2', '"schema_version":2,"schema_version":2'),
+            for text in ("", "{", payload.replace('"schema_version":3', '"schema_version":3,"schema_version":3'),
                          " " * 16385, payload.replace('"worker_pid":1', '"worker_pid":NaN', 1)):
                 write(text)
                 with self.assertRaises(ValueError):

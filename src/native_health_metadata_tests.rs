@@ -282,6 +282,8 @@ fn capture_room(calls: usize, bytes: usize, cleanup: bool) -> bool {
 #[derive(Clone, Copy)]
 enum CommandClearPhase {
     Work,
+    WorkAfterRetirement { reserved: (usize, usize) },
+    WorkRetirement { ordinary: (usize, usize) },
     Cleanup,
     Final,
 }
@@ -295,11 +297,18 @@ impl CommandClearPhase {
     const FINAL_BYTES: usize = 2 * (65550 + 8192) + 65536;
     const CLEANUP_SECONDS: u64 = 60;
     const FINAL_SECONDS: u64 = 22;
+    const REMOVE_CONTAINER_CALLS: usize = 5;
+    const EARLY_CONTAINER_SLOTS: usize = 9;
+    const EARLY_CALLS: usize = Self::EARLY_CONTAINER_SLOTS * Self::REMOVE_CONTAINER_CALLS;
+    const CLEANUP_ENVELOPE: usize = 8192 + 2048;
 
     fn reserve_seconds(self, cleanup: bool) -> u64 {
         // Leave the original one-second kill grace in each phase.
         match (self, cleanup) {
-            (Self::Work, false) => Self::CLEANUP_SECONDS + Self::FINAL_SECONDS + 1,
+            (Self::Work | Self::WorkAfterRetirement { .. }, false)
+            | (Self::WorkRetirement { .. }, true) => {
+                Self::CLEANUP_SECONDS + Self::FINAL_SECONDS + 1
+            }
             (Self::Cleanup, true) => Self::FINAL_SECONDS + 1,
             (Self::Final, false) => 1,
             _ => panic!("closed command-clear budget phase"),
@@ -313,7 +322,25 @@ impl CommandClearPhase {
                 CLEANUP_BYTES + Self::FINAL_BYTES,
                 65550 + 8192,
             ),
-            (Self::Cleanup, true) => (Self::FINAL_CALLS, Self::FINAL_BYTES, 8192 + 2048),
+            (Self::WorkAfterRetirement { reserved }, false) => {
+                return calls
+                    .checked_sub(reserved.0)
+                    .zip(bytes.checked_sub(reserved.1))
+                    .is_some_and(|(calls, bytes)| Self::Work.capture_room(calls, bytes, false));
+            }
+            (Self::WorkRetirement { ordinary }, true) => {
+                return calls
+                    .checked_sub(ordinary.0)
+                    .zip(bytes.checked_sub(ordinary.1))
+                    .is_some_and(|(spent_calls, spent_bytes)| {
+                        spent_calls < Self::EARLY_CALLS
+                            && spent_bytes.checked_add(Self::CLEANUP_ENVELOPE).is_some_and(
+                                |total| total <= Self::EARLY_CALLS * Self::CLEANUP_ENVELOPE,
+                            )
+                            && Self::Cleanup.capture_room(calls, bytes, true)
+                    });
+            }
+            (Self::Cleanup, true) => (Self::FINAL_CALLS, Self::FINAL_BYTES, Self::CLEANUP_ENVELOPE),
             (Self::Final, false) => (0, 0, 65550 + 8192),
             _ => return false,
         };
@@ -324,12 +351,20 @@ impl CommandClearPhase {
     }
 }
 
-// Borrowed-fixture owners share one cutoff. Planned retirement uses the work
-// time and counters with cleanup-sized captures.
+// Borrowed-fixture owners share one cutoff. Early retirement uses the Work
+// time and cleanup-sized captures. Call 18 can debit the existing cleanup
+// reserve while keeping one full terminal slot available.
 #[derive(Clone, Copy)]
 enum BorrowedOwnerPhase {
     Work,
     WorkRetirement,
+    WorkAfterReservedRetirement {
+        reserved: (usize, usize),
+    },
+    WorkReservedRetirement {
+        ordinary: (usize, usize),
+        terminal_calls: usize,
+    },
     Cleanup(Instant),
     Final {
         started: Instant,
@@ -344,7 +379,8 @@ impl BorrowedOwnerPhase {
 
     fn cutoff(self, deadline: Instant, cleanup: bool) -> Instant {
         match (self, cleanup) {
-            (Self::Work, false) | (Self::WorkRetirement, true) => {
+            (Self::Work | Self::WorkAfterReservedRetirement { .. }, false)
+            | (Self::WorkRetirement | Self::WorkReservedRetirement { .. }, true) => {
                 deadline - Self::CLEANUP - Self::FINAL
             }
             (Self::Cleanup(start), true) => (deadline - Self::FINAL).min(start + Self::CLEANUP),
@@ -361,6 +397,38 @@ impl BorrowedOwnerPhase {
                     && bytes
                         .checked_add(8192 + 2048)
                         .is_some_and(|total| total <= MAX_BYTES - CLEANUP_BYTES)
+            }
+            (Self::WorkAfterReservedRetirement { reserved }, false) => {
+                let (Some(ordinary_calls), Some(ordinary_bytes)) =
+                    (calls.checked_sub(reserved.0), bytes.checked_sub(reserved.1))
+                else {
+                    return false;
+                };
+                capture_room(ordinary_calls, ordinary_bytes, false)
+                    && calls < MAX_CALLS
+                    && bytes
+                        .checked_add(65_550 + 8192)
+                        .is_some_and(|total| total <= MAX_BYTES)
+            }
+            (
+                Self::WorkReservedRetirement {
+                    ordinary,
+                    terminal_calls,
+                },
+                true,
+            ) => {
+                let envelope = 8192 + 2048;
+                let (Some(reserved_calls), Some(reserved_bytes)) =
+                    (calls.checked_sub(ordinary.0), bytes.checked_sub(ordinary.1))
+                else {
+                    return false;
+                };
+                terminal_calls <= CLEANUP_CALLS
+                    && reserved_calls < CLEANUP_CALLS - terminal_calls
+                    && reserved_bytes
+                        .checked_add(envelope)
+                        .is_some_and(|total| total <= CLEANUP_BYTES - terminal_calls * envelope)
+                    && capture_room(calls, bytes, true)
             }
             (
                 Self::Final {
@@ -695,6 +763,10 @@ impl MemoryContextOperation {
 // The exact memory test arms this on its own test thread and takes it before
 // any effect or cleanup. Other tests and worker threads start unarmed.
 std::thread_local! {
+    static HOSTNAME_CHILD: Cell<Option<(&'static str, &'static str, &'static str)>> =
+        const { Cell::new(None) };
+    static COMMAND_CLEAR_CHILD: Cell<Option<(&'static str, &'static str, &'static str)>> =
+        const { Cell::new(None) };
     static MEMORY_CONTEXT: Cell<Option<MemoryContextTrace>> = const { Cell::new(None) };
 }
 
@@ -814,6 +886,22 @@ impl MemoryContextTrace {
             self.operation.name(),
             self.site
         )
+    }
+}
+
+struct NativeCommandCapture {
+    status: std::process::ExitStatus,
+    output: Vec<u8>,
+    error: Vec<u8>,
+}
+
+impl NativeCommandCapture {
+    fn require_success(self) -> Vec<u8> {
+        assert!(
+            self.status.success(),
+            "original native command must complete successfully"
+        );
+        self.output
     }
 }
 
@@ -1130,6 +1218,16 @@ impl HealthRun {
         input: Option<&[u8]>,
         cleanup: bool,
     ) -> Vec<u8> {
+        self.capture_process(launch, input, cleanup)
+            .require_success()
+    }
+
+    fn capture_process<C: std::borrow::BorrowMut<Command>>(
+        &self,
+        launch: impl FnOnce() -> C,
+        input: Option<&[u8]>,
+        cleanup: bool,
+    ) -> NativeCommandCapture {
         if let Some(observation) = &self.nofile_command_observation {
             observation.begin_capture();
         }
@@ -1213,11 +1311,25 @@ impl HealthRun {
                 .active_lookup
                 .set(Some(NofileLookupFailure::Process));
         }
-        assert!(
-            status.success(),
-            "original native command must complete successfully"
-        );
-        output
+        if !cleanup && !status.success() {
+            HOSTNAME_CHILD.with(|scope| {
+                if let Some((case, role, operation)) = scope.get() {
+                    let exit = status.code().map_or_else(|| "signal".into(), |code| format!("exit_{code}"));
+                    eprintln!("DOCKERLENS_NATIVE_HOSTNAME_CHILD: case={case} role={role} op={operation} exit={exit}");
+                }
+            });
+            COMMAND_CLEAR_CHILD.with(|scope| {
+                if let Some((case, role, operation)) = scope.get() {
+                    let exit = status.code().map_or_else(|| "signal".into(), |code| format!("exit_{code}"));
+                    eprintln!("DOCKERLENS_NATIVE_COMMAND_CLEAR_CHILD: case={case} role={role} op={operation} exit={exit}");
+                }
+            });
+        }
+        NativeCommandCapture {
+            status,
+            output,
+            error,
+        }
     }
 
     fn charge_outer_snapshot(&self, cleanup: bool) {
@@ -1247,7 +1359,7 @@ impl HealthRun {
         self.bytes.set(bytes);
     }
 
-    fn outer(&self, args: &[String], cleanup: bool) -> Vec<u8> {
+    fn outer_command(&self, args: &[String]) -> (Vec<String>, bool) {
         let elevated = match required("NATIVE_PODMAN_USE_SUDO").as_str() {
             "0" => false,
             "1" => true,
@@ -1256,6 +1368,11 @@ impl HealthRun {
         let mut command = crate::native_outer_test_command::prefix();
         command.extend(["exec".to_owned(), required("NATIVE_OUTER_CONTAINER_ID")]);
         command.extend_from_slice(args);
+        (command, elevated)
+    }
+
+    fn outer(&self, args: &[String], cleanup: bool) -> Vec<u8> {
+        let (command, elevated) = self.outer_command(args);
         self.capture_timed(&command, None, cleanup, elevated)
     }
 
@@ -1323,11 +1440,22 @@ impl HealthRun {
     }
 
     fn api(&self, method: &str, path: &str, body: Option<&Value>, cleanup: bool) -> (u16, Value) {
+        self.api_with_error_body(method, path, body, cleanup, |_| {})
+    }
+
+    fn api_with_error_body(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cleanup: bool,
+        observe_error: impl FnOnce(&[u8]),
+    ) -> (u16, Value) {
         assert!(
             self.request_allowed_with_body(method, path, body),
             "allowlisted exact native request"
         );
-        self.api_response(method, path, body, cleanup)
+        self.api_response(method, path, body, cleanup, observe_error)
     }
 
     // Only the nofile owner can construct this closed, scope-bound admission.
@@ -1342,16 +1470,16 @@ impl HealthRun {
             "bound nofile network request scope"
         );
         let (method, path, body) = request.parts();
-        self.api_response(method, path, body, cleanup)
+        self.api_response(method, path, body, cleanup, |_| {})
     }
 
-    fn api_response(
+    fn api_capture(
         &self,
         method: &str,
         path: &str,
         body: Option<&Value>,
         cleanup: bool,
-    ) -> (u16, Value) {
+    ) -> NativeCommandCapture {
         let input = body.map(|body| {
             serde_json::to_vec(body).unwrap_or_else(|_| panic!("private request encoding"))
         });
@@ -1380,7 +1508,28 @@ impl HealthRun {
         }
         let url = format!("http://localhost{path}");
         command.extend(["--write-out", "\n%{http_code}", &url]);
-        let output = self.capture_timed(&command, input.as_deref(), cleanup, false);
+        self.capture_process(
+            || {
+                let mut timer = self.timer(cleanup, false);
+                timer.args(command);
+                timer
+            },
+            input.as_deref(),
+            cleanup,
+        )
+    }
+
+    fn api_response(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cleanup: bool,
+        observe_error: impl FnOnce(&[u8]),
+    ) -> (u16, Value) {
+        let output = self
+            .api_capture(method, path, body, cleanup)
+            .require_success();
         let lookup = self
             .nofile_command_observation
             .as_ref()
@@ -1413,6 +1562,9 @@ impl HealthRun {
             observation
                 .active_lookup
                 .set(Some(NofileLookupFailure::HttpStatus));
+        }
+        if (400..=599).contains(&status) {
+            observe_error(&output[..at]);
         }
         (status, value)
     }

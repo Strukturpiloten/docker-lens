@@ -42,13 +42,17 @@ four-lane32-call evidence remain pending. No raw admission, catalogue,
 explicitly versioned fixture adds two bridge lifecycles and changes the
 inspect-expansion cap from ten to eleven; every original global cap remains.
 
-The existing `Ulimits`/`UlimitNofile` capability groups require finite **and**
-unlimited source shapes. Finite success with negative unlimited outcomes must
-not authorize those groups. A separately reviewed additive finite-only
-capability would be a later product decision, not this change. Test-local
-capabilities permit inert rendering of existing typed requests only. Every
-proof explicitly retains empty capability admission and false catalogue
-admission.
+A separately reviewed exact lane may select `UlimitNofile` for the
+soft64/hard128 and soft128/hard128 pairs only after both produce exact finite
+EMFILE evidence. A compiled lane without that reviewed group still refuses both
+pairs. Other finite pairs, or either unlimited input, still require both
+`Ulimits` and `UlimitNofile`. The `Ulimits` group requires genuinely exact
+finite and unlimited shapes. Each unlimited normalization or specific start
+refusal remains a valid source disposition and cannot satisfy that group.
+Observed capability planning still requires both groups for every nofile input.
+Test-local capabilities permit inert rendering of existing typed requests
+only. Every private proof retains empty capability admission and false
+catalogue admission.
 
 ## Eight borrowed fixtures and truthful outcomes
 

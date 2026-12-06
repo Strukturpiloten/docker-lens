@@ -73,11 +73,13 @@ under ADR 0049; logging32/read follows under ADR 0050.
 PIDs27/read and nofile28/read. The owned CLI/rendered pair covers exactly
 `/dev/null:/dev/native-null:r`, configured read permission and EOF through a
 held character-device descriptor. The mandatory private `device-mapping-v1`
-proof now feeds the source-only `device_mapping_source` disposition under
-[ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md).
+proof feeds the source-only `device_mapping_source` disposition. The exact
+upstream rootless pair can also record the measured renamed-device START
+refusal under [ADR 0066](decisions/0066-device-mapping-release-deferral.md).
 Writes, device creation and arbitrary paths are outside those fixtures.
-DeviceMappings remains unadmitted pending fresh exact-profile native
-qualification and independent catalogue review.
+DeviceMappings and its BoxFerry promotion are deferred beyond 0.2.0.
+[Issue #344](https://github.com/Strukturpiloten/docker-lens/issues/344)
+tracks future qualification and capability review.
 
 ## Resolver source recovery #148
 

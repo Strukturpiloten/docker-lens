@@ -43,8 +43,12 @@ PIDs/nofile authority, prerequisites, owner scopes or immediate readers. Do not
 claim that the first28 semantics are unchanged. Earlier qualification and the
 frozen #147 candidate keep their original meaning and cannot qualify this source.
 
-No per-case cleanup, new invocation/artifact/reader custody implementation, runtime/
-broker framework, dependency or product API is added. Separate resolver29 remains
+The updated ten-fixture invocation retires each of the first nine fixtures after
+its last live assertion, using the existing ownership checks, absence rounds and
+borrowed-owner cleanup budget. The final slot uses terminal cleanup. This
+supersedes the original terminal-only cleanup schedule while retaining the
+receipt, original absolute limits, immediate reader and outer fallback.
+Separate resolver29 remains
 a separately reviewed fallback if actual combined work cannot fit without weaker
 limits; this decision grants no authority to adopt it automatically.
 

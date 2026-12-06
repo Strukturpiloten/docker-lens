@@ -47,7 +47,7 @@ ORIGINAL_CALLS = [
 
 
 class ShmSizeWiringTests(unittest.TestCase):
-    def wrapper(self, output=SUCCESS, status=0, listing=None):
+    def wrapper(self, output=SUCCESS, status=0, listing=None, *, padding=0):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             cargo, trace = root / "cargo", root / "trace"
@@ -61,13 +61,15 @@ with open(os.environ["TRACE"], "a") as stream:
 if "--list" in sys.argv:
     print(os.environ["LISTING"])
 else:
-    print(os.environ["OUTPUT"])
+    sys.stdout.buffer.write(os.environ["OUTPUT"].replace("<NUL>", chr(0)).encode() + b"\\n")
+    sys.stdout.buffer.write(b" " * int(os.environ["PADDING"]))
     sys.exit(int(os.environ["STATUS"]))
 ''')
             cargo.chmod(0o755)
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", TRACE=str(trace),
                        LISTING=f"{SELECTED}: test" if listing is None else listing,
-                       OUTPUT=output, STATUS=str(status), NATIVE_LIFECYCLE_CLEANUP_OWNER="native_conformance_outer_v1")
+                       OUTPUT=output, STATUS=str(status), NATIVE_LIFECYCLE_CLEANUP_OWNER="native_conformance_outer_v1",
+                       PADDING=str(padding))
             began = int(time.time())
             result = subprocess.run([str(ROOT / "scripts/run-exact-native-test.sh"), TARGET, TEST],
                                     env=env, capture_output=True, text=True, timeout=10, check=False)
@@ -166,6 +168,55 @@ else:
 
     def source(self):
         return re.sub(r"\s+", " ", (ROOT / "src/native_shm_size_tests.rs").read_text())
+
+    def test_start_projects_only_the_exact_failed_request(self):
+        prefix = "DOCKERLENS_NATIVE_CHECK: shm_size_seed\n"
+        marker = "DOCKERLENS_NATIVE_SHM_START: case=one_mib_plus_byte role=rendered status=500 reason=resource_unavailable"
+        window = " begin_monotonic_us=1000 end_monotonic_us=1050"
+        panic = (f"\nthread '{SELECTED}' (456) panicked at src/native_shm_size_tests.rs:123:9:\n"
+                 "shm START requires HTTP 204\n"
+                 "DOCKERLENS_NATIVE_CHECK: shm_size_cleanup\nPRIVATE_SHM_CANARY\n" + FAILED)
+        for line in (marker, marker.replace("500 reason=resource_unavailable", "418 reason=unknown")):
+            result = self.wrapper(prefix + line + "\n" + panic, 101)[0]
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(line, result.stderr.splitlines())
+            self.assertNotIn("PRIVATE_SHM_CANARY", result.stdout + result.stderr)
+
+        for output, status, padding in (
+            (prefix + marker + "\n" + marker + "\n" + panic, 101, 0),
+            (prefix.replace("seed", "effects") + marker + "\n" + panic, 101, 0),
+            (prefix + marker.replace("500", "204") + "\n" + panic, 101, 0),
+            (prefix + marker.replace("500", "301") + "\n" + panic, 101, 0),
+            (prefix + marker.replace("500", "600") + "\n" + panic, 101, 0),
+            (prefix + marker.replace("500", "65535") + "\n" + panic, 101, 0),
+            (prefix + marker.replace("rendered", "render<NUL>ed") + "\n" + panic, 101, 0),
+            (prefix + marker + "\n" + panic.replace("HTTP 204", "different"), 101, 0),
+            (prefix + marker + "\n" + panic.replace(SELECTED, "other_test"), 101, 0),
+            (prefix + marker + " PRIVATE_SHM_CANARY\n" + panic, 101, 0),
+            (prefix + marker + "\n" + panic, 124, 0),
+            (prefix + marker + "\n" + panic, 101, 1_048_576),
+            (prefix + marker + window + "\n" + panic, 101, 0),
+            (prefix + marker + "\nPRIVATE_SHM_CANARY" + panic, 101, 0),
+        ):
+            result = self.wrapper(output, status, padding=padding)[0]
+            self.assertEqual(result.returncode, 1)
+            for value in ("DOCKERLENS_NATIVE_SHM_START", "PRIVATE_SHM_CANARY", "null byte"):
+                self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_direct_idle_command_keeps_one_start_on_the_same_owned_id(self):
+        source = self.source()
+        for text in ('const SHM_COMMAND: [&str; 2] = ["sleep", "180"]', 'args.extend(SHM_COMMAND.map(String::from))',
+                     'command: ImageCommand::Exec( SHM_COMMAND',
+                     '"Cmd":["sleep","180"]', 'value["Config"]["Cmd"] == json!(SHM_COMMAND)',
+                     'value["Path"] == "sleep" && value["Args"] == json!(["180"])'):
+            self.assertIn(text, source)
+        start = source.split("fn start_shm(", 1)[1].split("#[test]", 1)[0]
+        self.assertIn('let id = run.ids[index].as_deref().unwrap()', start)
+        self.assertIn('format!("/v{}/containers/{id}/start", run.api)', start)
+        self.assertEqual(start.count('run.api_with_error_body("POST", &path, None, false,'), 1)
+        self.assertIn('assert!(status == 204, "shm START requires HTTP 204")', start)
+        self.assertIn('catch_unwind(std::panic::AssertUnwindSafe(||', source)
+        self.assertIn('start_shm(&run, index); let configured = configured_shm', source)
 
     def test_finite_cases_use_borrowed_eight_slot_ownership_and_once_only_cleanup(self):
         source = self.source()
@@ -277,7 +328,8 @@ else:
         markers = re.findall(r'eprintln!\("([^"]*)"\)', source)
         self.assertEqual(set(markers), {"DOCKERLENS_NATIVE_CHECK: shm_size_" + step
                                       for step in ("context", "seed", "effects", "capture", "cleanup", "proof")})
-        self.assertEqual(source.count('eprintln!('), len(markers))
+        self.assertEqual(source.count('eprintln!('), len(markers) + 1)
+        self.assertIn('"DOCKERLENS_NATIVE_SHM_START: case={case} role={role} status={status} reason={reason}"', source)
         self.assertNotIn('TargetCapabilityCatalog', source)
         self.assertIn('fn shm_measurement_refuses_partial_malformed_and_overflowing_effects()', source)
         reader = (ROOT / "scripts/native_shm_size_proof.py").read_text()

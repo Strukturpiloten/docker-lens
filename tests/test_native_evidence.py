@@ -256,7 +256,8 @@ class NativeEvidenceTests(unittest.TestCase):
                                      "entrypoint_clear_inherited_cmd_outcomes",
                                      "pids_native_source_outcomes", "pids_native_source_projection",
                                      "lifecycle_source_projection", "current_native_lane_group_names",
-                                     "current_native_lane_manifest"})
+                                     "current_native_lane_manifest", "device_mapping_read_source",
+                                     "device_mapping_refusal_source"})
         unchanged = copy.deepcopy(schema)
         for name in ("identity_probes", "identity_container_proof", "native_identity_proof",
                      "identity_container_v2", "identity_case_v2", "native_identity_proof_v2",
@@ -267,7 +268,8 @@ class NativeEvidenceTests(unittest.TestCase):
                      "entrypoint_clear_inherited_cmd_outcomes",
                      "pids_native_source_outcomes", "pids_native_source_projection",
                      "lifecycle_source_projection", "current_native_lane_group_names",
-                     "current_native_lane_manifest"):
+                     "current_native_lane_manifest", "device_mapping_read_source",
+                     "device_mapping_refusal_source"):
             del unchanged["$defs"][name]
         # Preserve the exact historical #74 root projection: later vocabulary
         # additions do not rewrite historical envelope bytes or admission.
