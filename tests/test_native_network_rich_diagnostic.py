@@ -31,6 +31,8 @@ DNS_START = "DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns"
 DNS_STAGE = DNS_START + "_cli_resolver"
 DNS_CHILD = "DOCKERLENS_NATIVE_DNS_CHILD:"
 DNS_PEER = "DOCKERLENS_NATIVE_DNS_PEER:"
+DNS_TRANSPORT = "DOCKERLENS_NATIVE_DNS_TRANSPORT:"
+DNS_DAEMON = "DOCKERLENS_NATIVE_DNS_DAEMON:"
 DNS_CAUSE = "DOCKERLENS_NATIVE_DNS_CAUSE:"
 DNS_DIAG = (
     "DOCKERLENS_NATIVE_DNS_DIAG: peer=ready resolver=embedded_plain default_a=fail "
@@ -100,7 +102,7 @@ class RichNetworkDiagnosticTests(unittest.TestCase):
 
     def replay(
         self, data, *, name=NAME, status=101, required=(), source=ROOT, timeout=15,
-        families=(PRIMARY, CLEANUP),
+        families=(PRIMARY, CLEANUP), context=None,
     ):
         with tempfile.TemporaryDirectory() as temporary:
             scratch = Path(temporary)
@@ -129,6 +131,8 @@ else:
                 RICH_CONTROL_RAW=str(raw),
                 RICH_CONTROL_STATUS=str(status),
             )
+            if context is not None:
+                env.update(context)
             result = subprocess.run(
                 [source / "scripts/run-exact-native-test.sh", "native_network", name],
                 cwd=source,
@@ -177,6 +181,64 @@ else:
                                     families=(DNS_CAUSE, DNS_CHILD, DNS_PEER)),
                         [cause, child, peer],
                     )
+
+    def test_dns_transport_keeps_original_refusal_and_cleanup(self):
+        scope = {
+            "NATIVE_OUTER_ENGINE": "docker",
+            "NATIVE_LANE": "debian11-rootless",
+            "NATIVE_DOCKER_PACKAGE": "20.10.5+dfsg1-1+deb11u2",
+        }
+        source = (ROOT / "src/native_network_tests.rs").read_text().splitlines()
+        failure = next(i for i, line in enumerate(source) if "edge_dns_outcome.is_ok()," in line)
+        child = (
+            f"{DNS_CHILD} stage=cli_resolver termination=exit status=1 capture=complete "
+            "phase=unknown class=read_refused"
+        )
+        cause = f"{DNS_CAUSE} cause=read_refused"
+        peer = f"{DNS_PEER} dotted_a=read_refused"
+        panic_row = panic("native_network_tests", failure)
+        payload = "edge-side peer must resolve edge-only alias to its inspected IPv4"
+        def body(*extra):
+            return [DNS_START, DNS_STAGE, child, *extra, peer, DNS_DIAG, cause, "",
+                    panic_row, payload, PRIVATE, DNS_CLEANUP]
+
+        families = (DNS_CAUSE, DNS_CHILD, DNS_PEER, DNS_TRANSPORT, DNS_DAEMON)
+        required = (DNS_STAGE, DNS_CLEANUP, DNS_DIAG, FAILURE)
+        journal = f"{DNS_DAEMON} peer=diagnostic startup=udp_bind"
+        no_server = f"{DNS_PEER} dotted_a=no_server"
+        for captured in (True, False):
+            with self.subTest(captured=captured, journal=True):
+                raw = transcript(body(journal), captured=captured)
+                self.assertEqual(self.replay(raw, required=required, families=families, context=scope),
+                                 [cause, child, peer])
+                self.assertEqual(
+                    self.replay(raw.replace(peer, no_server), required=required,
+                                families=families, context=scope),
+                    [cause, child, no_server, journal],
+                )
+        for captured in (True, False):
+            for outcome in ("no_udp_listener", "direct_a_match", "inconclusive"):
+                with self.subTest(captured=captured, outcome=outcome):
+                    observation = f"{DNS_TRANSPORT} peer=diagnostic result={outcome}"
+                    raw = transcript(body(observation), captured=captured)
+                    self.assertEqual(self.replay(raw, required=required, families=families,
+                                                 context=scope), [cause, child, peer, observation])
+        typed = f"{DNS_TRANSPORT} peer=diagnostic result=direct_a_match"
+        raw = transcript(body(typed), captured=False)
+        cases = {
+            "duplicate": (raw.replace(typed, f"{typed}\n{typed}"), scope),
+            "displaced": (raw.replace(typed + "\n", "").replace(PRIVATE, f"{typed}\n{PRIVATE}"), scope),
+            "unowned_site": (raw.replace(panic_row, panic("native_network_tests", failure + 1)), scope),
+            "non_refused_peer": (raw.replace(peer, f"{DNS_PEER} dotted_a=no_server"), scope),
+            "foreign_lane": (raw, {**scope, "NATIVE_LANE": "debian11-rootful"}),
+            "raw_value": (raw.replace(typed, typed + f" {PRIVATE}"), scope),
+        }
+        for name, (sample, context) in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.replay(sample, required=required, families=families, context=context),
+                    [cause, child, f"{DNS_PEER} dotted_a=no_server" if name == "non_refused_peer" else peer],
+                )
 
     def test_dns_child_class_does_not_depend_on_the_optional_return(self):
         families = (DNS_CAUSE, DNS_CHILD, DNS_PEER)

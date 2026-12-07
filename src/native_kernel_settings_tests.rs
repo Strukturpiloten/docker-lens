@@ -1060,7 +1060,7 @@ fn live_kernel_settings_match_engine() {
             eprintln!("DOCKERLENS_NATIVE_CHECK: kernel_settings_effects");
             for index in batch.clone() {
                 create_kernel_fixture(&mut run, index);
-                start(&run, index);
+                start_kernel_fixture(&run, index);
                 let state = configured(&run, index, &image);
                 let observed = effect(&run, index);
                 assert!(
@@ -1237,6 +1237,15 @@ fn live_kernel_settings_match_engine() {
         "cleanup":{"containers":"absent","rounds":2,"outstanding":0,"uncertain":false}});
     eprintln!("DOCKERLENS_NATIVE_CHECK: kernel_settings_proof");
     target.publish_before(&proof, final_cutoff);
+}
+
+fn start_kernel_fixture(run: &HealthRun, index: usize) {
+    let _scope = start_observation::KernelStart::for_owner(
+        std::ptr::from_ref(run).addr(),
+        index,
+        CASES[index / 2].0,
+    );
+    start(run, index);
 }
 
 #[test]

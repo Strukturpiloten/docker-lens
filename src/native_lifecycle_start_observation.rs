@@ -3,7 +3,78 @@
 use super::supplementary_diagnostic::HttpError;
 use serde::Deserializer;
 use serde::de::{Error, MapAccess, Visitor};
+use std::cell::Cell;
 use std::fmt;
+use std::io::Write;
+
+#[derive(Clone, Copy)]
+struct KernelScope {
+    owner: usize,
+    index: usize,
+    case: &'static str,
+    observed: bool,
+}
+
+thread_local! {
+    static KERNEL: Cell<Option<KernelScope>> = const { Cell::new(None) };
+}
+
+pub(super) struct KernelStart;
+
+impl KernelStart {
+    // The kernel caller enters only after its original create/bind has verified
+    // the exact ID/name/run/image reference. The scope lasts ONE original START.
+    pub(super) fn for_owner(owner: usize, index: usize, case: &'static str) -> Self {
+        KERNEL.with(|slot| {
+            assert!(slot.get().is_none(), "one original kernel START scope");
+            slot.set(Some(KernelScope {
+                owner,
+                index,
+                case,
+                observed: false,
+            }));
+        });
+        Self
+    }
+}
+
+impl Drop for KernelStart {
+    fn drop(&mut self) {
+        KERNEL.with(|slot| slot.set(None));
+    }
+}
+
+pub(super) fn http_scope(owner: usize, index: usize) -> bool {
+    super::supplementary_diagnostic::http_scope(owner, index)
+        || KERNEL.with(|slot| {
+            slot.get().is_some_and(|scope| {
+                scope.owner == owner && scope.index == index && !scope.observed
+            })
+        })
+}
+
+pub(super) fn observe_http_start(owner: usize, index: usize, status: u16, error: HttpError) {
+    // The original supplementary observation and output are unchanged.
+    super::supplementary_diagnostic::observe_http_start(owner, index, status, error);
+    if status == 204 {
+        return;
+    }
+    KERNEL.with(|slot| {
+        let Some(mut scope) = slot.get() else { return };
+        if scope.owner != owner || scope.index != index || scope.observed { return; }
+        scope.observed = true;
+        slot.set(Some(scope));
+        let case = scope.case;
+        let role = if index.is_multiple_of(2) { "oracle" } else { "rendered" };
+        // Core attribution is independent of optional response classification.
+        // No ID, request/error bytes or user payload are retained or printed.
+        let _ = writeln!(std::io::stderr(), "DOCKERLENS_NATIVE_KERNEL_START: slot={index} case={case} role={role} op=start expected=204 actual={status}");
+        let class = if error.class == "unavailable" { "unclassified" } else { error.class };
+        let reason = if error.reason == "unavailable" { "unclassified" } else { error.reason };
+        let envelope = error.envelope;
+        let _ = writeln!(std::io::stderr(), "DOCKERLENS_NATIVE_KERNEL_START_DETAIL: slot={index} case={case} role={role} op=start expected=204 actual={status} envelope={envelope} class={class} reason={reason}");
+    });
+}
 
 struct Message;
 
@@ -133,6 +204,30 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn kernel_start_scope_is_once_owned_and_cleared_on_success_or_unwind() {
+        let error = HttpError::unavailable("empty");
+        let scope = KernelStart::for_owner(71, 13, "forward_one_only");
+        assert!(http_scope(71, 13));
+        assert!(!http_scope(72, 13) && !http_scope(71, 12));
+        observe_http_start(72, 13, 500, error);
+        observe_http_start(71, 12, 500, error);
+        observe_http_start(71, 13, 204, error);
+        assert!(http_scope(71, 13));
+        observe_http_start(71, 13, 500, error);
+        assert!(!http_scope(71, 13), "same operation cannot emit twice");
+        drop(scope);
+        assert!(!http_scope(71, 13));
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _scope = KernelStart::for_owner(71, 0, "omitted");
+                panic!("original work failure");
+            })
+            .is_err()
+        );
+        assert!(!http_scope(71, 0), "no scope survives into cleanup");
+    }
 
     struct SocketDirectory(std::path::PathBuf);
     impl Drop for SocketDirectory {

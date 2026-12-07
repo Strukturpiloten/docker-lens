@@ -1056,12 +1056,12 @@ fn start(run: &HealthRun, index: usize) {
     let mut error = supplementary_diagnostic::HttpError::unavailable("not_error_status");
     let status = run
         .api_with_error_body("POST", &path, None, false, |body| {
-            if supplementary_diagnostic::http_scope(owner, index) {
+            if start_observation::http_scope(owner, index) {
                 error = start_observation::classify(body);
             }
         })
         .0;
-    supplementary_diagnostic::observe_http_start(owner, index, status, error);
+    start_observation::observe_http_start(owner, index, status, error);
     assert_eq!(status, 204);
 }
 

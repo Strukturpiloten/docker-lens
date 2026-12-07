@@ -654,13 +654,21 @@ exit "$STATUS"
 
     def test_constructor_io_projects_only_closed_paired_phase_and_kind_on_failure(self):
         general = SETUP_REFUSAL + "pids-read"
-        for phase in ("ready", "bind", "confirm"):
-            for kind in ("reset", "not_connected", "bad_descriptor", "invalid_argument",
-                         "permission_denied", "resource", "other"):
-                detail = IO_DETAIL + f" phase={phase} kind={kind}"
+        cases = [(phase, kind) for phase in ("ready", "bind", "confirm")
+                 for kind in ("reset", "not_connected", "bad_descriptor", "invalid_argument",
+                              "permission_denied", "resource", "other")]
+
+        def invoke(case):
+            phase, kind = case
+            detail = IO_DETAIL + f" phase={phase} kind={kind}"
+            self.assertLessEqual(len(detail.encode("ascii")), 64)
+            return self.wrapper(detail + "\n" + general + "\n" + detail + "\n" + general, status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (phase, kind), take in results:
                 with self.subTest(phase=phase, kind=kind):
-                    self.assertLessEqual(len(detail.encode("ascii")), 64)
-                    result, _ = self.wrapper(detail + "\n" + general + "\n" + detail + "\n" + general, status=101)
+                    detail = IO_DETAIL + f" phase={phase} kind={kind}"
+                    result, _ = take()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stderr.count((general + "\n").encode()), 1)
                     self.assertEqual(result.stderr.count((detail + "\n").encode()), 1)
@@ -688,13 +696,14 @@ exit "$STATUS"
                    SETUP_REFUSAL + "unclassified\n" + detail,
                    general + "\n" + SETUP_REFUSAL + "pids-outer\n" + detail]
         outputs.extend(general + "\n" + bad for bad in bad_details)
-        for output in outputs:
-            with self.subTest(length=len(output)):
-                result, _ = self.wrapper(output, status=101)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn(IO_DETAIL.encode(), result.stdout + result.stderr)
-                self.assertNotIn(b"PRIVATE_PIDS_CANARY", result.stdout + result.stderr)
-                self.assertIn(b"(exit 101)", result.stderr)
+        with ordered_case_calls(self, outputs, lambda output: self.wrapper(output, status=101)) as results:
+            for output, take in results:
+                with self.subTest(length=len(output)):
+                    result, _ = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn(IO_DETAIL.encode(), result.stdout + result.stderr)
+                    self.assertNotIn(b"PRIVATE_PIDS_CANARY", result.stdout + result.stderr)
+                    self.assertIn(b"(exit 101)", result.stderr)
         for target, name in [("native_pids", "other_pids_test"), ("native_nofile", "other_test")]:
             result, _ = self.wrapper(general + "\n" + detail, status=101, target=target, test_name=name)
             self.assertNotIn(IO_DETAIL.encode(), result.stdout + result.stderr)
@@ -784,16 +793,20 @@ exit "$STATUS"
     def test_startup_projects_only_triple_paired_finite_records(self):
         general = SETUP_REFUSAL + "pids-read"
         detail = IO_DETAIL + " phase=ready kind=reset"
-        for site in ("s_fd0", "w_parent_uid"):
-            for kind in ("guard", "no_api", "import", "bad_arg", "denied", "missing",
-                         "unsupported", "resource", "io", "cancelled", "other"):
-                startup = STARTUP_REFUSAL + f" s={site} k={kind}"
-                result, _ = self.wrapper(startup + "\n" + detail + "\n" + general + "\n" + startup, status=101)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stderr.count((startup + "\n").encode()), 1)
-                self.assertEqual(result.stderr.count((general + "\n").encode()), 1)
-                self.assertEqual(result.stderr.count((detail + "\n").encode()), 1)
-                self.assertIn(b"(exit 101)", result.stderr)
+        cases = [STARTUP_REFUSAL + f" s={site} k={kind}"
+                 for site in ("s_fd0", "w_parent_uid")
+                 for kind in ("guard", "no_api", "import", "bad_arg", "denied", "missing",
+                              "unsupported", "resource", "io", "cancelled", "other")]
+        with ordered_case_calls(self, cases, lambda startup: self.wrapper(
+                startup + "\n" + detail + "\n" + general + "\n" + startup, status=101)) as results:
+            for startup, take in results:
+                with self.subTest(startup=startup):
+                    result, _ = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stderr.count((startup + "\n").encode()), 1)
+                    self.assertEqual(result.stderr.count((general + "\n").encode()), 1)
+                    self.assertEqual(result.stderr.count((detail + "\n").encode()), 1)
+                    self.assertIn(b"(exit 101)", result.stderr)
         startup = STARTUP_REFUSAL + " s=w_parent_uid k=guard"
         for prefix in ("", general, detail, SETUP_REFUSAL + "pids-eof\n" + detail,
                        general + "\n" + IO_DETAIL + " phase=bind kind=reset",
@@ -834,11 +847,20 @@ exit "$STATUS"
     def test_any_startup_prefix_contradicts_success_before_companion_or_registry_validation(self):
         success = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;"
         evidence = "DOCKERLENS_NATIVE_CHECK: pids_evidence"
-        for startup in (STARTUP_REFUSAL, STARTUP_REFUSAL + " PRIVATE_CANARY",
-                        STARTUP_REFUSAL + " s=w_parent_uid k=guard"):
-            for status, positive in ((0, ""), (0, success), (0, evidence), (101, success), (101, evidence)):
-                for output in (startup + "\n" + positive, positive + "\n" + startup):
-                    result, _ = self.wrapper(output, status=status, registry=b"")
+        cases = [(startup, status, positive, output)
+                 for startup in (STARTUP_REFUSAL, STARTUP_REFUSAL + " PRIVATE_CANARY",
+                                 STARTUP_REFUSAL + " s=w_parent_uid k=guard")
+                 for status, positive in ((0, ""), (0, success), (0, evidence), (101, success), (101, evidence))
+                 for output in (startup + "\n" + positive, positive + "\n" + startup)]
+
+        def invoke(case):
+            _, status, _, output = case
+            return self.wrapper(output, status=status, registry=b"")
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (startup, status, positive, _), take in results:
+                with self.subTest(startup=startup, status=status, positive=positive):
+                    result, _ = take()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertNotIn(STARTUP_REFUSAL.encode(), result.stdout + result.stderr)
                     self.assertNotIn(b"PRIVATE_CANARY", result.stdout + result.stderr)
@@ -908,10 +930,14 @@ exit "$STATUS"
         startup = STARTUP_REFUSAL + " s=w_parent_uid k=guard"
         success = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;"
         evidence = "DOCKERLENS_NATIVE_CHECK: pids_evidence"
-        for diagnostic in (detail, detail + " PRIVATE_EOF_CANARY", general + "\n" + detail + "\n" + startup):
-            for status, positive in ((0, ""), (0, success), (101, success), (101, evidence)):
-                for output in (diagnostic + "\n" + positive, positive + "\n" + diagnostic):
-                    result, _ = self.wrapper(output, status=status)
+        cases = [(diagnostic, status, positive, output)
+                 for diagnostic in (detail, detail + " PRIVATE_EOF_CANARY", general + "\n" + detail + "\n" + startup)
+                 for status, positive in ((0, ""), (0, success), (101, success), (101, evidence))
+                 for output in (diagnostic + "\n" + positive, positive + "\n" + diagnostic)]
+        with ordered_case_calls(self, cases, lambda case: self.wrapper(case[3], status=case[1])) as results:
+            for (diagnostic, status, positive, _), take in results:
+                with self.subTest(diagnostic=diagnostic, status=status, positive=positive):
+                    result, _ = take()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertNotIn(IO_DETAIL.encode(), result.stdout + result.stderr)
                     self.assertNotIn(STARTUP_REFUSAL.encode(), result.stdout + result.stderr)
@@ -998,12 +1024,21 @@ exit "$STATUS"
         records = self.type_detail_forms()
         self.assertEqual(len(set(records)) + len(self.host_pairs()), 241)
         self.assertLessEqual(max(len(record + "\n") for record in records), 72)
-        for code, kind in (("pids-eof", "eof"), ("pids-read", "reset")):
+        cases = [(code, kind, record)
+                 for code, kind in (("pids-eof", "eof"), ("pids-read", "reset"))
+                 for record in records]
+
+        def invoke(case):
+            code, kind, record = case
             prefix = SETUP_REFUSAL + code + "\n" + IO_DETAIL + f" phase=bind kind={kind}\n"
-            for record in records:
-                result, _ = self.wrapper(prefix + record + "\n" + record + "\n", status=101)
-                self.assertEqual(result.stderr.count((record + "\n").encode()), 1)
-                self.assertNotEqual(result.returncode, 0)
+            return self.wrapper(prefix + record + "\n" + record + "\n", status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (code, kind, record), take in results:
+                with self.subTest(code=code, kind=kind, record=record):
+                    result, _ = take()
+                    self.assertEqual(result.stderr.count((record + "\n").encode()), 1)
+                    self.assertNotEqual(result.returncode, 0)
         valid = records[0] + "\n"
         bad = [valid.rstrip("\n"), valid.replace(" d=", "  d="), valid.replace("d=o_time", "d=PRIVATE"),
             valid.replace("w_gv_type", "w_gv_files"), valid.replace("unclassified", "ENOENT"),
@@ -1189,19 +1224,22 @@ exit "$STATUS"
             self.assertNotIn(BIND_OBSERVATION.encode(), result.stdout + result.stderr)
 
     def test_bind_and_start_conflicts_suppress_both_sites_before_phase_selection(self):
-        for code, detail in (("pids-eof", "phase=bind kind=eof"), ("pids-read", "phase=bind kind=reset"),
-                             ("pids-eof", "phase=ready kind=eof"), ("pids-read", "phase=ready kind=reset")):
-            general, io = SETUP_REFUSAL + code, IO_DETAIL + " " + detail
-            for bind in (BIND_OBSERVATION + " s=w_endpoint", BIND_OBSERVATION + " PRIVATE_BIND_CANARY"):
-                for start in (STARTUP_REFUSAL + " s=w_parent_uid k=guard", STARTUP_REFUSAL + " PRIVATE_BIND_CANARY"):
-                    for records in (bind + "\n" + start, start + "\n" + bind):
-                        result, _ = self.wrapper(general + "\n" + io + "\n" + records, status=101)
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertNotIn(BIND_OBSERVATION.encode(), result.stdout + result.stderr)
-                        self.assertNotIn(STARTUP_REFUSAL.encode(), result.stdout + result.stderr)
-                        self.assertNotIn(b"PRIVATE_BIND_CANARY", result.stdout + result.stderr)
-                        self.assertIn((general + "\n").encode(), result.stderr)
-                        self.assertIn((io + "\n").encode(), result.stderr)
+        cases = [(SETUP_REFUSAL + code, IO_DETAIL + " " + detail, records)
+                 for code, detail in (("pids-eof", "phase=bind kind=eof"), ("pids-read", "phase=bind kind=reset"),
+                                      ("pids-eof", "phase=ready kind=eof"), ("pids-read", "phase=ready kind=reset"))
+                 for bind in (BIND_OBSERVATION + " s=w_endpoint", BIND_OBSERVATION + " PRIVATE_BIND_CANARY")
+                 for start in (STARTUP_REFUSAL + " s=w_parent_uid k=guard", STARTUP_REFUSAL + " PRIVATE_BIND_CANARY")
+                 for records in (bind + "\n" + start, start + "\n" + bind)]
+        with ordered_case_calls(self, cases, lambda case: self.wrapper("\n".join(case), status=101)) as results:
+            for (general, io, records), take in results:
+                with self.subTest(general=general, io=io, records=records):
+                    result, _ = take()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn(BIND_OBSERVATION.encode(), result.stdout + result.stderr)
+                    self.assertNotIn(STARTUP_REFUSAL.encode(), result.stdout + result.stderr)
+                    self.assertNotIn(b"PRIVATE_BIND_CANARY", result.stdout + result.stderr)
+                    self.assertIn((general + "\n").encode(), result.stderr)
+                    self.assertIn((io + "\n").encode(), result.stderr)
 
     def test_bind_unknown_kind_suffix_private_nul_and_overflow_are_unobserved(self):
         companions = SETUP_REFUSAL + "pids-eof\n" + IO_DETAIL + " phase=bind kind=eof\n"
@@ -1220,11 +1258,20 @@ exit "$STATUS"
     def test_any_bind_prefix_taints_positive_results_even_without_companions(self):
         success = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;"
         evidence = "DOCKERLENS_NATIVE_CHECK: pids_evidence"
-        for record in (BIND_OBSERVATION, BIND_OBSERVATION + " PRIVATE_BIND_CANARY",
-                       BIND_OBSERVATION + " s=w_endpoint"):
-            for status, positive in ((0, ""), (0, success), (0, evidence), (101, success), (101, evidence)):
-                for output in (record + "\n" + positive, positive + "\n" + record):
-                    result, _ = self.wrapper(output, status=status, registry=b"")
+        cases = [(record, status, positive, output)
+                 for record in (BIND_OBSERVATION, BIND_OBSERVATION + " PRIVATE_BIND_CANARY",
+                                BIND_OBSERVATION + " s=w_endpoint")
+                 for status, positive in ((0, ""), (0, success), (0, evidence), (101, success), (101, evidence))
+                 for output in (record + "\n" + positive, positive + "\n" + record)]
+
+        def invoke(case):
+            _, status, _, output = case
+            return self.wrapper(output, status=status, registry=b"")
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (record, status, positive, _), take in results:
+                with self.subTest(record=record, status=status, positive=positive):
+                    result, _ = take()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertNotIn(BIND_OBSERVATION.encode(), result.stdout + result.stderr)
                     self.assertNotIn(b"PRIVATE_BIND_CANARY", result.stdout + result.stderr)

@@ -85,6 +85,7 @@ exact_logging=0
 exact_command_clear=0
 exact_shm_size=0
 exact_supplementary=0
+exact_kernel_start=0
 exact_hostname=0
 exact_network_rich=0
 capture_directory=
@@ -109,7 +110,8 @@ if [[ $target == native_pids && $test_name == live_pids_limits_and_effects_match
 fi
 if [[ $target == native_nofile ]]; then exact_nofile=1; fi
 if [[ $target == native_supplementary_groups ]]; then exact_supplementary=1; fi
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging || exact_command_clear || exact_hostname || exact_network_rich || exact_shm_size || exact_supplementary )) ||
+if [[ $target == native_kernel_settings && $test_name == live_kernel_settings_match_engine ]]; then exact_kernel_start=1; fi
+if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging || exact_command_clear || exact_hostname || exact_network_rich || exact_shm_size || exact_supplementary || exact_kernel_start )) ||
    [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
   capture_directory=$(mktemp -d 2>/dev/null) || {
     echo "required native test private capture unavailable" >&2
@@ -239,7 +241,7 @@ run_exact_native() {
   if [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
     export NATIVE_TARGET_HEALTH_DEADLINE_EPOCH=$run_deadline_epoch
   fi
-  if (( exact_pids || exact_supplementary )); then
+  if (( exact_pids || exact_supplementary || exact_kernel_start )); then
     # Keep libtest markers, panic hooks and direct owner writes in order in the
     # same bounded private capture. Libtest otherwise buffers only some writes.
     export RUST_TEST_NOCAPTURE=1
@@ -1120,17 +1122,27 @@ if child is not None:
                     or passed and outcome == b"unknown"):
                 print(peer.decode())
                 daemon_family = b"DOCKERLENS_NATIVE_DNS_DAEMON"
+                transport_family = b"DOCKERLENS_NATIVE_DNS_TRANSPORT"
                 daemon_rows = [(i, line) for i, line in enumerate(lines) if daemon_family in line]
-                if failed_a and len(daemon_rows) == 1:
-                    daemon_at, daemon = daemon_rows[0]
-                    tail = [line for line in lines[returned + 1:panic] if line]
-                    if (children[0][0] + 1 == daemon_at == peer_at - 1
+                transport_rows = [(i, line) for i, line in enumerate(lines) if transport_family in line]
+                tail = [line for line in lines[returned + 1:panic] if line]
+                def exact_peer_detail(rows, pattern):
+                    if len(rows) != 1:
+                        return
+                    at, line = rows[0]
+                    if (children[0][0] + 1 == at == peer_at - 1
                             and (not tail or (joined_resolver and tail == [detail]))
-                            and re.fullmatch(daemon_family + rb": peer=diagnostic startup="
-                                             rb"(resolver_file|namespace_setup|udp_bind|tcp_bind|redirect_setup"
-                                             rb"|startup_error|unobserved|unavailable)", daemon)
-                            and exact_daemon_failure()):
-                        print(daemon.decode())
+                            and re.fullmatch(pattern, line) and exact_daemon_failure()):
+                        print(line.decode())
+                if failed_a:
+                    if outcome == b"read_refused":
+                        if not daemon_rows:
+                            exact_peer_detail(transport_rows, transport_family + rb": peer=diagnostic result="
+                                              rb"(no_udp_listener|direct_a_match|inconclusive)")
+                    elif not transport_rows:
+                        exact_peer_detail(daemon_rows, daemon_family + rb": peer=diagnostic startup="
+                                          rb"(resolver_file|namespace_setup|udp_bind|tcp_bind|redirect_setup"
+                                          rb"|startup_error|unobserved|unavailable)")
 ' "$dns_diag_pattern" "$script_dir/../src" 2>/dev/null) || edge_dns_causal=
 fi
 inner_topology_diag=
@@ -1274,6 +1286,10 @@ fi
 supplementary_stage=
 if [[ $target == native_supplementary_groups ]] && (( !raw_capture_invalid && !foreign_family )); then
   supplementary_stage=$(python3 -I "$script_dir/native_supplementary_diagnostic.py" "$capture_directory/run.raw" "$selected" "$original_run_status" 2>/dev/null) || supplementary_stage=
+fi
+kernel_start=
+if (( exact_kernel_start && !raw_capture_invalid && !foreign_family )); then
+  kernel_start=$(python3 -I "$script_dir/native_kernel_start_diagnostic.py" "$capture_directory/run.raw" "$selected" "$original_run_status" 2>/dev/null) || kernel_start=
 fi
 stop_signal_stage=
 stop_signal_lifecycle=
@@ -1653,6 +1669,7 @@ if (( run_status != 0 )); then
   if [[ -n $command_clear_child ]]; then echo "$command_clear_child" >&2; fi
   if [[ -n $shm_start ]]; then echo "$shm_start" >&2; fi
   if [[ -n $supplementary_stage ]]; then echo "$supplementary_stage" >&2; fi
+  if [[ -n $kernel_start ]]; then echo "$kernel_start" >&2; fi
   if [[ -n $panic_site ]]; then echo "$panic_site" >&2; fi
   if [[ -n $summary ]]; then
     echo "$summary" >&2

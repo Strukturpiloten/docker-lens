@@ -1,5 +1,29 @@
 # No-new-privileges and IPv4 forwarding source proof
 
+## Original failed START attribution
+
+Invocation 26 scopes each original START only after the existing exact created
+ID/name/run/image-reference binding. A failed parsed HTTP status retains its
+actual zero-based slot, case, role, operation and required 204. The existing
+bounded error-body callback and classifier supply optional closed envelope,
+class and reason fields from that same response. Unknown, absent or malformed
+messages remain explicitly unclassified; text categories are observations of
+the response, not measured runtime causes or errno. No raw message, ID, argv or
+user payload is printed or retained by this diagnostic.
+
+The ordinary wrapper reads its original bounded, private raw capture and
+requires the exact selected one-test failure, first shared START assertion and
+payload, source line/column, complete libtest roster and original cohort phase
+chronology. Serial and parallel nocapture layouts are supported. Core attribution
+is independent of optional detail: missing, conflicting, malformed or misplaced
+detail yields unclassified without erasing a valid original status. Invalid core
+scope, chronology, duplicate core rows, truncated output or enclosing timeout
+refuse attribution while preserving the original native failure and cleanup.
+Success is silent. The one-call scope clears on success or unwind before cleanup.
+The diagnostic adds no Engine request, START retry, deadline or response budget;
+the 204 assertion, all effects, held cohorts and cleanup remain unchanged.
+Selector 25 keeps its existing precise output and exact shared assertion site.
+
 `kernel-settings-v2` is the current mandatory invocation 26. It retains
 the v1 diagonal controls and adds these separately authored CLI and renderer
 pairs, in order after the original three.

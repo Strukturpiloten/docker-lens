@@ -423,19 +423,21 @@ class PidsProofTests(unittest.TestCase):
             target = proof
             for component in path:
                 target = target[component]
-            target["PRIVATE_PIDS_CANARY"] = True
-            with self.assertRaises(ValueError, msg=str(path)):
-                reader.validate_pids_proof(proof, expected)
-            for key in target:
-                if key == "PRIVATE_PIDS_CANARY":
-                    continue
-                proof = deepcopy(original)
-                target = proof
-                for component in path:
-                    target = target[component]
-                del target[key]
-                with self.assertRaises(ValueError, msg=str((*path, key))):
-                    reader.validate_pids_proof(proof, expected)
+            fields = target.copy()
+            # Keep one isolated full proof per object, restoring exact field
+            # order after each mutation before validating the next original case.
+            for key in (None, *fields):
+                if key is None:
+                    target["PRIVATE_PIDS_CANARY"] = True
+                else:
+                    del target[key]
+                try:
+                    with self.assertRaises(ValueError, msg=str(path if key is None else (*path, key))):
+                        reader.validate_pids_proof(proof, expected)
+                finally:
+                    target.clear()
+                    target.update(fields)
+                self.assertEqual(proof, original, "proof validation must not contaminate the next case")
 
     def test_dynamic_ancestor_and_global_pairs_are_preserved_without_global_freeze(self):
         proof = fixture()

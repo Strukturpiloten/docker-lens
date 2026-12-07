@@ -52,6 +52,7 @@ const PROBES: [&str; 22] = [
 ];
 
 const DNS_CLI_HARD_LIMIT_SECS: u64 = 9;
+const DNS_PEER_OBSERVATION_SECS: u64 = 5;
 const EMBEDDED_DNS_SERVER: &str = "127.0.0.11";
 const BUSYBOX_DNS_NO_SERVER: &[u8] = b";; connection timed out; no servers could be reached\n\n";
 const BUSYBOX_DNS_READ_REFUSED: &[u8] = b"nslookup: read: Connection refused\n";
@@ -857,6 +858,7 @@ struct DnsDiagnostic {
     dotted_a: &'static str,
     dotted_a_response: Option<&'static str>,
     daemon_startup: Option<&'static str>,
+    peer_transport: Option<&'static str>,
     name_http: &'static str,
     ip_http: &'static str,
     edge_app: &'static str,
@@ -873,6 +875,7 @@ impl DnsDiagnostic {
             dotted_a: "unrun",
             dotted_a_response: None,
             daemon_startup: None,
+            peer_transport: None,
             name_http: "unrun",
             ip_http: "unrun",
             edge_app: "unrun",
@@ -884,6 +887,9 @@ impl DnsDiagnostic {
         // Every interpolated value is selected from the fixed categories below.
         if let Some(startup) = self.daemon_startup {
             eprintln!("DOCKERLENS_NATIVE_DNS_DAEMON: peer=diagnostic startup={startup}");
+        }
+        if let Some(result) = self.peer_transport {
+            eprintln!("DOCKERLENS_NATIVE_DNS_TRANSPORT: peer=diagnostic result={result}");
         }
         if let Some(response) = self.dotted_a_response {
             eprintln!("DOCKERLENS_NATIVE_DNS_PEER: dotted_a={response}");
@@ -4254,23 +4260,24 @@ fn dotted_a_response(result: &BoundedDnsCliOutput, expected: Ipv4Addr) -> &'stat
         (Some(1), BUSYBOX_DNS_NO_SERVER) => "datagram_seen_unverified",
         (Some(1), b"** server can't find edge-sentinel.: NXDOMAIN\n\n") => "nxdomain",
         (Some(1), b"** server can't find edge-sentinel.: REFUSED\n\n") => "refused",
-        (Some(0), answer) if result.success => {
-            let answer = answer
-                .strip_prefix(b"Non-authoritative answer:\n")
-                .unwrap_or(answer);
-            let address = answer
-                .strip_prefix(b"Name:\tedge-sentinel\nAddress: ")
-                .and_then(|bytes| bytes.strip_suffix(b"\n\n"))
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .and_then(|address| address.parse::<Ipv4Addr>().ok());
-            match address {
-                Some(address) if address == expected => "matched_a",
-                Some(_) => "mismatched_a",
-                None => "unknown",
-            }
-        }
+        (Some(0), answer) if result.success => match dotted_a_address(answer) {
+            Some(address) if address == expected => "matched_a",
+            Some(_) => "mismatched_a",
+            None => "unknown",
+        },
         _ => "unknown",
     }
+}
+
+fn dotted_a_address(answer: &[u8]) -> Option<Ipv4Addr> {
+    answer
+        .strip_prefix(b"Non-authoritative answer:\n")
+        .unwrap_or(answer)
+        .strip_prefix(b"Name:\tedge-sentinel\nAddress: ")?
+        .strip_suffix(b"\n\n")
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())?
+        .parse()
+        .ok()
 }
 
 fn exact_http_probe(args: &[&str], expected: &[u8]) -> &'static str {
@@ -4291,10 +4298,7 @@ fn unix_microseconds() -> Option<u64> {
         .ok()
 }
 
-fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
-    let Ok(outer) = std::env::var("NATIVE_OUTER_CONTAINER_ID") else {
-        return "unavailable";
-    };
+fn dns_peer_observation(args: &[&str], cap: usize) -> Option<Vec<u8>> {
     let timer = crate::native_outer_test_command::timeout_program();
     let mut command = if std::env::var("NATIVE_PODMAN_USE_SUDO").as_deref() == Ok("1") {
         let mut sudo = Command::new("sudo");
@@ -4306,30 +4310,38 @@ fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
     let result = command
         .args(["--signal=TERM", "--kill-after=1s", "4s"])
         .args(crate::native_outer_test_command::prefix())
-        .args([
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = result.ok()?;
+    // Close the pipe before waiting, including on an overflow or read failure.
+    let mut output = Vec::new();
+    let captured = child
+        .stdout
+        .take()
+        .is_some_and(|stream| stream.take(cap as u64).read_to_end(&mut output).is_ok());
+    (child.wait().is_ok_and(|status| status.success()) && captured && output.len() < cap)
+        .then_some(output)
+}
+
+fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
+    let Ok(outer) = std::env::var("NATIVE_OUTER_CONTAINER_ID") else {
+        return "unavailable";
+    };
+    let Some(output) = dns_peer_observation(
+        &[
             "dns-peer-journal",
             &outer,
             peer,
             &start.to_string(),
             &end.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = result else {
+        ],
+        32,
+    ) else {
         return "unavailable";
     };
-    // Only the closed bridge token can reach this pipe. Refuse even a valid
-    // token with a suffix, and reap the original timer on every branch.
-    let mut output = Vec::new();
-    let captured = child
-        .stdout
-        .take()
-        .is_some_and(|stream| stream.take(32).read_to_end(&mut output).is_ok());
-    if !child.wait().is_ok_and(|status| status.success()) || !captured {
-        return "unavailable";
-    }
     match output.as_slice() {
         b"resolver_file\n" => "resolver_file",
         b"namespace_setup\n" => "namespace_setup",
@@ -4340,6 +4352,176 @@ fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
         b"unobserved\n" => "unobserved",
         _ => "unavailable",
     }
+}
+
+// The pinned daemon binds its IPv4 resolver at 127.0.0.11 in the peer's
+// network namespace. The pinned guest architectures display it in little-endian
+// order in /proc/net/udp. Keep the table and any selected port inside the capture.
+const DNS_PEER_TRANSPORT_SCRIPT: &str = r#"
+set -eu
+set -o pipefail
+export LC_ALL=C
+held=$(head -c 8193 /proc/net/udp | awk '
+    # BusyBox RT retains the separator. A final unterminated record is an
+    # incomplete snapshot, even when all of its fields happen to parse.
+    RT != "\n" { exit 2 }
+    { size += length($0) + 1; if (size > 8192) exit 2 }
+    NR == 1 {
+        $1 = $1
+        if ($0 != "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops")
+            exit 2
+        next
+    }
+    NF != 13 || $1 !~ /^[0-9]+:$/ ||
+        $2 !~ /^[0-9A-F]{8}:[0-9A-F]{4}$/ ||
+        $3 !~ /^[0-9A-F]{8}:[0-9A-F]{4}$/ || $4 !~ /^[0-9A-F]{2}$/ ||
+        $5 !~ /^[0-9A-F]{8}:[0-9A-F]{8}$/ || $6 !~ /^[0-9A-F]{2}:[0-9A-F]{8}$/ ||
+        $7 !~ /^[0-9A-F]{8}$/ || $8 !~ /^[0-9]+$/ || $9 !~ /^[0-9]+$/ ||
+        $10 !~ /^[0-9]+$/ || $11 !~ /^[0-9]+$/ || $12 !~ /^[0-9A-Fa-f]{16}$/ ||
+        $13 !~ /^[0-9]+$/ { exit 2 }
+    substr($2, 1, 9) == "00000000:" { wildcard[substr($2, 10)] = 1 }
+    substr($2, 1, 9) == "0B00007F:" {
+        if (++count != 1 || $3 != "00000000:0000" || $4 != "07") exit 2
+        port = substr($2, 10)
+    }
+    END {
+        if (NR == 0 || wildcard["0035"] || (count == 1 && wildcard[port])) exit 2
+        if (count == 1) print port
+    }
+')
+if [ -z "$held" ]; then
+    printf 'none\n'
+    exit 0
+fi
+port=$((0x$held))
+[ "$port" -gt 0 ] && [ "$port" -ne 53 ] || exit 2
+printf '%s\n' "$port"
+exec nslookup -type=A -retry=1 -timeout=1 "-port=$port" edge-sentinel. 127.0.0.11 2>&1
+"#;
+
+fn dns_peer_transport(
+    outer: &str,
+    peer: &str,
+    expected: Ipv4Addr,
+    deadline: Instant,
+    observe: impl FnOnce(&[&str], usize) -> Option<Vec<u8>>,
+) -> &'static str {
+    if !diagnostic_has_budget(
+        deadline,
+        DNS_PEER_OBSERVATION_SECS,
+        2 * DNS_CLI_HARD_LIMIT_SECS,
+    ) {
+        return "inconclusive";
+    }
+    // This replaces the journal read for this outcome. The same outer
+    // timer owns one exact inner exec, with its own short peer-side deadline.
+    let Some(output) = observe(
+        &[
+            "exec",
+            outer,
+            "docker",
+            "-H",
+            "unix:///dockerlens-native/docker.sock",
+            "exec",
+            peer,
+            "timeout",
+            "-k",
+            "1",
+            "2",
+            "sh",
+            "-c",
+            DNS_PEER_TRANSPORT_SCRIPT,
+        ],
+        257,
+    ) else {
+        return "inconclusive";
+    };
+    if output == b"none\n" {
+        return "no_udp_listener";
+    }
+    let mut parts = output.splitn(2, |&byte| byte == b'\n');
+    let (Some(port), Some(answer)) = (parts.next(), parts.next()) else {
+        return "inconclusive";
+    };
+    let Some(port) = std::str::from_utf8(port)
+        .ok()
+        .and_then(|text| text.parse::<u16>().ok())
+    else {
+        return "inconclusive";
+    };
+    if port == 0 || port == 53 {
+        return "inconclusive";
+    }
+    let header =
+        format!("Server:\t\t{EMBEDDED_DNS_SERVER}\nAddress:\t{EMBEDDED_DNS_SERVER}:{port}\n\n");
+    if answer
+        .strip_prefix(header.as_bytes())
+        .and_then(dotted_a_address)
+        == Some(expected)
+    {
+        "direct_a_match"
+    } else {
+        "inconclusive"
+    }
+}
+
+#[test]
+fn dns_peer_transport_requires_exact_answer_and_cleanup_budget() {
+    let edge = Ipv4Addr::new(192, 0, 2, 7);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let matched = b"43210\nServer:\t\t127.0.0.11\nAddress:\t127.0.0.11:43210\n\nName:\tedge-sentinel\nAddress: 192.0.2.7\n\n";
+    for (sample, expected) in [
+        (Some(b"none\n".as_slice()), "no_udp_listener"),
+        (Some(matched.as_slice()), "direct_a_match"),
+        (
+            Some(matched.strip_prefix(b"43210\n").unwrap()),
+            "inconclusive",
+        ),
+        (None, "inconclusive"),
+    ] {
+        assert_eq!(
+            dns_peer_transport("outer", "exact-peer", edge, deadline, |argv, cap| {
+                assert_eq!(
+                    &argv[..13],
+                    [
+                        "exec",
+                        "outer",
+                        "docker",
+                        "-H",
+                        "unix:///dockerlens-native/docker.sock",
+                        "exec",
+                        "exact-peer",
+                        "timeout",
+                        "-k",
+                        "1",
+                        "2",
+                        "sh",
+                        "-c"
+                    ]
+                );
+                assert_eq!(argv.len(), 14);
+                assert_eq!(cap, 257);
+                sample.map(<[u8]>::to_vec)
+            }),
+            expected,
+        );
+    }
+    assert_eq!(
+        dns_peer_transport(
+            "outer",
+            "exact-peer",
+            Ipv4Addr::LOCALHOST,
+            deadline,
+            |_, _| { Some(matched.to_vec()) }
+        ),
+        "inconclusive",
+    );
+    assert_eq!(
+        dns_peer_transport("outer", "exact-peer", edge, Instant::now(), |_, _| {
+            panic!("exhausted diagnostic budget must not invoke the child")
+        }),
+        "inconclusive",
+    );
 }
 
 fn diagnose_edge_dns(
@@ -4525,9 +4707,21 @@ fn diagnose_edge_dns(
         && end
             .checked_sub(start)
             .is_some_and(|span| span <= 75_000_000)
-        && diagnostic_has_budget(deadline, 5, 2 * DNS_CLI_HARD_LIMIT_SECS)
     {
-        summary.daemon_startup = Some(dns_peer_journal(&peer_id, start, end));
+        if summary.dotted_a_response == Some("read_refused") {
+            summary.peer_transport = Some(std::env::var("NATIVE_OUTER_CONTAINER_ID").ok().map_or(
+                "inconclusive",
+                |outer| {
+                    dns_peer_transport(&outer, &peer_id, edge_ip, deadline, dns_peer_observation)
+                },
+            ));
+        } else if diagnostic_has_budget(
+            deadline,
+            DNS_PEER_OBSERVATION_SECS,
+            2 * DNS_CLI_HARD_LIMIT_SECS,
+        ) {
+            summary.daemon_startup = Some(dns_peer_journal(&peer_id, start, end));
+        }
     }
     summary.cleanup = if guard.cleanup() { "pass" } else { "fail" };
     summary.emit();
