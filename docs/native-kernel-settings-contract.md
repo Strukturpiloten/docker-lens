@@ -152,6 +152,19 @@ Neither parent nor child is a final-command optimization or an ambiguous exec
 observer from the daemon. The child remains alive and independently reports its
 actual PID/PPID, NoNewPrivs, forwarding and namespace identities.
 
+After those reads the exec child blocks in the shell's builtin `read`, using
+its standard input opened read/write on its own mode-0600 FIFO beneath the original
+private `/tmp/dl-ks` directory. FIFO creation/type/open/read failures remain
+nonzero failures; readiness is published only after the descriptor is established.
+Keeping its write end open prevents an idle EOF loop. Input can only wake the
+same shell into another read; it cannot release a fixture or replace its process.
+This removes the idle loop's additional external `sleep` worker while retaining
+the same genuine exec child, exact argv/executable binding, parent wait, and all
+required live containers/namespaces. It reuses child standard input rather than
+retaining an additional numbered descriptor. The FIFO is not a host mount or
+an Engine object; original owned container removal closes and removes it.
+No exact exhausted host resource is inferred from this fixture reduction.
+
 PID1 independently checks child executable inode against `/bin/sh`, exact
 NUL-delimited argv/token and `/proc/<child>/status` PID/PPID/NoNewPrivs. A separate
 root exec corroborates the same live parent/child facts, executable/argv and

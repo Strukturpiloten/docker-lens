@@ -858,6 +858,7 @@ struct DnsDiagnostic {
     dotted_a: &'static str,
     dotted_a_response: Option<&'static str>,
     daemon_startup: Option<&'static str>,
+    peer_journal: Option<&'static str>,
     peer_transport: Option<&'static str>,
     name_http: &'static str,
     ip_http: &'static str,
@@ -875,6 +876,7 @@ impl DnsDiagnostic {
             dotted_a: "unrun",
             dotted_a_response: None,
             daemon_startup: None,
+            peer_journal: None,
             peer_transport: None,
             name_http: "unrun",
             ip_http: "unrun",
@@ -887,6 +889,9 @@ impl DnsDiagnostic {
         // Every interpolated value is selected from the fixed categories below.
         if let Some(startup) = self.daemon_startup {
             eprintln!("DOCKERLENS_NATIVE_DNS_DAEMON: peer=diagnostic startup={startup}");
+        }
+        if let Some(result) = self.peer_journal {
+            eprintln!("DOCKERLENS_NATIVE_DNS_JOURNAL: peer=diagnostic result={result}");
         }
         if let Some(result) = self.peer_transport {
             eprintln!("DOCKERLENS_NATIVE_DNS_TRANSPORT: peer=diagnostic result={result}");
@@ -4298,7 +4303,7 @@ fn unix_microseconds() -> Option<u64> {
         .ok()
 }
 
-fn dns_peer_observation(args: &[&str], cap: usize) -> Option<Vec<u8>> {
+fn dns_peer_observation(args: &[&str], cap: usize) -> Result<Vec<u8>, &'static str> {
     let timer = crate::native_outer_test_command::timeout_program();
     let mut command = if std::env::var("NATIVE_PODMAN_USE_SUDO").as_deref() == Ok("1") {
         let mut sudo = Command::new("sudo");
@@ -4315,22 +4320,32 @@ fn dns_peer_observation(args: &[&str], cap: usize) -> Option<Vec<u8>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
-    let mut child = result.ok()?;
+    let mut child = result.map_err(|_| "bridge_spawn_failed")?;
     // Close the pipe before waiting, including on an overflow or read failure.
     let mut output = Vec::new();
     let captured = child
         .stdout
         .take()
         .is_some_and(|stream| stream.take(cap as u64).read_to_end(&mut output).is_ok());
-    (child.wait().is_ok_and(|status| status.success()) && captured && output.len() < cap)
-        .then_some(output)
+    let status = child.wait().map_err(|_| "bridge_wait_failed")?;
+    match status.code() {
+        Some(124) => Err("bridge_deadline"),
+        Some(2) => Err("bridge_refused"),
+        Some(0) if captured && output.len() < cap => Ok(output),
+        Some(0) => Err("bridge_capture_failed"),
+        #[cfg(unix)]
+        None if std::os::unix::process::ExitStatusExt::signal(&status) == Some(9) => {
+            Err("bridge_killed")
+        }
+        _ => Err("bridge_failed"),
+    }
 }
 
 fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
     let Ok(outer) = std::env::var("NATIVE_OUTER_CONTAINER_ID") else {
-        return "unavailable";
+        return "bridge_context_missing";
     };
-    let Some(output) = dns_peer_observation(
+    let output = match dns_peer_observation(
         &[
             "dns-peer-journal",
             &outer,
@@ -4339,8 +4354,9 @@ fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
             &end.to_string(),
         ],
         32,
-    ) else {
-        return "unavailable";
+    ) {
+        Ok(output) => output,
+        Err(reason) => return reason,
     };
     match output.as_slice() {
         b"resolver_file\n" => "resolver_file",
@@ -4348,8 +4364,22 @@ fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
         b"udp_bind\n" => "udp_bind",
         b"tcp_bind\n" => "tcp_bind",
         b"redirect_setup\n" => "redirect_setup",
+        b"helper_spawn_eagain\n" => "helper_spawn_eagain",
+        b"helper_exited\n" => "helper_exited",
         b"startup_error\n" => "startup_error",
         b"unobserved\n" => "unobserved",
+        b"query_deadline\n" => "query_deadline",
+        b"reader_refused\n" => "reader_refused",
+        b"query_failed\n" => "query_failed",
+        _ => "bridge_capture_failed",
+    }
+}
+
+fn legacy_dns_daemon_startup(result: &'static str) -> &'static str {
+    match result {
+        "helper_spawn_eagain" | "helper_exited" => "redirect_setup",
+        "resolver_file" | "namespace_setup" | "udp_bind" | "tcp_bind" | "redirect_setup"
+        | "startup_error" | "unobserved" => result,
         _ => "unavailable",
     }
 }
@@ -4413,7 +4443,7 @@ fn dns_peer_transport(
     ) {
         return "inconclusive";
     }
-    // This replaces the journal read for this outcome. The same outer
+    // This is an alternative to the journal read. The same outer
     // timer owns one exact inner exec, with its own short peer-side deadline.
     let Some(output) = observe(
         &[
@@ -4531,6 +4561,7 @@ fn diagnose_edge_dns(
     image: &str,
     edge_ip: Ipv4Addr,
     edge_network_id: Option<&str>,
+    primary_read_refused: bool,
 ) {
     // The runner supplies the absolute deadline for its 180-second cargo
     // invocation. Missing, invalid, or nearly expired deadlines skip optional
@@ -4708,11 +4739,16 @@ fn diagnose_edge_dns(
             .checked_sub(start)
             .is_some_and(|span| span <= 75_000_000)
     {
-        if summary.dotted_a_response == Some("read_refused") {
+        let peer_read_refused = summary.dotted_a_response == Some("read_refused");
+        // Two independent refusals select the journal for the diagnostic
+        // peer's startup. Other primary failures retain the transport probe.
+        if peer_read_refused && !primary_read_refused {
             summary.peer_transport = Some(std::env::var("NATIVE_OUTER_CONTAINER_ID").ok().map_or(
                 "inconclusive",
                 |outer| {
-                    dns_peer_transport(&outer, &peer_id, edge_ip, deadline, dns_peer_observation)
+                    dns_peer_transport(&outer, &peer_id, edge_ip, deadline, |args, cap| {
+                        dns_peer_observation(args, cap).ok()
+                    })
                 },
             ));
         } else if diagnostic_has_budget(
@@ -4720,7 +4756,12 @@ fn diagnose_edge_dns(
             DNS_PEER_OBSERVATION_SECS,
             2 * DNS_CLI_HARD_LIMIT_SECS,
         ) {
-            summary.daemon_startup = Some(dns_peer_journal(&peer_id, start, end));
+            let result = dns_peer_journal(&peer_id, start, end);
+            if peer_read_refused {
+                summary.peer_journal = Some(result);
+            } else {
+                summary.daemon_startup = Some(legacy_dns_daemon_startup(result));
+            }
         }
     }
     summary.cleanup = if guard.cleanup() { "pass" } else { "fail" };
@@ -6896,6 +6937,7 @@ fi"#,
             &image,
             edge_ip,
             edge_network_id,
+            detail == Some("read_refused"),
         );
         if let Some(detail) = detail {
             eprintln!("DOCKERLENS_NATIVE_DNS_CAUSE: cause={detail}");

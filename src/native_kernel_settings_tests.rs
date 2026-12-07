@@ -38,6 +38,9 @@ const CLEANUP_SLOT_BYTES: usize =
     2 * CLEANUP_INSPECT_BODY_BYTES + REMOVE_AND_VERIFY_CALLS * CLEANUP_PROJECTION_ENVELOPE;
 const CHILD: &str = r#"test "$$" -gt 1 || exit 61
 umask 077
+mkfifo /tmp/dl-ks/idle || exit 64
+test -p /tmp/dl-ks/idle && test ! -L /tmp/dl-ks/idle || exit 64
+exec 0<>/tmp/dl-ks/idle || exit 64
 {
   while read -r key value rest; do
     case "$key" in Pid:) printf 'child_pid %s\n' "$value";; PPid:) printf 'child_ppid %s\n' "$value";; NoNewPrivs:) printf 'child_nnp %s\n' "$value";; esac
@@ -47,7 +50,7 @@ umask 077
   printf 'child_pidns %s\n' "$(readlink /proc/self/ns/pid)"
 } >/tmp/dl-ks/child.tmp
 mv /tmp/dl-ks/child.tmp /tmp/dl-ks/child || exit 62
-while :; do sleep 1; done"#;
+while :; do IFS= read -r idle || exit 64; done"#;
 
 const PARENT: &str = r#"test "$$" = 1 || exit 63
 set -eu; LC_ALL=C; export LC_ALL; umask 077

@@ -59,11 +59,29 @@ class NativeDnsPeerJournalTests(unittest.TestCase):
             ),
             (
                 record("setting up IP table rules failed: reexec failed: exit status 3"),
-                "redirect_setup",
+                "helper_exited",
+            ),
+            (
+                record("setting up IP table rules failed: reexec failed: "
+                       "fork/exec /proc/self/exe: resource temporarily unavailable"),
+                "helper_spawn_eagain",
             ),
         ):
             with self.subTest(expected=expected):
                 self.assert_projection(encode(row), expected)
+
+    def test_unverified_redirect_errors_keep_the_coarse_stage(self):
+        prefix = "setting up IP table rules failed: reexec failed: "
+        for error in (
+            "exit status 0",
+            "exit status 256",
+            "exit status 3 " + CANARY,
+            "fork/exec /other/path: resource temporarily unavailable",
+            "fork/exec /proc/self/exe: resource temporarily unavailable " + CANARY,
+            "signal: killed",
+        ):
+            with self.subTest(error=error):
+                self.assert_projection(encode(record(prefix + error)), "redirect_setup")
 
     def test_unmatched_peer_time_or_operation_withholds_detail(self):
         failure = (

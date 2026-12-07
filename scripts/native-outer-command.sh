@@ -66,13 +66,32 @@ case $operation in
     native_outer_daemon_binding "$1" "dl-native-$run" io.dockerlens.native-run "$run" "${BASH_REMATCH[1]}" >/dev/null || refuse
     # Read the guest's own journal, including volatile storage, as the same
     # guest UID used for the ordinary systemd readiness check.
-    observation=$("${native_outer_cmd[@]}" exec --user=0:0 "$1" /usr/bin/timeout --signal=TERM --kill-after=1s 2s \
-      /usr/bin/journalctl --boot=0 --no-pager --quiet --utc --output=json --lines=33 \
-      --output-fields=MESSAGE,_BOOT_ID,_UID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID \
-      --since="@$(( $3 / 1000000 ))" --until="@$(( ($4 + 999999) / 1000000 ))" \
-      _UID=1000 _SYSTEMD_USER_UNIT=docker.service 2>/dev/null |
-      python3 -IB "$script_dir/native-dns-peer-journal.py" "$2" "$3" "$4") || refuse
-    printf '%s\n' "$observation" ;;
+    if observation=$(
+      set +e
+      "${native_outer_cmd[@]}" exec --user=0:0 "$1" /usr/bin/timeout --signal=TERM --kill-after=1s 2s \
+        /usr/bin/journalctl --boot=0 --no-pager --quiet --utc --output=json --lines=33 \
+        --output-fields=MESSAGE,_BOOT_ID,_UID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID \
+        --since="@$(( $3 / 1000000 ))" --until="@$(( ($4 + 999999) / 1000000 ))" \
+        _UID=1000 _SYSTEMD_USER_UNIT=docker.service 2>/dev/null |
+        python3 -IB "$script_dir/native-dns-peer-journal.py" "$2" "$3" "$4"
+      pipeline=("${PIPESTATUS[@]}")
+      case "${pipeline[0]}:${pipeline[1]}" in
+        0:0) exit 0 ;;
+        124:*) exit 10 ;;
+        0:*) exit 11 ;;
+        *) exit 12 ;;
+      esac
+    ); then
+      printf '%s\n' "$observation"
+    else
+      # Never forward a projection from an incomplete query.
+      case $? in
+        10) printf 'query_deadline\n' ;;
+        11) printf 'reader_refused\n' ;;
+        12) printf 'query_failed\n' ;;
+        *) refuse ;;
+      esac
+    fi ;;
   inspect)
     [[ $# == 3 && $1 == --format ]] && identity "$3" || refuse
     case $2 in

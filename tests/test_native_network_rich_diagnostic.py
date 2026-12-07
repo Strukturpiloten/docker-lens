@@ -33,6 +33,7 @@ DNS_CHILD = "DOCKERLENS_NATIVE_DNS_CHILD:"
 DNS_PEER = "DOCKERLENS_NATIVE_DNS_PEER:"
 DNS_TRANSPORT = "DOCKERLENS_NATIVE_DNS_TRANSPORT:"
 DNS_DAEMON = "DOCKERLENS_NATIVE_DNS_DAEMON:"
+DNS_JOURNAL = "DOCKERLENS_NATIVE_DNS_JOURNAL:"
 DNS_CAUSE = "DOCKERLENS_NATIVE_DNS_CAUSE:"
 DNS_DIAG = (
     "DOCKERLENS_NATIVE_DNS_DIAG: peer=ready resolver=embedded_plain default_a=fail "
@@ -192,9 +193,9 @@ else:
         failure = next(i for i, line in enumerate(source) if "edge_dns_outcome.is_ok()," in line)
         child = (
             f"{DNS_CHILD} stage=cli_resolver termination=exit status=1 capture=complete "
-            "phase=unknown class=read_refused"
+            "phase=unknown class=lookup_unreachable"
         )
-        cause = f"{DNS_CAUSE} cause=read_refused"
+        cause = f"{DNS_CAUSE} cause=lookup_unreachable"
         peer = f"{DNS_PEER} dotted_a=read_refused"
         panic_row = panic("native_network_tests", failure)
         payload = "edge-side peer must resolve edge-only alias to its inspected IPv4"
@@ -224,6 +225,23 @@ else:
                     self.assertEqual(self.replay(raw, required=required, families=families,
                                                  context=scope), [cause, child, peer, observation])
         typed = f"{DNS_TRANSPORT} peer=diagnostic result=direct_a_match"
+        refused_child = child.replace("lookup_unreachable", "read_refused")
+        refused_cause = cause.replace("lookup_unreachable", "read_refused")
+        unknown_child = child.replace("lookup_unreachable", "unknown")
+        for captured in (True, False):
+            alternate = transcript(body(typed), captured=captured)
+            double = alternate.replace(child, refused_child).replace(cause, refused_cause)
+            for label, sample, expected in (
+                ("double refusal", double, [refused_cause, refused_child, peer]),
+                ("double refusal without cause", double.replace(refused_cause + "\n", ""), [unknown_child, peer]),
+                ("contradictory alternative", alternate.replace(cause, refused_cause), [unknown_child, peer]),
+                ("alternative without cause", alternate.replace(cause + "\n", ""), [unknown_child, peer]),
+                ("generic primary", alternate.replace(child, unknown_child).replace(cause + "\n", ""),
+                 [unknown_child, peer, typed]),
+            ):
+                with self.subTest(captured=captured, label=label):
+                    self.assertEqual(self.replay(sample, required=required, families=families, context=scope),
+                                     expected)
         raw = transcript(body(typed), captured=False)
         cases = {
             "duplicate": (raw.replace(typed, f"{typed}\n{typed}"), scope),
@@ -239,6 +257,60 @@ else:
                     self.replay(sample, required=required, families=families, context=context),
                     [cause, child, f"{DNS_PEER} dotted_a=no_server" if name == "non_refused_peer" else peer],
                 )
+
+    def test_dns_journal_requires_both_refusals_and_preserves_original_failure(self):
+        scope = {
+            "NATIVE_OUTER_ENGINE": "docker",
+            "NATIVE_LANE": "debian11-rootless",
+            "NATIVE_DOCKER_PACKAGE": "20.10.5+dfsg1-1+deb11u2",
+        }
+        source = (ROOT / "src/native_network_tests.rs").read_text().splitlines()
+        failure = next(i for i, line in enumerate(source) if "edge_dns_outcome.is_ok()," in line)
+        child = (
+            f"{DNS_CHILD} stage=cli_resolver termination=exit status=1 capture=complete "
+            "phase=unknown class=read_refused"
+        )
+        cause = f"{DNS_CAUSE} cause=read_refused"
+        peer = f"{DNS_PEER} dotted_a=read_refused"
+        panic_row = panic("native_network_tests", failure)
+        payload = "edge-side peer must resolve edge-only alias to its inspected IPv4"
+        families = (DNS_CAUSE, DNS_CHILD, DNS_PEER, DNS_TRANSPORT, DNS_DAEMON, DNS_JOURNAL)
+        required = (DNS_STAGE, DNS_CLEANUP, DNS_DIAG, FAILURE)
+        for captured in (True, False):
+            for result in ("helper_spawn_eagain", "helper_exited", "unobserved",
+                           "query_deadline", "reader_refused", "bridge_refused"):
+                with self.subTest(captured=captured, result=result):
+                    journal = f"{DNS_JOURNAL} peer=diagnostic result={result}"
+                    raw = transcript(
+                        [DNS_START, DNS_STAGE, child, journal, peer, DNS_DIAG, cause, "",
+                         panic_row, payload, PRIVATE, DNS_CLEANUP],
+                        captured=captured,
+                    )
+                    self.assertEqual(self.replay(raw, required=required, families=families, context=scope),
+                                     [cause, child, peer, journal])
+
+        alternate_cause = cause.replace("read_refused", "lookup_unreachable")
+        alternate_child = child.replace("read_refused", "lookup_unreachable")
+        cases = {
+            "foreign lane": (raw, {**scope, "NATIVE_LANE": "debian11-rootful"}, [cause, child, peer]),
+            "wrong site": (raw.replace(panic_row, panic("native_network_tests", failure + 1)),
+                           scope, [cause, child, peer]),
+            "primary differs": (raw.replace(cause, alternate_cause).replace(child, alternate_child),
+                                scope, [alternate_cause, alternate_child, peer]),
+            "peer differs": (raw.replace(peer, peer.replace("read_refused", "no_server")),
+                             scope, [cause, child, peer.replace("read_refused", "no_server")]),
+            "duplicate": (raw.replace(journal, f"{journal}\n {journal}"), scope, [cause, child, peer]),
+            "competing transport": (
+                raw.replace(journal, f"{DNS_TRANSPORT} peer=diagnostic result=direct_a_match\n{journal}"),
+                scope, [cause, child, peer]),
+            "late": (raw.replace(journal + "\n", "").replace(PRIVATE, f"{journal}\n{PRIVATE}"),
+                     scope, [cause, child, peer]),
+            "invalid projection": (raw.replace(journal, f"{journal} {PRIVATE}"), scope, [cause, child, peer]),
+        }
+        for label, (sample, context, expected) in cases.items():
+            with self.subTest(label=label):
+                self.assertEqual(self.replay(sample, required=required, families=families, context=context),
+                                 expected)
 
     def test_dns_child_class_does_not_depend_on_the_optional_return(self):
         families = (DNS_CAUSE, DNS_CHILD, DNS_PEER)

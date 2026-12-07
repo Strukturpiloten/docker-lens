@@ -37,7 +37,11 @@ class KernelSettingsSourceTests(unittest.TestCase):
         self.assertIn('(exec /bin/sh -c "$1" "$0-child") &', parent)
         self.assertIn('child=$!', parent)
         self.assertIn('wait "$child"', parent)
-        self.assertIn('while :; do sleep 1; done', child)
+        self.assertIn('mkfifo /tmp/dl-ks/idle || exit 64', child)
+        self.assertIn('test -p /tmp/dl-ks/idle && test ! -L /tmp/dl-ks/idle || exit 64', child)
+        self.assertIn('exec 0<>/tmp/dl-ks/idle || exit 64', child)
+        self.assertIn('while :; do IFS= read -r idle || exit 64; done', child)
+        self.assertNotIn('sleep', child)
         for script in (parent, observer):
             self.assertIn('test "/proc/$child/exe" -ef /bin/sh', script)
             self.assertIn('"/proc/$child/cmdline"', script)
@@ -56,7 +60,7 @@ class KernelSettingsSourceTests(unittest.TestCase):
         child = self.script("CHILD").encode()
         token = b"dl-ks-Ab12Cd34-false_zero-cli-child"
         self.assertIn(b"\n", child)
-        self.assertTrue(child.endswith(b"while :; do sleep 1; done"))
+        self.assertTrue(child.endswith(b"while :; do IFS= read -r idle || exit 64; done"))
         expected = b"/bin/sh\0-c\0" + child + b"\0" + token + b"\0"
         four_arguments = (b"/bin/sh", b"-c", child, token)
         merged_arguments = (b"/bin/sh", b"-c", child + b"\n" + token)

@@ -34,10 +34,19 @@ def message_cause(message, peer):
         return "resolver_file"
     if row[1] in ("Resolver Setup function failed", "Resolver Setup Function failed"):
         return "namespace_setup"
+    redirect = "setting up IP table rules failed: reexec failed:"
+    if row[3].startswith(redirect + " "):
+        helper_error = row[3][len(redirect) + 1 :]
+        if helper_error == "fork/exec /proc/self/exe: resource temporarily unavailable":
+            return "helper_spawn_eagain"
+        if re.fullmatch(r"exit status [1-9][0-9]{0,2}", helper_error) and int(
+            helper_error.rsplit(" ", 1)[1]
+        ) <= 255:
+            return "helper_exited"
     for prefix, cause in (
         ("error in opening name server socket listen udp 127.0.0.11:0:", "udp_bind"),
         ("error in opening name TCP server socket listen tcp 127.0.0.11:0:", "tcp_bind"),
-        ("setting up IP table rules failed: reexec failed:", "redirect_setup"),
+        (redirect, "redirect_setup"),
     ):
         if row[3].startswith(prefix) and row[3][len(prefix) :].strip():
             return cause

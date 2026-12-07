@@ -1186,10 +1186,11 @@ struct TargetSourceWitness<'a> {
     image: &'a str,
     image_id: &'a str,
     network_id: &'a str,
+    volume_name: &'a str,
 }
 
 impl TargetSourceWitness<'_> {
-    fn matches_state(&self, raw: &[u8], running: bool) -> bool {
+    fn matches_state(&self, api: &str, raw: &[u8], running: bool) -> bool {
         let Ok(UniqueDiagnosticJson(inspected)) = serde_json::from_slice(raw) else {
             return false;
         };
@@ -1198,11 +1199,24 @@ impl TargetSourceWitness<'_> {
         else {
             return false;
         };
+        // Debian's 1.41 stop clears the operational endpoint data while
+        // keeping NetworkID and the named mount in the inspect response.
+        let allow_network_name_only = api == "1.56" && !running;
         let network_matches = match network.get("NetworkID") {
-            Some(Value::String(id)) => id == self.network_id || (!running && id.is_empty()),
-            None => !running,
+            Some(Value::String(id)) => {
+                id == self.network_id || (allow_network_name_only && id.is_empty())
+            }
+            None => allow_network_name_only,
             _ => false,
         };
+        let volume_matches = api != "1.41"
+            || inspected["Mounts"].as_array().is_some_and(|mounts| {
+                mounts.iter().any(|mount| {
+                    mount["Type"] == "volume"
+                        && mount["Name"] == self.volume_name
+                        && mount["Destination"] == "/data"
+                })
+            });
         inspected["Id"] == self.id
             && inspected["Name"] == format!("/dl-{}-box", self.owner)
             && inspected["Image"] == self.image_id
@@ -1213,25 +1227,30 @@ impl TargetSourceWitness<'_> {
             && inspected["State"]["Restarting"] == false
             && inspected["State"]["Status"] == if running { "running" } else { "exited" }
             && network_matches
+            && volume_matches
     }
 
     fn quiesce(
         &self,
+        lane: &str,
         api: &str,
         captured: &[u8],
         stop: impl FnOnce(&str) -> Option<[u8; 3]>,
         inspect: impl FnOnce(&str) -> Option<Vec<u8>>,
     ) -> bool {
-        if api != "1.56"
-            || !valid_target_health_owner(self.owner)
+        if !matches!(
+            (lane, api),
+            ("upstream-rootless", "1.56") | ("debian11-rootless", "1.41")
+        ) || !valid_target_health_owner(self.owner)
             || !canonical_target_health_id(self.id)
-            || !self.matches_state(captured, true)
+            || !self.matches_state(api, captured, true)
         {
             return false;
         }
         let base = format!("/v{api}/containers/{}", self.id);
         stop(&format!("{base}/stop?t=1")) == Some(*b"204")
-            && inspect(&format!("{base}/json")).is_some_and(|body| self.matches_state(&body, false))
+            && inspect(&format!("{base}/json"))
+                .is_some_and(|body| self.matches_state(api, &body, false))
     }
 }
 
@@ -1287,6 +1306,7 @@ fn completed_source_quiesce_only_stops_the_captured_listener_and_keeps_its_id() 
         image: "docker.io/library/busybox:synthetic@sha256:example",
         image_id: "sha256:example",
         network_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        volume_name: "dl-Ab12Cd34-vol",
     };
     let baseline = json!({
         "Id": witness.id, "Name": "/dl-Ab12Cd34-box", "Image": witness.image_id,
@@ -1294,7 +1314,8 @@ fn completed_source_quiesce_only_stops_the_captured_listener_and_keeps_its_id() 
             "io.dockerlens.fixture": "synthetic", "com.docker.compose.project": "source-app"
         }},
         "State": {"Running": true, "Restarting": false, "Status": "running"},
-        "NetworkSettings": {"Networks": {"dl-Ab12Cd34-net": {"NetworkID": witness.network_id}}}
+        "NetworkSettings": {"Networks": {"dl-Ab12Cd34-net": {"NetworkID": witness.network_id}}},
+        "Mounts": [{"Type": "volume", "Name": witness.volume_name, "Destination": "/data"}]
     });
     let raw = serde_json::to_vec(&baseline).unwrap();
     let mut exited = baseline.clone();
@@ -1306,6 +1327,7 @@ fn completed_source_quiesce_only_stops_the_captured_listener_and_keeps_its_id() 
     for stopped in [exited.clone(), by_name, empty_id] {
         let calls = std::cell::RefCell::new(Vec::new());
         assert!(witness.quiesce(
+            "upstream-rootless",
             "1.56",
             &raw,
             |path| {
@@ -1342,6 +1364,7 @@ fn completed_source_quiesce_only_stops_the_captured_listener_and_keeps_its_id() 
         let mut foreign = baseline.clone();
         *foreign.pointer_mut(field).unwrap() = value;
         assert!(!witness.quiesce(
+            "upstream-rootless",
             "1.56",
             &serde_json::to_vec(&foreign).unwrap(),
             |_| panic!("foreign source must not be stopped"),
@@ -1351,44 +1374,93 @@ fn completed_source_quiesce_only_stops_the_captured_listener_and_keeps_its_id() 
     let mut duplicated = raw.clone();
     duplicated.splice(1..1, b"\"Id\":\"foreign\",".iter().copied());
     assert!(!witness.quiesce(
+        "upstream-rootless",
         "1.56",
         &duplicated,
         |_| panic!("duplicate source must not be stopped"),
         |_| panic!("duplicate source must not be read")
     ));
-    assert!(!witness.quiesce(
-        "1.41",
-        &raw,
-        |_| panic!("unexpected API must not be contacted"),
-        |_| panic!("unexpected API must not be contacted")
-    ));
-    for stopped in [None, Some(*b"304"), Some(*b"404")] {
+    for (lane, api) in [
+        ("upstream-rootless", "1.41"),
+        ("debian11-rootless", "1.56"),
+        ("debian11-rootless", "1.40"),
+        ("upstream-rootful", "1.56"),
+        ("debian11-rootful", "1.41"),
+    ] {
         assert!(!witness.quiesce(
-            "1.56",
+            lane,
+            api,
             &raw,
-            |_| stopped,
-            |_| panic!("unconfirmed stop must short circuit")
+            |_| panic!("unexpected profile must not be contacted"),
+            |_| panic!("unexpected profile must not be contacted")
         ));
+    }
+    for (lane, api) in [("upstream-rootless", "1.56"), ("debian11-rootless", "1.41")] {
+        let stopped = serde_json::to_vec(&exited).unwrap();
+        assert!(witness.quiesce(
+            lane,
+            api,
+            &raw,
+            |path| {
+                assert_eq!(path, format!("/v{api}/containers/{}/stop?t=1", witness.id));
+                Some(*b"204")
+            },
+            |path| {
+                assert_eq!(path, format!("/v{api}/containers/{}/json", witness.id));
+                Some(stopped)
+            }
+        ));
+        for status in [None, Some(*b"304"), Some(*b"404"), Some(*b"500")] {
+            assert!(!witness.quiesce(
+                lane,
+                api,
+                &raw,
+                |_| status,
+                |_| { panic!("unconfirmed stop must short circuit") }
+            ));
+        }
+        for (field, value) in [
+            ("/Id", json!("foreign")),
+            ("/State/Running", json!(true)),
+            ("/State/Status", json!("dead")),
+            ("/State/Restarting", json!(true)),
+            (
+                "/NetworkSettings/Networks/dl-Ab12Cd34-net/NetworkID",
+                Value::Null,
+            ),
+        ] {
+            let mut foreign = exited.clone();
+            *foreign.pointer_mut(field).unwrap() = value;
+            assert!(!witness.quiesce(
+                lane,
+                api,
+                &raw,
+                |_| Some(*b"204"),
+                |_| { Some(serde_json::to_vec(&foreign).unwrap()) }
+            ));
+        }
+        for unreadable in [None, Some(b"{".to_vec())] {
+            assert!(!witness.quiesce(lane, api, &raw, |_| Some(*b"204"), |_| unreadable));
+        }
     }
     for (field, value) in [
-        ("/Id", json!("foreign")),
-        ("/State/Running", json!(true)),
-        ("/State/Status", json!("dead")),
+        ("/Mounts", Value::Null),
+        ("/Mounts/0/Name", json!("foreign")),
         (
             "/NetworkSettings/Networks/dl-Ab12Cd34-net/NetworkID",
-            Value::Null,
+            json!(""),
         ),
     ] {
-        let mut foreign = exited.clone();
-        *foreign.pointer_mut(field).unwrap() = value;
+        let mut incomplete = exited.clone();
+        *incomplete.pointer_mut(field).unwrap() = value;
         assert!(!witness.quiesce(
-            "1.56",
+            "debian11-rootless",
+            "1.41",
             &raw,
             |_| Some(*b"204"),
-            |_| Some(serde_json::to_vec(&foreign).unwrap())
+            |_| { Some(serde_json::to_vec(&incomplete).unwrap()) }
         ));
     }
-    assert!(!witness.quiesce("1.56", &raw, |_| Some(*b"204"), |_| None));
 }
 
 fn inert_target_health_witness() -> TargetHealthWitness<'static> {
@@ -1832,7 +1904,8 @@ fn live_target_render_matches_engine() {
         }))
         .expect("capture must bind one consistent negotiated acquisition API");
 
-    if required("NATIVE_LANE") == "upstream-rootless" {
+    let lane = required("NATIVE_LANE");
+    if matches!(lane.as_str(), "upstream-rootless" | "debian11-rootless") {
         // Later owners still reacquire the source by ID. Stop its completed
         // listeners before making the rendered service, retaining the object.
         let [root] = capture.selected_roots() else {
@@ -1850,6 +1923,7 @@ fn live_target_render_matches_engine() {
             image: &image,
             image_id,
             network_id: &source_network,
+            volume_name: &source_volume,
         };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1861,6 +1935,7 @@ fn live_target_render_matches_engine() {
         ));
         assert!(
             source_witness.quiesce(
+                &lane,
                 &api_version,
                 inspected.body().as_bytes(),
                 |path| target_health_cleanup_status(deadline, &engine_socket, "POST", path),

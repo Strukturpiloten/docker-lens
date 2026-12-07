@@ -1123,8 +1123,10 @@ if child is not None:
                 print(peer.decode())
                 daemon_family = b"DOCKERLENS_NATIVE_DNS_DAEMON"
                 transport_family = b"DOCKERLENS_NATIVE_DNS_TRANSPORT"
+                journal_family = b"DOCKERLENS_NATIVE_DNS_JOURNAL"
                 daemon_rows = [(i, line) for i, line in enumerate(lines) if daemon_family in line]
                 transport_rows = [(i, line) for i, line in enumerate(lines) if transport_family in line]
+                journal_rows = [(i, line) for i, line in enumerate(lines) if journal_family in line]
                 tail = [line for line in lines[returned + 1:panic] if line]
                 def exact_peer_detail(rows, pattern):
                     if len(rows) != 1:
@@ -1137,9 +1139,19 @@ if child is not None:
                 if failed_a:
                     if outcome == b"read_refused":
                         if not daemon_rows:
-                            exact_peer_detail(transport_rows, transport_family + rb": peer=diagnostic result="
-                                              rb"(no_udp_listener|direct_a_match|inconclusive)")
-                    elif not transport_rows:
+                            # A double refusal owns only the journal slot, even
+                            # when no journal result or matching cause survives.
+                            if category == b"read_refused":
+                                if joined_resolver and not transport_rows:
+                                    exact_peer_detail(journal_rows, journal_family + rb": peer=diagnostic result="
+                                                      rb"(resolver_file|namespace_setup|udp_bind|tcp_bind|redirect_setup"
+                                                      rb"|helper_spawn_eagain|helper_exited|startup_error|unobserved"
+                                                      rb"|query_deadline|query_failed|reader_refused|bridge_context_missing"
+                                                      rb"|bridge_(spawn_failed|wait_failed|deadline|refused|capture_failed|killed|failed))")
+                            elif not journal_rows and (joined_resolver or (category not in resolver_causes and not details)):
+                                exact_peer_detail(transport_rows, transport_family + rb": peer=diagnostic result="
+                                                  rb"(no_udp_listener|direct_a_match|inconclusive)")
+                    elif not transport_rows and not journal_rows:
                         exact_peer_detail(daemon_rows, daemon_family + rb": peer=diagnostic startup="
                                           rb"(resolver_file|namespace_setup|udp_bind|tcp_bind|redirect_setup"
                                           rb"|startup_error|unobserved|unavailable)")
