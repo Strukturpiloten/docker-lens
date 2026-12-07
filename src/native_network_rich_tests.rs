@@ -1262,6 +1262,7 @@ fn role(run: &mut Run, role: &str) -> Value {
     );
     let bind = run.outer_snapshot(false, true).unwrap();
     assert_eq!(bind, run.context["outer"]);
+    eprintln!("DOCKERLENS_NATIVE_RICH: phase={role}_cleanup");
     assert!(
         run.cleanup(CleanupOrigin::Role),
         "rich bridge verified exact cleanup"
@@ -1292,10 +1293,16 @@ fn role(run: &mut Run, role: &str) -> Value {
 
 pub(crate) fn verify() {
     // All operations share call 6's original GNU timeout and cutoff epoch.
+    eprintln!("DOCKERLENS_NATIVE_RICH: phase=context");
     let mut run = Run::new_for(true);
     run.observe_context();
+    eprintln!("DOCKERLENS_NATIVE_RICH: phase=oracle");
+    run.diagnostic_role = DiagnosticRole::Oracle;
     let oracle = role(&mut run, "oracle");
+    eprintln!("DOCKERLENS_NATIVE_RICH: phase=rendered");
+    run.diagnostic_role = DiagnosticRole::Rendered;
     let rendered = role(&mut run, "rendered");
+    eprintln!("DOCKERLENS_NATIVE_RICH: phase=final");
     assert!(!run.cleanup_uncertain && !run.mutation_uncertain);
     assert!(run.resources.iter().all(|item| !item.live && item.deleted));
     assert!(

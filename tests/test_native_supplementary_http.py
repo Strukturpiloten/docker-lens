@@ -5,7 +5,7 @@ import unittest
 import test_native_supplementary_stage as base
 
 reader = base.reader
-PANIC = base.PANIC.replace("native_health_metadata_tests.rs:905:9", "native_lifecycle_tests.rs:1043:5")
+PANIC = base.PANIC.replace("native_health_metadata_tests.rs:905:9", "native_lifecycle_tests.rs:1057:5")
 PAYLOAD = "closed health metadata equality failed"
 
 
@@ -53,7 +53,7 @@ class SupplementaryHttpTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("failed (exit 101)", result.stderr)
             self.assertIn(row(), result.stderr)
-            self.assertIn("source=native_lifecycle_tests line=1043 column=5", result.stderr)
+            self.assertIn("source=native_lifecycle_tests line=1057 column=5", result.stderr)
             self.assertNotIn("PRIVATE_CANARY", result.stdout + result.stderr)
         stage_only = reader.project(transcript().encode(), base.SELECTED, 101)
         self.assertEqual(stage_only, base.stage(4) + " waited_status=unobserved")
@@ -68,7 +68,7 @@ class SupplementaryHttpTests(unittest.TestCase):
         wrapper = base.SupplementaryStageTests()
         for serial in (False, True):
             good = transcript(supplied=row(), serial=serial)
-            for wrong in ("src/native_lifecycle_tests.rs:1068:5:", "src/native_lifecycle_tests.rs:1043:9:"):
+            for wrong in ("src/native_lifecycle_tests.rs:1068:5:", "src/native_lifecycle_tests.rs:1057:9:"):
                 supplied = good.replace(reader.START_SITE, wrong)
                 self.assertEqual(reader.project(supplied.encode(), base.SELECTED, 101), "")
                 result = wrapper.raw_wrapper(supplied.encode())
@@ -99,7 +99,7 @@ class SupplementaryHttpTests(unittest.TestCase):
             good.replace(row(), row() + "\nUNRELATED"),
             good.replace(PAYLOAD, "original native command must complete successfully"),
             good.replace(PANIC, PANIC.replace("native_lifecycle_tests", "native_health_metadata_tests")),
-            good.replace(PANIC, "thread 'foreign' panicked at src/native_lifecycle_tests.rs:1043:5:\n" + PANIC),
+            good.replace(PANIC, "thread 'foreign' panicked at src/native_lifecycle_tests.rs:1057:5:\n" + PANIC),
             good.replace(row() + "\n", "").replace(PANIC, PANIC + "\n" + row()),
             good.replace("DOCKERLENS_NATIVE_CHECK: supplementary_groups_effects", "---- foreign stdout ----"),
             transcript(6, row(6)),

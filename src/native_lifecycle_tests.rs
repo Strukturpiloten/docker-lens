@@ -680,12 +680,26 @@ fn process(index: usize) -> &'static str {
 // The historical health helper assigns slots 4..7 to a derived image. This
 // contract owns six containers of the borrowed base, never that image ledger.
 fn owned(run: &HealthRun, value: &Value, index: usize, id: Option<&str>) -> bool {
-    value["Id"]
+    let authenticated = value["Id"]
         .as_str()
         .is_some_and(|actual| identifier(actual) && id.is_none_or(|expected| actual == expected))
         && value["Name"] == format!("/{}", run.names[index])
         && value["Config"]["Image"] == run.base
-        && value["Config"]["Labels"][OWNER] == run.run
+        && value["Config"]["Labels"][OWNER] == run.run;
+    supplementary_diagnostic::observe_cleanup_inspect(
+        std::ptr::from_ref(run).addr(),
+        index,
+        id,
+        authenticated,
+        supplementary_diagnostic::InspectState {
+            status: value["State"]["Status"].as_str(),
+            running: value["State"]["Running"].as_bool(),
+            dead: value["State"]["Dead"].as_bool(),
+            oom: value["State"]["OOMKilled"].as_bool(),
+            error: value["State"]["Error"].as_str(),
+        },
+    );
+    authenticated
 }
 
 fn bind(run: &mut HealthRun, index: usize, id: &str) -> Value {

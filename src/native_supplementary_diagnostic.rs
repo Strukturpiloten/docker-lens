@@ -1,6 +1,7 @@
 //! Test-only attribution of the original waited child; never an inner-status oracle.
 
 use std::cell::Cell;
+use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
@@ -11,16 +12,21 @@ struct State {
     child: Option<&'static str>,
     owner: Option<usize>,
     http: Option<HttpObservation>,
+    binding: Option<Binding>,
 }
 
 thread_local! {
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
+    static PENDING: Cell<Option<CleanupObservation>> = const { Cell::new(None) };
+    static CLEANUP: Cell<Option<CleanupObservation>> = const { Cell::new(None) };
 }
 
 pub(super) struct Run;
 
 impl Run {
     pub(super) fn begin() -> Self {
+        CLEANUP.with(|slot| assert!(slot.get().is_none(), "no overlapping supplementary cleanup"));
+        PENDING.with(|slot| slot.set(None));
         STATE.with(|slot| {
             assert!(slot.get().is_none(), "one supplementary diagnostic owner");
             slot.set(Some(State::default()));
@@ -41,8 +47,216 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        STATE.with(|slot| slot.set(None));
+        if let Some(state) = STATE.with(|slot| slot.replace(None))
+            && let (Some(owner), Some(http)) = (state.owner, state.http)
+        {
+            PENDING.with(|slot| {
+                slot.set(Some(CleanupObservation {
+                    owner,
+                    step: state.step,
+                    http,
+                    binding: state.binding.filter(|binding| binding.index == http.index),
+                    inspected: false,
+                    snapshot: Snapshot::unavailable("unavailable"),
+                }))
+            });
+        }
     }
+}
+
+// Only finite comparisons and the canonical created ID remain in memory. The
+// ID is never formatted, hashed into output, or written to a diagnostic file.
+#[derive(Clone, Copy)]
+pub(super) struct Comparisons {
+    pub(super) image: &'static str,
+    pub(super) user: &'static str,
+    pub(super) command: &'static str,
+    pub(super) groups: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct Binding {
+    index: usize,
+    id: [u8; 64],
+    comparisons: Comparisons,
+}
+
+pub(super) fn observe_binding(owner: usize, index: usize, id: &str, comparisons: Comparisons) {
+    let Ok(id) = <[u8; 64]>::try_from(id.as_bytes()) else {
+        return;
+    };
+    if !id
+        .iter()
+        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return;
+    }
+    STATE.with(|slot| {
+        let Some(mut state) = slot.get() else { return };
+        if index < 10
+            && state.owner == Some(owner)
+            && state.active == Some((index, "bind_inspect"))
+            && state.http.is_none()
+        {
+            state.binding = Some(Binding {
+                index,
+                id,
+                comparisons,
+            });
+            slot.set(Some(state));
+        }
+    });
+}
+
+pub(super) struct InspectState<'a> {
+    pub(super) status: Option<&'a str>,
+    pub(super) running: Option<bool>,
+    pub(super) dead: Option<bool>,
+    pub(super) oom: Option<bool>,
+    pub(super) error: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+struct Snapshot {
+    custody: &'static str,
+    status: &'static str,
+    running: &'static str,
+    dead: &'static str,
+    oom: &'static str,
+    error: &'static str,
+    reason: &'static str,
+}
+
+impl Snapshot {
+    fn unavailable(custody: &'static str) -> Self {
+        Self {
+            custody,
+            status: "unavailable",
+            running: "unavailable",
+            dead: "unavailable",
+            oom: "unavailable",
+            error: "unavailable",
+            reason: "unavailable",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CleanupObservation {
+    owner: usize,
+    step: usize,
+    http: HttpObservation,
+    binding: Option<Binding>,
+    inspected: bool,
+    snapshot: Snapshot,
+}
+
+pub(super) struct Cleanup;
+
+impl Cleanup {
+    pub(super) fn for_owner(owner: usize) -> Self {
+        let pending = PENDING.with(|slot| slot.replace(None));
+        CLEANUP.with(|slot| slot.set(pending.filter(|pending| pending.owner == owner)));
+        Self
+    }
+
+    pub(super) fn emit(self) {
+        if let Some(line) = materialization_line() {
+            // A closed diagnostic pipe must not replace the original panic or
+            // prevent the original terminal cleanup handler from running.
+            let _ = writeln!(std::io::stderr(), "{line}");
+        }
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        CLEANUP.with(|slot| slot.set(None));
+    }
+}
+
+pub(super) fn observe_cleanup_inspect(
+    owner: usize,
+    index: usize,
+    requested: Option<&str>,
+    authenticated: bool,
+    value: InspectState<'_>,
+) {
+    CLEANUP.with(|slot| {
+        let Some(mut pending) = slot.get() else {
+            return;
+        };
+        let Some(binding) = pending.binding else {
+            return;
+        };
+        if pending.inspected
+            || pending.owner != owner
+            || pending.http.index != index
+            || requested.map(str::as_bytes) != Some(binding.id.as_slice())
+        {
+            return;
+        }
+        // First existing name inspect only. A later successful lookup cannot
+        // repair a conflicting first response. Foreign fields are not retained.
+        pending.inspected = true;
+        pending.snapshot = if !authenticated {
+            Snapshot::unavailable("identity_mismatch")
+        } else {
+            let flag = |value| match value {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "unavailable",
+            };
+            let status = match value.status {
+                Some("created") => "created",
+                Some("running") => "running",
+                Some("paused") => "paused",
+                Some("restarting") => "restarting",
+                Some("removing") => "removing",
+                Some("exited") => "exited",
+                Some("dead") => "dead",
+                Some(_) => "unknown",
+                None => "unavailable",
+            };
+            let (error, reason) = match value.error {
+                Some("") => ("empty", "none"),
+                Some(message)
+                    if message.len() <= 65_536
+                        && !message
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+                {
+                    ("unclassified", "unclassified")
+                }
+                _ => ("unavailable", "unavailable"),
+            };
+            Snapshot {
+                custody: "owned",
+                status,
+                running: flag(value.running),
+                dead: flag(value.dead),
+                oom: flag(value.oom),
+                error,
+                reason,
+            }
+        };
+        slot.set(Some(pending));
+    });
+}
+
+fn materialization_line() -> Option<String> {
+    CLEANUP.with(|slot| {
+        let pending = slot.get()?;
+        let (case, role) = labels(pending.http.index, "start")?;
+        let comparisons = pending.binding.map_or(Comparisons { image:"unavailable",user:"unavailable",command:"unavailable",groups:"unavailable" }, |binding| binding.comparisons);
+        let Snapshot {custody,status,running,dead,oom,error,reason} = pending.snapshot;
+        Some(format!("DOCKERLENS_NATIVE_SUPPLEMENTARY_MATERIALIZATION: step={} case={case} role={role} op=start image={} user={} command={} groups={} cleanup={custody} state={status} running={running} dead={dead} oom={oom} error={error} reason={reason}",pending.step,comparisons.image,comparisons.user,comparisons.command,comparisons.groups))
+    })
+}
+
+#[cfg(test)]
+pub(super) fn observed_materialization_line() -> Option<String> {
+    materialization_line()
 }
 
 fn labels(index: usize, operation: &str) -> Option<(&'static str, &'static str)> {
@@ -274,5 +488,84 @@ mod tests {
         });
         assert!(result.is_err());
         STATE.with(|slot| assert!(slot.get().is_none()));
+    }
+
+    #[test]
+    fn supplementary_materialization_requires_bound_scope_and_first_identity() {
+        let comparisons = Comparisons {
+            image: "match",
+            user: "match",
+            command: "match",
+            groups: "match",
+        };
+        let guard = Run::for_owner(1);
+        stage(7, "bind_inspect");
+        observe_binding(2, 7, &"a".repeat(64), comparisons);
+        observe_binding(1, 6, &"a".repeat(64), comparisons);
+        observe_binding(1, 7, &"a".repeat(64), comparisons);
+        stage(7, "start");
+        observe_http_start(
+            1,
+            7,
+            500,
+            HttpError {
+                envelope: "message",
+                class: "runtime",
+                reason: "unclassified",
+            },
+        );
+        drop(guard);
+        assert!(observed_materialization_line().is_none());
+        let cleanup = Cleanup::for_owner(1);
+        let value = || InspectState {
+            status: Some("created"),
+            running: Some(false),
+            dead: Some(false),
+            oom: Some(false),
+            error: Some("PRIVATE_STATE_ERROR"),
+        };
+        observe_cleanup_inspect(2, 7, Some(&"a".repeat(64)), true, value());
+        observe_cleanup_inspect(1, 6, Some(&"a".repeat(64)), true, value());
+        observe_cleanup_inspect(1, 7, Some(&"b".repeat(64)), true, value());
+        assert!(
+            observed_materialization_line()
+                .unwrap()
+                .contains("cleanup=unavailable")
+        );
+        observe_cleanup_inspect(1, 7, Some(&"a".repeat(64)), false, value());
+        observe_cleanup_inspect(1, 7, Some(&"a".repeat(64)), true, value());
+        assert!(
+            observed_materialization_line()
+                .unwrap()
+                .contains("cleanup=identity_mismatch state=unavailable")
+        );
+        drop(cleanup);
+        assert!(observed_materialization_line().is_none());
+
+        let guard = Run::for_owner(1);
+        stage(7, "start");
+        observe_http_start(1, 7, 204, HttpError::unavailable("not_error_status"));
+        drop(guard);
+        let _cleanup = Cleanup::for_owner(1);
+        assert!(observed_materialization_line().is_none(), "success silence");
+    }
+
+    #[test]
+    fn supplementary_materialization_missing_binding_and_wrong_cleanup_owner_stay_unknown() {
+        let run = Run::for_owner(1);
+        stage(7, "start");
+        observe_http_start(1, 7, 500, HttpError::unavailable("empty"));
+        drop(run);
+        let cleanup = Cleanup::for_owner(1);
+        assert!(observed_materialization_line().unwrap().contains(
+            "image=unavailable user=unavailable command=unavailable groups=unavailable cleanup=unavailable"
+        ));
+        drop(cleanup);
+        let run = Run::for_owner(1);
+        stage(7, "start");
+        observe_http_start(1, 7, 500, HttpError::unavailable("empty"));
+        drop(run);
+        let _foreign_cleanup = Cleanup::for_owner(2);
+        assert!(observed_materialization_line().is_none());
     }
 }

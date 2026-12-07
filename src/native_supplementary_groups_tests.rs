@@ -1,6 +1,9 @@
 //! Registered source-only supplementary-groups-v2 lifecycle child, invocation 25.
 //! Only closed unadmitted observations; no capability or catalogue admission.
 
+#[path = "native_supplementary_materialization_tests.rs"]
+mod materialization_tests;
+
 use super::*;
 use crate::observation::{Availability, Origin};
 use crate::target::ContainerUser;
@@ -181,7 +184,7 @@ impl GroupState {
     }
 }
 
-fn create_group_fixture(run: &mut HealthRun, index: usize) {
+fn create_group_fixture(run: &mut HealthRun, index: usize, image: &Value) {
     group_stage(index, "absence_lookup");
     assert!(
         run.inspect(&run.names[index], false).0 == 404,
@@ -215,7 +218,8 @@ fn create_group_fixture(run: &mut HealthRun, index: usize) {
             .and_then(|text| text.strip_suffix('\n'))
             .unwrap_or_else(|| panic!("canonical supplementary CLI ID"));
         group_stage(index, "bind_inspect");
-        bind(run, index, id);
+        let value = bind(run, index, id);
+        observe_group_binding(run, index, id, image, &value);
         return;
     }
     let container = ContainerIntent {
@@ -281,12 +285,48 @@ fn create_group_fixture(run: &mut HealthRun, index: usize) {
         "supplementary create accepted without warnings"
     );
     group_stage(index, "bind_inspect");
-    bind(
-        run,
+    let id = created["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("canonical supplementary rendered ID"));
+    let value = bind(run, index, id);
+    observe_group_binding(run, index, id, image, &value);
+}
+
+// Compare the already-authenticated bind response, without retaining its body.
+fn observe_group_binding(run: &HealthRun, index: usize, id: &str, image: &Value, value: &Value) {
+    let compared = |actual: Option<bool>| match actual {
+        Some(true) => "match",
+        Some(false) => "mismatch",
+        None => "unavailable",
+    };
+    let actual_image = value["Image"].as_str().filter(|id| image_identifier(id));
+    let actual_command: Option<Vec<_>> = value["Config"]["Cmd"]
+        .as_array()
+        .and_then(|items| items.iter().map(Value::as_str).collect());
+    let groups = requested_groups(index);
+    let actual_groups = match value["HostConfig"].get("GroupAdd") {
+        None | Some(Value::Null) => Some(groups.is_empty()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()
+            .map(|actual| actual == groups),
+        _ => None,
+    };
+    supplementary_diagnostic::observe_binding(
+        std::ptr::from_ref(run).addr(),
         index,
-        created["Id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("canonical supplementary rendered ID")),
+        id,
+        supplementary_diagnostic::Comparisons {
+            image: compared(actual_image.map(|actual| Some(actual) == image["id"].as_str())),
+            user: compared(
+                value["Config"]["User"]
+                    .as_str()
+                    .map(|user| user == "12345:3456"),
+            ),
+            command: compared(actual_command.map(|command| command == ["sh", "-c", GROUP_PROCESS])),
+            groups: compared(actual_groups),
+        },
     );
 }
 
@@ -523,7 +563,7 @@ fn unknown_group_error(lane: &str, engine: &str, api: &str, package: &str, messa
 fn unknown_start_refusal(run: &mut HealthRun, image: &Value) -> Value {
     let package = required("NATIVE_DOCKER_PACKAGE");
     let index = UNKNOWN_SLOT;
-    create_group_fixture(run, index);
+    create_group_fixture(run, index, image);
     let id = run.ids[index].as_deref().unwrap();
     let inspect = || {
         let (status, value) = run.inspect(id, false);
@@ -883,7 +923,7 @@ fn live_supplementary_groups_match_engine() {
             let mut containers = Vec::new();
             for (offset, role) in ["oracle", "rendered"].into_iter().enumerate() {
                 let index = case * 2 + offset;
-                create_group_fixture(&mut run, index);
+                create_group_fixture(&mut run, index, &image);
                 group_stage(index, "start");
                 start(&run, index);
                 group_stage(index, "inspect_before");
@@ -908,6 +948,8 @@ fn live_supplementary_groups_match_engine() {
         run.finish_borrowed_work();
         (outer, daemon_uid, image, cases, captured, negative)
     }));
+    let diagnostic_cleanup =
+        supplementary_diagnostic::Cleanup::for_owner(std::ptr::from_ref(&run).addr());
     let before_calls = run.calls.get();
     let before_bytes = run.bytes.get();
     let cleanup_started = Instant::now();
@@ -916,6 +958,7 @@ fn live_supplementary_groups_match_engine() {
     let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
         .unwrap_or(CleanupDisposition::OuterTeardownRequired);
     let cleanup_elapsed = cleanup_started.elapsed();
+    diagnostic_cleanup.emit();
     terminal_cleanup(&mut run, &owner, disposition);
     let (outer, daemon_uid, image, cases, captured, negative) =
         require_verified_result(result, disposition);

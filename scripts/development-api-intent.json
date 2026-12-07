@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "previous_main": "8c5c058646e361cfa32209b7d77fcade366ae0ed",
-  "delta_sha256": "c927abd02bfd2d51d09fa29d558c0e7b3b6b13a29cbbf98c433f78883bb6e59a",
+  "previous_main": "03294e1d7d5f8bee55f72b56290ce656c2768e30",
+  "delta_sha256": "81364e4cce8aa6da81cc04575950c8c7a5e8d6f371ffb8ea171eb51de4eada11",
   "candidate_version": "0.2.0"
 }

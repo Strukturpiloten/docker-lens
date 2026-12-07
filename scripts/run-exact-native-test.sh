@@ -964,7 +964,7 @@ if footer and footer not in ([b"error" + cargo_failure],
                              [b"\x1b[1m\x1b[91merror\x1b[0m" + cargo_failure]):
     sys.exit(0)
 details = [(i, line) for i, line in enumerate(lines) if family in line]
-cause_pattern = family + rb": cause=(guard_missing|guard_error|lookup_unreachable)"
+cause_pattern = family + rb": cause=(guard_missing|guard_error|lookup_unreachable|read_refused)"
 children = [(i, line) for i, line in enumerate(lines) if child_family in line]
 child = None
 joined_resolver = False
@@ -1005,7 +1005,7 @@ if children:
                                           b"answer_inconsistent", b"alias_missing")):
             sys.exit(0)
 
-    resolver_causes = {b"guard_missing": 42, b"guard_error": 42, b"lookup_unreachable": 1}
+    resolver_causes = {b"guard_missing": 42, b"guard_error": 42, b"lookup_unreachable": 1, b"read_refused": 1}
     oci_phases = {b"engine_oci_create": b"create", b"engine_oci_start": b"start"}
     engine_errnos = {b"engine_eagain", b"engine_eacces", b"engine_eperm", b"engine_enospc", b"engine_emfile"}
     docker_causes = {b"docker_exit", b"docker_socket_unreachable",
@@ -1042,6 +1042,24 @@ if joined_resolver and len(returns) == 1:
         print(detail.decode())
 if child is not None:
     print(child.decode())
+    peer_family = b"DOCKERLENS_NATIVE_DNS_PEER"
+    peers = [(i, line) for i, line in enumerate(lines) if peer_family in line]
+    if len(peers) == len(returns) == 1:
+        peer_at, peer = peers[0]
+        returned, diagnostic = returns[0]
+        observation = re.fullmatch(
+            peer_family + rb": dotted_a=(matched_a|mismatched_a|nxdomain|refused|no_server|read_refused|unknown)", peer
+        )
+        if (observation is not None and children[0][0] < peer_at and peer_at + 1 == returned < panic
+                and re.fullmatch(sys.argv[1].encode(), diagnostic)
+                and diagnostic.startswith(b"DOCKERLENS_NATIVE_DNS_DIAG: peer=ready ")):
+            outcome = observation[1]
+            passed = b" dotted_a=pass " in diagnostic
+            failed_a = b" dotted_a=fail " in diagnostic
+            if (passed and outcome == b"matched_a"
+                    or failed_a and outcome != b"matched_a"
+                    or passed and outcome == b"unknown"):
+                print(peer.decode())
 ' "$dns_diag_pattern" 2>/dev/null) || edge_dns_causal=
 fi
 inner_topology_diag=
@@ -1247,6 +1265,12 @@ if [[ $target == native_network_attachment && $test_name == live_network_attachm
       if (cleanup_count == 1) print cleanup
     }
   ' <<<"$result")
+fi
+network_rich_diagnostics=
+if (( exact_network_rich && !raw_capture_invalid && !foreign_family && original_run_status == 101 )) &&
+   [[ -z $edge_dns_causal && $result == *'DOCKERLENS_NATIVE_RICH'* ]]; then
+  network_rich_diagnostics=$(materialize_native_raw "$capture_directory/run.raw" |
+    python3 -I "$script_dir/native_network_rich_diagnostic.py" 2>/dev/null) || network_rich_diagnostics=
 fi
 native_last_marker bind_relabel_marker 'DOCKERLENS_NATIVE_CHECK: bind_relabel_' '^DOCKERLENS_NATIVE_CHECK: bind_relabel_(context|oracle|rendered|cleanup|cleanup_unverified|evidence)$'
 if [[ -n $bind_relabel_marker ]]; then marker=$bind_relabel_marker; fi
@@ -1460,7 +1484,9 @@ case $target in
         }')
     ;;
   native_target | native_volume | native_network | native_volume_label | native_container | native_identity | native_external_network)
-    panic_site=$(sed -nE "s/^thread '.*'( \([0-9]{1,10}\))? panicked at src\/(${target}_tests)\.rs:([0-9]{1,6}):([0-9]{1,4}):$/DOCKERLENS_NATIVE_PANIC: source=\2 line=\3 column=\4/p" <<<"$result" | tail -n 1)
+    if (( !exact_network_rich )) || [[ -n $edge_dns_causal || $result != *'DOCKERLENS_NATIVE_RICH'* ]]; then
+      panic_site=$(sed -nE "s/^thread '.*'( \([0-9]{1,10}\))? panicked at src\/(${target}_tests)\.rs:([0-9]{1,6}):([0-9]{1,4}):$/DOCKERLENS_NATIVE_PANIC: source=\2 line=\3 column=\4/p" <<<"$result" | tail -n 1)
+    fi
     ;;
 esac
 if (( run_status != 0 )); then
@@ -1536,6 +1562,7 @@ if (( run_status != 0 )); then
   if [[ -n $stop_signal_lifecycle ]]; then echo "$stop_signal_lifecycle" >&2; fi
   if [[ -n $network_attachment_causal_marker && $network_attachment_causal_marker != "$marker" ]]; then echo "$network_attachment_causal_marker" >&2; fi
   if [[ -n $network_attachment_diagnostics ]]; then printf '%s\n' "$network_attachment_diagnostics" >&2; fi
+  if [[ -n $network_rich_diagnostics ]]; then printf '%s\n' "$network_rich_diagnostics" >&2; fi
   if [[ -n $bind_relabel_causal_marker && $bind_relabel_causal_marker != "$marker" ]]; then echo "$bind_relabel_causal_marker" >&2; fi
   if [[ -n $external_network_causal_marker && $external_network_causal_marker != "$marker" ]]; then echo "$external_network_causal_marker" >&2; fi
   if [[ -n $port_diagnostics ]]; then printf '%s' "$port_diagnostics" >&2; fi

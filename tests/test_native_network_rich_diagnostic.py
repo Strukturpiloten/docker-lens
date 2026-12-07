@@ -1,0 +1,368 @@
+"""Exercise exact selector 6 failure projection through the ordinary wrapper."""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME = "live_network_render_matches_engine"
+SELECTED = f"native_network_tests::{NAME}"
+PHASE = "DOCKERLENS_NATIVE_RICH: phase="
+PRIMARY = "DOCKERLENS_NATIVE_RICH_PRIMARY:"
+CLEANUP = "DOCKERLENS_NATIVE_ATTACHMENT_CLEANUP:"
+DROP = "DOCKERLENS_NATIVE_CHECK: network_attachment_cleanup_unverified"
+PRIVATE = "PRIVATE_RICH_DIAGNOSTIC_CANARY"
+FAILURE = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out;"
+SUCCESS = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out;"
+PHASES = ["context", "oracle", "oracle_cleanup", "rendered", "rendered_cleanup", "final"]
+SITES = ("native_network_rich_tests", "native_network_attachment_tests")
+RICH_SOURCE = Path("src") / f"{SITES[0]}.rs"
+ASSERTION_LINE = next(
+    number
+    for number, line in enumerate((ROOT / RICH_SOURCE).read_text().splitlines(), 1)
+    if line == "    assert_eq!(unique.len(), 4);"
+)
+DROP_ROW = f"{CLEANUP} origin=drop role=oracle operation=delete slot=ordinary_network"
+ROLE_ROW = f"{CLEANUP} origin=role role=oracle operation=status slot=primary_network"
+
+
+def panic(source=SITES[0], line=ASSERTION_LINE, selected=SELECTED, column=5):
+    return f"thread '{selected}' (12345) panicked at src/{source}.rs:{line}:{column}:"
+
+
+def transcript(body, *, direct=(), captured=True, serial=False, name=NAME):
+    selected = f"native_network_tests::{name}"
+    prefix = f"test {selected} ... "
+    start = ["", "running 1 test", ""]
+    middle = [*direct] if captured else [*body, *direct]
+    if serial:
+        # In a serial run a direct write (or the uncaptured first marker) can
+        # share the selected test prefix, then FAILED has no prefix.
+        if not middle:
+            middle = [""]
+        middle[0] = prefix + middle[0]
+        middle.append("FAILED")
+    else:
+        middle.append(prefix + "FAILED")
+    middle.extend(["", "failures:", ""])
+    if captured:
+        middle.extend([f"---- {selected} stdout ----", *body])
+    return "\n".join(
+        [
+            *start,
+            *middle,
+            "",
+            "failures:",
+            f"    {selected}",
+            "",
+            FAILURE,
+            "",
+            "error: test failed, to rerun pass `--lib`",
+            "",
+        ]
+    )
+
+
+class RichNetworkDiagnosticTests(unittest.TestCase):
+    def test_rust_marks_the_actual_work_and_cleanup_boundaries(self):
+        source = (ROOT / "src/native_network_rich_tests.rs").read_text()
+        role = source.split("fn role(", 1)[1].split("pub(crate) fn verify()", 1)[0]
+        self.assertLess(
+            role.index("DOCKERLENS_NATIVE_RICH: phase={role}_cleanup"),
+            role.index("run.cleanup(CleanupOrigin::Role)"),
+        )
+        verify = source.split("pub(crate) fn verify()", 1)[1].split("#[test]", 1)[0]
+        boundary = (
+            "phase=context",
+            "Run::new_for(true)",
+            "phase=oracle",
+            'role(&mut run, "oracle")',
+            "phase=rendered",
+            'role(&mut run, "rendered")',
+            "phase=final",
+            "publish(&run.path",
+        )
+        indices = [verify.index(item) for item in boundary]
+        self.assertEqual(indices, sorted(indices))
+
+    def replay(self, data, *, name=NAME, status=101, required=(), source=ROOT, timeout=15):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            captures = scratch / "captures"
+            captures.mkdir()
+            raw = scratch / "raw"
+            raw.write_bytes(data.encode() if isinstance(data, str) else data)
+            cargo = scratch / "cargo"
+            cargo.write_text("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+selected = os.environ["RICH_CONTROL_TEST"]
+if "--list" in sys.argv:
+    print(selected + ": test")
+else:
+    assert "--exact" in sys.argv and selected == sys.argv[-1]
+    sys.stdout.buffer.write(Path(os.environ["RICH_CONTROL_RAW"]).read_bytes())
+    raise SystemExit(int(os.environ["RICH_CONTROL_STATUS"]))
+""")
+            cargo.chmod(0o700)
+            env = dict(
+                os.environ,
+                PATH=f"{scratch}{os.pathsep}{os.environ['PATH']}",
+                TMPDIR=str(captures),
+                RICH_CONTROL_TEST=f"native_network_tests::{name}",
+                RICH_CONTROL_RAW=str(raw),
+                RICH_CONTROL_STATUS=str(status),
+            )
+            result = subprocess.run(
+                [source / "scripts/run-exact-native-test.sh", "native_network", name],
+                cwd=source,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            self.assertFalse(list(captures.iterdir()))
+        self.assertNotIn(PRIVATE, result.stdout + result.stderr)
+        if status:
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(
+                f"required native test native_network::{name} failed (exit {status})", result.stderr
+            )
+            self.assertNotIn("required native test passed:", result.stdout + result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(
+                result.stdout, f"required native test passed: native_network::{name}\n"
+            )
+        for line in required:
+            self.assertIn(line, result.stderr.splitlines())
+        return [row for row in result.stderr.splitlines() if row.startswith((PRIMARY, CLEANUP))]
+
+    def combined(self, *, captured=True, serial=False, first=None, rows=(DROP_ROW,), tail=()):
+        body = [
+            *(PHASE + phase for phase in PHASES[:2]),
+            first or panic(),
+            PRIVATE,
+            panic(SITES[1], 456),
+        ]
+        if captured:
+            return transcript([*body, DROP, *tail], direct=rows, captured=True, serial=serial)
+        return transcript([*body, *rows, DROP, *tail], captured=False, serial=serial)
+
+    def test_primary_and_drop_cleanup_remain_separate_in_both_layouts(self):
+        for captured in (True, False):
+            for serial in (True, False):
+                with self.subTest(captured=captured, serial=serial):
+                    self.assertEqual(
+                        self.replay(self.combined(captured=captured, serial=serial)),
+                        [
+                            f"{PRIMARY} phase=oracle source={SITES[0]} line={ASSERTION_LINE} column=5",
+                            DROP_ROW,
+                        ],
+                    )
+
+    def test_cleanup_only_keeps_the_first_role_tuple_and_no_primary(self):
+        for captured in (True, False):
+            for serial in (True, False):
+                body = [
+                    *(PHASE + phase for phase in PHASES[:3]),
+                    panic(SITES[1]),
+                    PRIVATE,
+                    panic(line=456),
+                    DROP,
+                ]
+                if captured:
+                    raw = transcript(body, direct=[ROLE_ROW], serial=serial)
+                else:
+                    raw = transcript(
+                        [*body[:5], ROLE_ROW, *body[5:]], captured=False, serial=serial
+                    )
+                with self.subTest(captured=captured, serial=serial):
+                    self.assertEqual(self.replay(raw), [ROLE_ROW])
+
+    def test_later_cleanup_can_recheck_prior_role_absence(self):
+        row = f"{CLEANUP} origin=role role=oracle operation=id_absence slot=ordinary_network"
+        body = [*(PHASE + phase for phase in PHASES[:5]), panic(SITES[1]), row, DROP]
+        self.assertEqual(self.replay(transcript(body, captured=False)), [row])
+        body[-2] = row.replace("id_absence", "delete")
+        self.assertEqual(self.replay(transcript(body, captured=False)), [])
+
+    def test_terminal_roster_must_list_only_the_selected_failure(self):
+        roster = f"\nfailures:\n    {SELECTED}\n"
+        for captured in (True, False):
+            for serial in (True, False):
+                raw = self.combined(captured=captured, serial=serial)
+                self.assertEqual(raw.count(roster), 1)
+                cases = {
+                    "foreign": raw.replace(
+                        roster, f"\nfailures:\n    foreign::other\n    {SELECTED}\n"
+                    ),
+                    "absent": raw.replace(roster, f"\n    {SELECTED}\n"),
+                    "panic": raw.replace(panic() + "\n", "").replace(
+                        roster, f"\nfailures:\n{panic()}\n    {SELECTED}\n"
+                    ),
+                }
+                for case, malformed in cases.items():
+                    with self.subTest(captured=captured, serial=serial, case=case):
+                        self.assertEqual(self.replay(malformed, required=(DROP, FAILURE)), [])
+
+    def test_role_cleanup_after_terminal_drop_is_refused(self):
+        for captured in (True, False):
+            for serial in (True, False):
+                body = [*(PHASE + phase for phase in PHASES[:3]), panic(SITES[1]), DROP, ROLE_ROW]
+                with self.subTest(captured=captured, serial=serial):
+                    raw = transcript(body, captured=captured, serial=serial)
+                    self.assertEqual(self.replay(raw, required=(DROP, FAILURE)), [])
+
+    def test_missing_or_ambiguous_cleanup_does_not_replace_primary(self):
+        expected = [f"{PRIMARY} phase=oracle source={SITES[0]} line={ASSERTION_LINE} column=5"]
+        rows = [
+            (),
+            (DROP_ROW, DROP_ROW),
+            (DROP_ROW + " " + PRIVATE,),
+            (DROP_ROW.replace("ordinary_network", "secondary_peer"),),
+            (DROP_ROW.replace("slot=ordinary_network", "slot=none"),),
+            (DROP_ROW.replace("origin=drop", "origin=terminal"),),
+        ]
+        for case in rows:
+            with self.subTest(case=case):
+                self.assertEqual(self.replay(self.combined(rows=case)), expected)
+        raw = self.combined(captured=False).replace(DROP_ROW + "\n", "")
+        raw = raw.replace(panic() + "\n", DROP_ROW + "\n" + panic() + "\n")
+        self.assertEqual(self.replay(raw), expected)
+        raw = self.combined().replace(DROP + "\n", "").replace(panic(), DROP + "\n" + panic())
+        self.assertEqual(self.replay(raw), expected)
+
+    def test_wrong_or_missing_first_site_and_later_panics_keep_only_cleanup(self):
+        for first in (
+            panic("native_network_tests"),
+            panic("other_source"),
+            panic(selected="unknown_worker"),
+            panic(SITES[0], 0),
+            panic(SITES[0], 999999),
+            "no primary observation",
+        ):
+            with self.subTest(first=first):
+                raw = self.combined(first=first).replace(
+                    panic(SITES[1], 456),
+                    "" if first == "no primary observation" else panic(SITES[1], 456),
+                )
+                self.assertEqual(self.replay(raw), [DROP_ROW])
+        owner = "thread 'worker' panicked at src/native_network_rich_tests.rs:91:5:\n"
+        raw = self.combined().replace(DROP_ROW, owner + DROP_ROW)
+        self.assertEqual(self.replay(raw), [DROP_ROW])
+
+    def test_primary_column_must_fit_the_actual_assertion_line(self):
+        size = len((ROOT / RICH_SOURCE).read_text().splitlines()[ASSERTION_LINE - 1])
+        for column in (size + 1, 9999):
+            with self.subTest(column=column):
+                raw = self.combined(first=panic(column=column))
+                self.assertEqual(self.replay(raw, required=(DROP, FAILURE)), [DROP_ROW])
+
+    def test_source_lookup_refuses_nonregular_or_outside_paths_without_waiting(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            isolated = Path(temporary)
+            (isolated / "scripts").mkdir()
+            for name in (
+                "run-exact-native-test.sh",
+                "native_gnu_timeout.py",
+                "native_network_rich_diagnostic.py",
+            ):
+                shutil.copy2(ROOT / "scripts" / name, isolated / "scripts" / name)
+            source = isolated / RICH_SOURCE
+            source.parent.mkdir()
+            raw = self.combined()
+
+            def cleanup_only(data=raw):
+                self.assertEqual(
+                    self.replay(data, source=isolated, required=(DROP, FAILURE), timeout=3),
+                    [DROP_ROW],
+                )
+
+            cleanup_only()
+            unrelated = isolated / "unrelated.rs"
+            shutil.copyfile(ROOT / RICH_SOURCE, unrelated)
+            source.symlink_to(unrelated)
+            cleanup_only()
+            source.unlink()
+            os.mkfifo(source, 0o600)
+            cleanup_only()
+            source.unlink()
+            source.mkdir()
+            cleanup_only()
+            source.rmdir()
+            with source.open("wb") as file:
+                file.truncate(1_048_577)
+            cleanup_only()
+
+            source.write_bytes(b"// a\r\n")
+            valid = self.combined(first=panic(line=1, column=4))
+            self.assertEqual(
+                self.replay(valid, source=isolated),
+                [f"{PRIMARY} phase=oracle source={SITES[0]} line=1 column=4", DROP_ROW],
+            )
+            cleanup_only(self.combined(first=panic(line=1, column=5)))
+            for ambiguous in ("// é\n".encode(), b"\t// a\n"):
+                source.write_bytes(ambiguous)
+                cleanup_only(self.combined(first=panic(line=1, column=1)))
+
+            real_directory = isolated / "outside-src"
+            source.parent.rename(real_directory)
+            shutil.copyfile(ROOT / RICH_SOURCE, real_directory / source.name)
+            source.parent.symlink_to(real_directory, target_is_directory=True)
+            cleanup_only()
+
+    def test_bad_scope_wrong_selector_and_conflicting_layout_fail_closed(self):
+        raw = self.combined()
+        cases = [
+            raw.replace(PHASE + "context\n", ""),
+            raw.replace(PHASE + "oracle\n", PHASE + "oracle\n" + PHASE + "oracle\n"),
+            raw.replace(PHASE + "oracle", PHASE + "rendered"),
+            raw.replace(panic(), panic() + "\n" + PHASE + "oracle_cleanup"),
+            raw.replace("running 1 test", "running 2 tests"),
+            raw.replace(SELECTED + " stdout", "another_test stdout"),
+            raw.replace(SELECTED + " ... FAILED", SELECTED + " ... ok"),
+            raw.replace(FAILURE, SUCCESS),
+            raw[:-1],
+            raw.encode() + b"\0",
+            raw + PRIVATE + "\n",
+        ]
+        for case in cases:
+            with self.subTest(case=str(case)[:100]):
+                self.assertEqual(self.replay(case), [])
+        wrong_name = "live_internal_network_blocks_external_egress"
+        self.assertEqual(self.replay(raw.replace(NAME, wrong_name), name=wrong_name), [])
+
+    def test_wrapper_status_success_and_deadline_keep_original_outcome(self):
+        for status in (124, 137):
+            with self.subTest(status=status):
+                self.assertEqual(self.replay(self.combined(), status=status), [])
+        success = "\n".join([*map(lambda phase: PHASE + phase, PHASES), SUCCESS, ""])
+        self.assertEqual(self.replay(success, status=0), [])
+
+    def test_existing_dns_projection_still_exports_the_original_child(self):
+        stage = "DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns"
+        child = (
+            "DOCKERLENS_NATIVE_DNS_CHILD: stage=cli_resolver termination=exit status=1 "
+            "capture=complete phase=unknown class=unknown"
+        )
+        payload = [
+            stage,
+            stage + "_cli_resolver",
+            child,
+            panic("native_network_tests"),
+            "edge-side peer must resolve edge-only alias to its inspected IPv4",
+            PRIVATE,
+        ]
+        for captured in (True, False):
+            data = transcript(payload, captured=captured)
+            with self.subTest(captured=captured):
+                self.assertEqual(self.replay(data, required=(stage + "_cli_resolver", child)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -31,8 +31,9 @@ records, wrong owners or fixture roles, negative controls, malformed framing,
 foreign capture owners and wrapper timeouts cannot supply HTTP detail. No public
 manifest, capability admission, image, workflow, tool or Renovate pin changes.
 
-For a failed invocation 25, the wrapper projects at most one fixed supplementary
-record. A `DOCKERLENS_NATIVE_SUPPLEMENTARY_CHILD` row carries the finite sequence
+For a failed invocation 25, the wrapper projects one original supplementary
+failure record and, for an HTTP START failure, an optional finite materialization
+companion after cleanup. A `DOCKERLENS_NATIVE_SUPPLEMENTARY_CHILD` row carries the finite sequence
 step, case, role, operation, waited layer (`curl_timer` or `outer_exec_timer`),
 termination (`exit` or `signal`) and original numeric value. The observer uses
 exactly the existing `child.wait()` result after stream joins and before the
@@ -50,7 +51,7 @@ have only rendered create, never CLI create or permission effects. The wrapper
 requires the exact reachable ordered prefix, matching stage/child labels, one
 failure row and the complete failed-one-test summary with Cargo status 101.
 Foreign/earlier panics, wrong payloads, duplicate/conflicting/malformed rows,
-post-cleanup rows, invalid combinations, truncated/oversized/NUL captures and
+post-cleanup failure rows, invalid combinations, truncated/oversized/NUL captures and
 wrapper timeout statuses cannot supply a diagnostic. Supplementary selection
 uses the existing 1-MiB private capture owner. Projection rereads the original
 `run.raw` through a no-follow descriptor in its owner-private 0700 directory,
@@ -66,11 +67,43 @@ projects `DOCKERLENS_NATIVE_SUPPLEMENTARY_STAGE` with
 `waited_status=unobserved`. This is the last observed stage, not a claim that its
 child failed: configuration/HTTP/receipt assertions can fail after a successful
 child. Child stream-limit failures likewise expose no child-status detail.
-Success prints neither record. The original child-success assertion, native
+Success prints no diagnostic record. The original child-success assertion, native
 failure, request paths, byte/call/time budgets and once-only cleanup remain
 unchanged. No additional runtime request, retry, dependency or pin is introduced;
 Renovate extraction ownership is unchanged. These controls are diagnostic source
 evidence and do not establish native compatibility or release qualification.
+
+For a shared START failure, `DOCKERLENS_NATIVE_SUPPLEMENTARY_MATERIALIZATION`
+retains only finite facts from the same existing pre-START bind and first existing
+cleanup name inspect. The pre-START comparisons independently report resolved
+Image, exact requested User and Cmd, and ordered GroupAdd as match, mismatch or
+unavailable. Missing/null/empty GroupAdd matches only the omitted case. Both CLI
+and rendered bindings use this observer. It does not assert matching entrypoint,
+all HostConfig defaults or post-start kernel effects.
+
+An in-memory canonical created ID, owner address, slot and original HTTP scope
+bind cleanup evidence to that very fixture. The original diagnostic scope clears
+before cleanup; a separate finite cleanup observer cannot capture cleanup child
+failures as the original START failure. Missing binding, missing/non-200 inspect,
+wrong owner/slot or an unauthenticated ID leave state unavailable. A conflicting
+first identity is sticky; later readback cannot promote it. An authenticated
+first response retains only finite State.Status, Running, Dead and OOMKilled
+observations and Error availability/emptiness. Nonempty State.Error remains
+unclassified, including ambiguous text; no runtime cause is inferred. The
+original START status/envelope/class/reason classification remains unchanged.
+No raw Engine message, State.Error, identity or payload is written to a log,
+artifact or private diagnostic packet. Only the canonical ID remains in memory
+until this observer clears, never in output.
+
+The companion must follow the unique cleanup marker and the original selected
+START panic, precede the selected FAILED terminal row, and match the original
+HTTP record's reachable step/case/role/operation. It cannot appear alone or beside
+a child-only or stage-only failure. Duplicate, malformed, conflicting or misplaced
+companions refuse companion projection. The original HTTP/child/stage record
+retains its independent validation; invalid detail cannot promote or discard it. Both real libtest layouts retain the unchanged
+HTTP record, original failure and independent cleanup refusal. The observer uses
+no additional Engine request, retry, deadline or response budget; a closed output
+pipe cannot prevent terminal cleanup or replace the original panic.
 
 `supplementary-groups-v2` is an integrated source-only lifecycle child for
 DockerLens #39/#31. The recovered canonical source registers it as mandatory canonical invocation 25, followed by its strict private

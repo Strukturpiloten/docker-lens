@@ -15,9 +15,10 @@ FIELDS = r"step=([1-9][0-9]?) case=(omitted|one|pair|named|mixed|unknown) role=(
 STAGE = re.compile(PREFIX + "STAGE: " + FIELDS)
 CHILD = re.compile(PREFIX + "CHILD: " + FIELDS + r" layer=(outer_exec_timer|curl_timer) termination=(exit|signal) value=([1-9][0-9]{0,2})")
 HTTP = re.compile(PREFIX + "HTTP: " + FIELDS + r" site=lifecycle_start expected=204 actual=([0-9]{1,5}) envelope=(message|empty|invalid_json|invalid_shape|oversized|not_error_status) class=(identity|uidmap|userns|cgroup|network|storage|mount|runtime|permission|unclassified|unavailable) reason=(operation_not_permitted|permission_denied|invalid_argument|not_found|resource_exhausted|timeout|unclassified|unavailable)")
+MATERIALIZATION = re.compile(PREFIX + "MATERIALIZATION: " + FIELDS + r" image=(match|mismatch|unavailable) user=(match|mismatch|unavailable) command=(match|mismatch|unavailable) groups=(match|mismatch|unavailable) cleanup=(owned|identity_mismatch|unavailable) state=(created|running|paused|restarting|removing|exited|dead|unknown|unavailable) running=(true|false|unavailable) dead=(true|false|unavailable) oom=(true|false|unavailable) error=(empty|unclassified|unavailable) reason=(none|unclassified|unavailable)")
 # Exact reviewed shared guard, not another equality with the same closed payload.
 # The source-position regression must pass whenever this assertion moves.
-START_SITE = "src/native_lifecycle_tests.rs:1043:5:"
+START_SITE = "src/native_lifecycle_tests.rs:1057:5:"
 
 
 def sequence():
@@ -41,6 +42,27 @@ def layers(case, role, operation):
     if operation == "create_cli":
         return {"outer_exec_timer"}
     return {"curl_timer"}
+
+
+def materialization_detail(lines, stage, first, terminal):
+    # This optional companion cannot repair or discard the independently
+    # authenticated original HTTP record. Its own chronology remains strict.
+    candidates = [(at, MATERIALIZATION.fullmatch(line)) for at, line in enumerate(lines)
+                  if PREFIX + "MATERIALIZATION" in line]
+    if len(candidates) != 1 or candidates[0][1] is None:
+        return ""
+    at, match = candidates[0]
+    cleanup = [i for i, line in enumerate(lines) if line == "DOCKERLENS_NATIVE_CHECK: supplementary_groups_cleanup"]
+    if (match.groups()[:4] != stage or stage[3] != "start"
+            or len(cleanup) != 1 or not first < cleanup[0] < at < terminal):
+        return ""
+    (_step, _case, _role, _op, _image, _user, _command, _groups,
+     custody, state, running, dead, oom, error, reason) = match.groups()
+    if custody != "owned" and any(field != "unavailable" for field in (state, running, dead, oom, error, reason)):
+        return ""
+    if (error, reason) not in (("empty", "none"), ("unclassified", "unclassified"), ("unavailable", "unavailable")):
+        return ""
+    return "\n" + lines[at]
 
 
 def project(data, selected, status):
@@ -112,6 +134,8 @@ def project(data, selected, status):
     for at, line in enumerate(lines):
         if PREFIX not in line:
             continue
+        if PREFIX + "MATERIALIZATION" in line:
+            continue
         if not phases[0] < at < first:
             return ""
         match = STAGE.fullmatch(line)
@@ -157,7 +181,7 @@ def project(data, selected, status):
             line, _status = http
             if lines[first + 1:first + 2] != ["closed health metadata equality failed"]:
                 return ""
-            return line
+            return line + materialization_detail(lines, stage, first, terminal[0][0])
         if ("src/native_lifecycle_tests.rs:" in lines[first] or first + 1 >= len(lines)
                 or lines[first + 1] != "original native command must complete successfully"):
             return ""
