@@ -412,6 +412,63 @@ if (( exact_pids && !raw_capture_invalid && !foreign_family )); then
   measurement_projection_status=0
   pids_measurement_refusal=$(python3 -I -c '
 import hashlib, os, re, stat, sys
+
+def retain_measurement(projected):
+    # Optional locator evidence cannot erase an independently valid refusal.
+    sys.stdout.buffer.write(projected + b"\n")
+    sys.exit(0)
+
+def membership_chronology(data, lines, eof, locate, selected, status):
+    # The cleanup path reports first, then the measurement EOF and panic.
+    # The original RootChannel drop writes its closed detail during unwind.
+    if status != "101" or not data.endswith(b"\n") or re.search(rb"[\x00-\x08\x0b-\x1f\x7f]", data):
+        return False
+    prefix = b"test " + selected + b" ... "
+    plain = [line.strip(b" \t") for line in lines]
+    families = (b"DOCKERLENS_NATIVE_PIDS_MEASUREMENT_REFUSAL", b"DOCKERLENS_NATIVE_PIDS_LOCATE",
+                b"DOCKERLENS_NATIVE_PIDS_SETUP_REFUSAL", b"DOCKERLENS_NATIVE_PIDS_IO",
+                b"DOCKERLENS_NATIVE_PIDS_START", b"DOCKERLENS_NATIVE_PIDS_BIND")
+    protocol = [(i, line) for i, line in enumerate(lines) if line.lstrip(b" \t").startswith(families)]
+    if ([i for i, _line in protocol] != [eof, locate]
+            or any(line != line.lstrip(b" \t") for _i, line in protocol)):
+        return False
+    run = [i for i, line in enumerate(plain) if line.startswith(b"running ")]
+    context = [i for i, line in enumerate(plain) if line in (
+        b"DOCKERLENS_NATIVE_CHECK: pids_context", prefix + b"DOCKERLENS_NATIVE_CHECK: pids_context")]
+    cleanup = [i for i, line in enumerate(plain) if line == b"DOCKERLENS_NATIVE_CHECK: pids_cleanup"]
+    panics = [i for i, line in enumerate(plain) if line.startswith(b"thread ") and b" panicked at" in line]
+    tests = [i for i, line in enumerate(plain) if line.startswith(b"test ") and b" ... " in line]
+    summaries = [i for i, line in enumerate(plain) if line.startswith(b"test result:")]
+    rosters = [i for i, line in enumerate(plain) if line == b"failures:"]
+    members = [i for i, line in enumerate(plain) if line == selected]
+    if (any(len(indices) != 1 for indices in (run, context, cleanup, panics, tests, summaries, members))
+            or len(rosters) != 2 or any(re.fullmatch(rb"---- .* stdout ----", line.strip()) for line in lines)):
+        return False
+    if any(lines[i] != b"failures:" for i in rosters) or lines[members[0]] != b"    " + selected:
+        return False
+    serial = lines[context[0]].startswith(prefix)
+    if lines[context[0]] != (prefix if serial else b"") + b"DOCKERLENS_NATIVE_CHECK: pids_context" or lines[cleanup[0]] != b"DOCKERLENS_NATIVE_CHECK: pids_cleanup":
+        return False
+    terminal = [i for i, line in enumerate(lines) if line == (b"FAILED" if serial else prefix + b"FAILED")]
+    all_terminal = [i for i, line in enumerate(plain) if re.fullmatch(
+        rb"(?:test .+ \.\.\. )?(?:ok|FAILED|ignored(?:, .*)?)", line)]
+    if len(terminal) != 1 or all_terminal != terminal or tests != ([context[0]] if serial else terminal):
+        return False
+    panic, test, summary = panics[0], terminal[0], summaries[0]
+    if not test < rosters[0] < rosters[1] < members[0] < summary:
+        return False
+    if any(lines[rosters[0] + 1:rosters[1]]) or any(lines[rosters[1] + 1:members[0]]) or any(lines[members[0] + 1:summary]):
+        return False
+    if not run[0] < context[0] < cleanup[0] < eof < panic or not panic + 1 < locate < test < summary:
+        return False
+    header = rb"thread \x27" + re.escape(selected) + rb"\x27(?: \([0-9]{1,10}\))? panicked at src/native_pids_tests\.rs:5386:13:"
+    failure = (rb"test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;"
+               rb"(?: finished in [0-9]+\.[0-9]+s)?")
+    return (lines[run[0]] == b"running 1 test" and not any(lines[eof + 1:panic])
+            and re.fullmatch(header, lines[panic]) is not None
+            and lines[panic + 1] == b"private native PIDs observation refused"
+            and re.fullmatch(failure, lines[summary]) is not None)
+
 try:
     descriptor = os.open(sys.argv[2], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as capture:
@@ -427,7 +484,7 @@ try:
     family = b"DOCKERLENS_NATIVE_PIDS_MEASUREMENT_REFUSAL"
     lines = data.split(b"\n")
     observations = [(index, line) for index, line in enumerate(lines) if line.startswith(family)]
-    locates = [(index, line) for index, line in enumerate(lines) if line.startswith(b"DOCKERLENS_NATIVE_PIDS_LOCATE")]
+    locates = [(index, line) for index, line in enumerate(lines) if line.lstrip(b" \t").startswith(b"DOCKERLENS_NATIVE_PIDS_LOCATE")]
     if not observations and not locates:
         sys.exit(0)
     positive = any(line == b"DOCKERLENS_NATIVE_CHECK: pids_evidence" or line.startswith(b"test result: ok.") for line in lines)
@@ -480,11 +537,13 @@ try:
             sys.exit(0)
         projected += b" caller=" + caller + b" slot=" + slot + b" phase=" + phase
         if locates:
-            if caller != b"locate_batch" or len(locates) != 1:
+            if caller != b"locate_batch":
                 sys.exit(0)
+            if len(locates) != 1:
+                retain_measurement(projected)
             locate_index, locate_line = locates[0]
             if locate_index == len(lines) - 1 or len(locate_line) > 111:
-                sys.exit(0)
+                retain_measurement(projected)
             stages = (b"input", b"inspect", b"discovery", b"membership", b"distinctness", b"recheck", b"freeze", b"transfer", b"namespace", b"module", b"epoch",
               b"discwalk", b"disccoverage", b"discrecords", b"discmatch", b"discrecheck", b"discrelease",
               b"mleaseentry", b"mrecord", b"mprocbind", b"mstatussame", b"mscope",
@@ -505,18 +564,37 @@ try:
               b"mreadsyscall", b"mreadcap", b"mreadclose")
             categories = (b"BindingFailed", b"UnsupportedPeerPidfd", b"PeerExited", b"NamespaceUnreachable", b"NoMatch",
                           b"AmbiguousMatch", b"UnsupportedEventSemantics", b"ConfiguredOuterUnavailable", b"BoundaryRefusal", b"TopologyRefusal", b"unclassified")
-            match = re.fullmatch(rb"DOCKERLENS_NATIVE_PIDS_LOCATE: stage=([a-z]+) category=([A-Za-z]+)", locate_line)
+            match = re.fullmatch(
+                rb"DOCKERLENS_NATIVE_PIDS_LOCATE: stage=([a-z]+) category=([A-Za-z]+)"
+                rb"(?: r=([-0-5]) c=([a-z_]+)(?: m=(max|0|[1-9][0-9]{0,18}))?)?", locate_line)
             if match is None:
-                sys.exit(0)
-            stage, category = match.groups()
+                retain_measurement(projected)
+            stage, category, member_role, member_check, member_maximum = match.groups()
             if stage == b"mprocpidfd":
                 categories += (b"PidfdEsrch", b"PidfdEperm", b"PidfdEacces", b"PidfdEbadf",
                                b"PidfdEmfile", b"PidfdEnfile", b"PidfdEnomem", b"PidfdEnosys",
                                b"PidfdEnodev", b"PidfdEinval", b"PidfdEintr", b"PidfdOtherOs")
             if stage not in stages or category not in categories:
-                sys.exit(0)
+                retain_measurement(projected)
             projected += (b" source_stage=" + next(value for value in stages if value == stage)
                           + b" source_category=" + next(value for value in categories if value == category))
+            if member_role is not None:
+                checks = (b"adopt", b"group", b"descendant", b"leaf", b"pids_read", b"pids_max", b"pids_current",
+                          b"controller", b"local_witness", b"coverage_witness")
+                if (stage != b"membership" or member_check not in checks
+                        or (member_role == b"-") != (member_check == b"adopt")):
+                    retain_measurement(projected)
+                if member_maximum is not None:
+                    if category != b"BoundaryRefusal" or member_check != b"pids_max":
+                        retain_measurement(projected)
+                    expected = (b"16", b"64", b"max")[int(member_role) % 3]
+                    if member_maximum == expected or (member_maximum != b"max" and int(member_maximum) > (1 << 63) - 1):
+                        retain_measurement(projected)
+                if membership_chronology(data, lines, index, locate_index, sys.argv[4].encode("ascii"), sys.argv[3]):
+                    role = b"none" if member_role == b"-" else slots[int(member_role)]
+                    projected += b" membership_slot=" + role + b" membership_check=" + member_check
+                    if member_maximum is not None:
+                        projected += b" membership_maximum=" + member_maximum
     elif separator:
         if code != b"pids-configured-fixture":
             sys.exit(0)
@@ -567,7 +645,7 @@ try:
     sys.stdout.buffer.write(projected + b"\n")
 except (OSError, ValueError):
     pass
-' "$script_dir/../src/native_pids_measurement_refusals.txt" "$capture_directory/run.raw" "$original_run_status" 2>/dev/null) || measurement_projection_status=$?
+' "$script_dir/../src/native_pids_measurement_refusals.txt" "$capture_directory/run.raw" "$original_run_status" "$selected" 2>/dev/null) || measurement_projection_status=$?
   if (( measurement_projection_status == 3 )); then
     pids_setup_refusal=
     result=
@@ -827,8 +905,8 @@ try:
     # The measurement parser already validates LocateBatch EOF pairing. A
     # locator fault cannot accompany completed measurement or an unpaired EOF.
     if any(raw.startswith(b"DOCKERLENS_NATIVE_PIDS_LOCATE") for raw in lines):
-        paired = "DOCKERLENS_NATIVE_PIDS_MEASUREMENT_REFUSAL: code=pids-eof caller=locate_batch slot=none phase=none source_stage="
-        if measurement == b"complete" or not sys.argv[3].startswith(paired):
+        paired = "DOCKERLENS_NATIVE_PIDS_MEASUREMENT_REFUSAL: code=pids-eof caller=locate_batch slot=none phase=none"
+        if measurement == b"complete" or not (sys.argv[3] == paired or sys.argv[3].startswith(paired + " source_stage=")):
             sys.exit(0)
     refusals = [i for i, raw in enumerate(lines) if raw.startswith(b"DOCKERLENS_NATIVE_PIDS_MEASUREMENT_REFUSAL")]
     if refusals and (measurement == b"complete" or any(i < index for i in refusals)):
@@ -1393,6 +1471,7 @@ if [[ -n $port_marker ]]; then marker=$port_marker; fi
 # Select only the existing closed marker grammar, stopping at the first cleanup.
 port_causal_marker=
 port_diagnostics=
+port_daemon_uid=
 if [[ $target == native_port ]]; then
   port_causal_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: (port_(context|cleanup|cleanup_unverified|evidence|ipv4|ipv6|outer_identity|host_curl_preflight|host_bash_preflight)|port_(fixed_ipv4_oracle|fixed_ipv4_rendered|fixed_ipv6_oracle|fixed_ipv6_rendered|dynamic_ipv6_oracle|dynamic_ipv6_rendered|repeated_dynamic_ipv4_oracle|repeated_dynamic_ipv4_rendered)_(cli_create|cli_inspect|oracle_bindings|oracle_cleanup|oracle_start|cli_http|cli_http_secondary|local_service|http_assert|http_assert_secondary|render|render_body|api_create|api_inspect|rendered_bindings|api_start|dynamic_binding|dynamic_binding_secondary|isolated_http|isolated_assert|udp_assignment|udp_send|udp_receive|udp_assert|tcp6_boundary|negative_recheck|runtime_absence))$' <<<"$result" | awk '/^DOCKERLENS_NATIVE_CHECK: port_cleanup(_unverified)?$/ { exit } { last=$0 } END { if (last != "") print last }' || true)
   port_cleanup_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: port_cleanup(_unverified)?$' <<<"$result" | tail -n 1 || true)
@@ -1424,6 +1503,62 @@ if [[ $target == native_port ]]; then
     fi
     if [[ -n $port_diagnostic ]]; then port_diagnostics+="$port_diagnostic"$'\n'; fi
   done
+  if [[ $test_name == live_port_publications_match_engine ]] && (( run_status == 101 && !foreign_family )); then
+    # Join the sole failed test's first work panic to its current UID guard.
+    # Refusal of this detail leaves the original failure and cleanup visible.
+    port_daemon_uid=$(LC_ALL=C awk -v selected="$selected" '
+      BEGIN {
+        result = "test " selected " ... "
+        panic_header = "^thread \047" selected "\047( \\([0-9]+\\))? panicked at src/native_port_tests\\.rs:[1-9][0-9]*:[1-9][0-9]*:$"
+        header = "---- " selected " stdout ----"
+      }
+      /^[[:space:]]*running / { if (++runs != 1 || $0 != "running 1 test") invalid=1; running=NR; next }
+      /^[[:space:]]*test .* \.\.\. / {
+        if (++tests != 1 || index($0, result) != 1) { invalid=1; next }
+        if ($0 == result "FAILED") { failed=NR; next }
+        serial=NR
+        $0=substr($0, length(result)+1)
+      }
+      /^FAILED$/ { if (!serial || failed) invalid=1; failed=NR; next }
+      /^failures:$/ { if (++headings <= 2) heading[headings]=NR; next }
+      /^[[:space:]]*---- / { if (++captures != 1 || $0 != header) invalid=1; capture=NR; next }
+      /^[[:space:]]*test result:/ {
+        if (++summaries != 1 || $0 !~ /^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;( finished in [0-9]+\.[0-9]+s)?$/) invalid=1
+        summary=NR
+        next
+      }
+      headings == 2 && !summary && NF {
+        if ($0 != "    " selected || roster) invalid=1
+        roster=NR
+      }
+      /^DOCKERLENS_NATIVE_CHECK: port_/ && !first_panic {
+        phase=$0
+        phase_line=NR
+        if ($0 ~ /^DOCKERLENS_NATIVE_CHECK: port_cleanup(_unverified)?$/) cleaned=1
+      }
+      /DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG/ {
+        seen++
+        if (eligible && NR == first_panic+1 && length($0) <= 128)
+          detail=$0
+      }
+      /^[[:space:]]*thread .* panicked at/ && !first_panic {
+        first_panic=NR
+        eligible=(!cleaned && $0 ~ panic_header && phase == "DOCKERLENS_NATIVE_CHECK: port_outer_identity")
+        if (eligible) {
+          location=$0
+          sub(/^.*\.rs:/, "", location)
+        }
+      }
+      END {
+        if (invalid || runs != 1 || tests != 1 || headings != 2 || summaries != 1 ||
+            seen != 1 || detail == "" || !(running < failed && failed < heading[1] &&
+              heading[1] < heading[2] && heading[2] < roster && roster < summary)) exit
+        if ((!capture && running < phase_line && first_panic+1 < failed) ||
+            (capture && heading[1] < capture && capture < phase_line && first_panic+1 < heading[2]))
+          print location "\n" detail
+      }
+    ' <<<"$result" | python3 -I "$script_dir/native-port-daemon-uid-site.py" 2>/dev/null) || port_daemon_uid=
+  fi
 fi
 native_last_marker reason_marker 'DOCKERLENS_NATIVE_CHECK: target_start_reason_' '^DOCKERLENS_NATIVE_CHECK: target_start_reason_(operation_not_permitted|permission_denied|invalid_argument|read_only_filesystem|not_found|timeout|unclassified)$'
 native_last_marker error_category 'DOCKERLENS_NATIVE_ERROR: ' '^DOCKERLENS_NATIVE_ERROR: (endpoint|cancelled|deadline|io|protocol|status|version|shape|budget)$'
@@ -1665,6 +1800,7 @@ if (( run_status != 0 )); then
   if [[ -n $bind_relabel_causal_marker && $bind_relabel_causal_marker != "$marker" ]]; then echo "$bind_relabel_causal_marker" >&2; fi
   if [[ -n $external_network_causal_marker && $external_network_causal_marker != "$marker" ]]; then echo "$external_network_causal_marker" >&2; fi
   if [[ -n $port_diagnostics ]]; then printf '%s' "$port_diagnostics" >&2; fi
+  if [[ -n $port_daemon_uid ]]; then echo "$port_daemon_uid" >&2; fi
   if [[ -n $dns_diag ]]; then echo "$dns_diag" >&2; fi
   if [[ -n $collision_dns_diag ]]; then echo "$collision_dns_diag" >&2; fi
   if [[ -n $reason_marker ]]; then echo "$reason_marker" >&2; fi

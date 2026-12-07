@@ -7,6 +7,7 @@ AST equivalence. Current configured-role expectations below are literal controls
 import ctypes
 import ast
 from contextlib import contextmanager
+from dataclasses import replace
 import errno
 import hashlib
 import json
@@ -322,9 +323,59 @@ class LocatorTests(unittest.TestCase):
                             self.assertEqual(refused.exception.category, "BindingFailed")
                         self.assertTrue(runtime.failed)
                         self.assertEqual(runtime.bound, {})
-                        self.assertEqual(trace[0], f"DOCKERLENS_NATIVE_PIDS_LOCATE: stage={'module' if stage == 'discovery' else stage} category={expected_category}\n".encode())
+                        detail = " r=- c=adopt" if stage == "membership" else ""
+                        self.assertEqual(trace[0], f"DOCKERLENS_NATIVE_PIDS_LOCATE: stage={'module' if stage == 'discovery' else stage} category={expected_category}{detail}\n".encode())
                         self.assertEqual(trace[1:], ["abort"] if stage in ("membership", "distinctness", "recheck", "freeze", "transfer") else [])
                     self.run_tree(True, run)
+
+    def test_membership_records_first_bound_slot_and_exact_pid_check(self):
+        for index, slot in enumerate(l.ORDER):
+            for name, value, check in (
+                ("pids.max", "128\n", "pids_max"),
+                ("pids.max", ("0" if slot.endswith("unlimited") else "max") + "\n", "pids_max"),
+                ("pids.current", "2\n", "pids_current"),
+                ("pids.events", "PRIVATE_COUNTER_CANARY\n", "pids_read"),
+            ):
+                with self.subTest(slot=slot, check=check):
+                    def run(tree):
+                        runtime = self.runtime(tree)
+                        descendant = tree.cg / "owned" / slot
+                        (descendant / name).write_text(value)
+                        with patch.object(l.os, "write") as write:
+                            with self.assertRaises(l.LocatorRefusal):
+                                runtime.locate_batch(tree.ids)
+                        maximum = " m=" + value.strip() if check == "pids_max" else ""
+                        write.assert_called_once_with(2, (
+                            "DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category=BoundaryRefusal"
+                            f" r={index} c={check}{maximum}\n"
+                        ).encode())
+                        self.assertTrue(runtime.failed)
+                        self.assertEqual(runtime.bound, {})
+                    self.run_tree(True, run)
+
+    def test_numeric_refusal_withholds_scalar_if_local_witness_disagrees(self):
+        def run(tree):
+            runtime = self.runtime(tree)
+            discovery = l._discovery_module()
+            original = discovery.discover
+            (tree.cg / "owned" / "cli_unlimited" / "pids.max").write_text("76\n")
+
+            def discover(*args, **kwargs):
+                transfer = original(*args, **kwargs)
+                transfer.selections = tuple(
+                    replace(selected, local_witness=replace(selected.local_witness, identity=(0, 0)))
+                    if selected.role.value == "cli_unlimited" else selected
+                    for selected in transfer.selections
+                )
+                return transfer
+
+            with patch.object(discovery, "discover", side_effect=discover), patch.object(l.os, "write") as write:
+                with self.assertRaises(l.LocatorRefusal):
+                    runtime.locate_batch(tree.ids)
+            write.assert_called_once_with(2, b"DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category=BoundaryRefusal r=2 c=pids_max\n")
+            self.assertTrue(runtime.failed)
+            self.assertFalse(runtime.bound)
+        self.run_tree(True, run)
 
     def test_refined_discovery_escape_has_one_record_and_retains_direct_exception_class(self):
         for site in ("namespace", "epoch", "discmatch"):

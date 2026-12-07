@@ -437,6 +437,49 @@ fn main() {
             }
         }
     }
+    for (role, check) in [("-", "adopt"), ("0", "pids_max"), ("3", "coverage_witness"),
+                          ("5", "pids_current")] {
+        for category in LOCATE_CATEGORIES {
+            let record = format!("DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category={category} r={role} c={check}\n");
+            assert!(record.len() <= 112);
+            let captured = root_observation_from_capture(record.as_bytes(), false).unwrap();
+            let closed = locate_failure_for_eof(Some(MeasurementCaller::LocateBatch), Some(captured)).unwrap();
+            assert!(locate_failure_for_eof(Some(MeasurementCaller::Sample), Some(captured)).is_none());
+            let mut written = Vec::new();
+            write_locate_failure(&mut written, closed);
+            assert_eq!(written, record.as_bytes());
+        }
+    }
+    for (stage, detail) in [
+        ("membership", " r=- c=leaf"), ("membership", " r=0 c=adopt"),
+        ("membership", " r=6 c=pids_max"), ("membership", " r=00 c=pids_max"),
+        ("membership", " r=0 c=PRIVATE_VALUE"), ("membership", " r=0"),
+        ("membership", " r=0 c=pids_max /private"), ("discmatch", " r=0 c=leaf"),
+    ] {
+        let record = format!("DOCKERLENS_NATIVE_PIDS_LOCATE: stage={stage} category=BoundaryRefusal{detail}\n");
+        assert!(root_observation_from_capture(record.as_bytes(), false).is_none());
+    }
+    let prefix = "DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category=BoundaryRefusal";
+    for (role, value) in [("2", "76"), ("0", "max"), ("4", "0"), ("5", "9223372036854775807")] {
+        let record = format!("{prefix} r={role} c=pids_max m={value}\n");
+        assert!(record.len() <= 112);
+        let captured = root_observation_from_capture(record.as_bytes(), false).unwrap();
+        let closed = locate_failure_for_eof(Some(MeasurementCaller::LocateBatch), Some(captured)).unwrap();
+        let mut written = Vec::new();
+        write_locate_failure(&mut written, closed);
+        assert_eq!(written, record.as_bytes());
+    }
+    for (role, check, value) in [
+        ("2", "pids_max", "max"), ("0", "pids_max", "16"), ("4", "pids_max", "64"),
+        ("2", "pids_max", "+76"), ("2", "pids_max", "-1"), ("2", "pids_max", "076"),
+        ("2", "pids_max", "9223372036854775808"), ("2", "pids_max", "76 m=76"),
+        ("-", "adopt", "76"), ("5", "leaf", "76"), ("2", "pids_current", "2"),
+    ] {
+        let record = format!("{prefix} r={role} c={check} m={value}\n");
+        assert!(root_observation_from_capture(record.as_bytes(), false).is_none(), "{record}");
+    }
+    let contradiction = "DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category=PeerExited r=2 c=pids_max m=76\n";
+    assert!(root_observation_from_capture(contradiction.as_bytes(), false).is_none());
 }'''
         with tempfile.TemporaryDirectory(prefix="dl-locate-parser-") as directory:
             root = Path(directory)
@@ -470,6 +513,113 @@ fn main() {
                 self.assertEqual(result.stderr.count((expected + "\n").encode()), 1)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn(source.encode(), result.stdout + result.stderr)
+    def test_membership_detail_requires_held_slot_and_chronological_locate_failure(self):
+        caller = PREFIX + "pids-eof caller=locate_batch slot=none phase=none"
+        context = "DOCKERLENS_NATIVE_CHECK: pids_context"
+        cleanup = "DOCKERLENS_NATIVE_CHECK: pids_cleanup"
+        source = "DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category=BoundaryRefusal"
+        panic = f"thread '{SELECTED}' (501) panicked at src/native_pids_tests.rs:5386:13:"
+        reason = "private native PIDs observation refused"
+        failed = f"test {SELECTED} ... FAILED"
+        summary = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 515 filtered out; finished in 0.18s"
+        opening = ["running 1 test", context, cleanup, caller, "", panic, reason]
+        ending = [failed, "", "failures:", "", "failures:", f"    {SELECTED}", "", summary]
+        # Direct Rust Drop stderr follows the panic and precedes libtest completion.
+        for detail, slot, check in (
+            ("r=- c=adopt", "none", "adopt"),
+            ("r=0 c=pids_max", "cli16", "pids_max"),
+            ("r=1 c=leaf", "cli64", "leaf"),
+            ("r=1 c=descendant", "cli64", "descendant"),
+            ("r=2 c=group", "cli_unlimited", "group"),
+            ("r=3 c=pids_current", "rendered16", "pids_current"),
+            ("r=4 c=local_witness", "rendered64", "local_witness"),
+            ("r=4 c=controller", "rendered64", "controller"),
+            ("r=5 c=coverage_witness", "rendered_unlimited", "coverage_witness"),
+        ):
+            row = f"{source} {detail}"
+            result, _ = self.wrapper("\n".join([*opening, row, *ending]), status=101)
+            expected = caller + f" source_stage=membership source_category=BoundaryRefusal membership_slot={slot} membership_check={check}"
+            self.assertIn((expected + "\n").encode(), result.stderr)
+            self.assertIn(b"(exit 101)", result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(row.encode(), result.stdout + result.stderr)
+        for stage, detail, eof in (
+            ("membership", "r=- c=leaf", caller),
+            ("membership", "r=0 c=adopt", caller),
+            ("membership", "r=6 c=leaf", caller),
+            ("membership", "r=00 c=leaf", caller),
+            ("membership", "r=3 c="+SECRET, caller),
+            ("membership", "r=0 c=leaf extra="+SECRET, caller),
+            ("membership", "r=0 c=leaf", caller.replace("locate_batch","seal_measurements")),
+            ("membership", "r=0 c=leaf", PREFIX+"pids-eof caller=sample slot=cli16 phase=before"),
+            ("discovery", "r=0 c=leaf", caller),
+        ):
+            row = source.replace("stage=membership", f"stage={stage}") + " " + detail
+            result, _ = self.wrapper("\n".join([*opening[:3], eof, *opening[4:], row, *ending]), status=101)
+            output = result.stdout + result.stderr
+            self.assertNotIn(b"membership_slot=", output)
+            self.assertNotIn(SECRET.encode(), output)
+            self.assertIn(b"(exit 101)", result.stderr)
+
+        for detail, slot, maximum in (
+            ("r=2 c=pids_max m=76", "cli_unlimited", "76"),
+            ("r=0 c=pids_max m=max", "cli16", "max"),
+            ("r=4 c=pids_max m=0", "rendered64", "0"),
+            ("r=5 c=pids_max m=9223372036854775807", "rendered_unlimited", "9223372036854775807"),
+        ):
+            result, _ = self.wrapper("\n".join([*opening, f"{source} {detail}", *ending]), status=101)
+            self.assertEqual(result.returncode, 1)
+            suffix = f" membership_slot={slot} membership_check=pids_max membership_maximum={maximum}\n"
+            self.assertEqual(result.stderr.count(suffix.encode()), 1)
+
+        for detail in ("r=0 c=pids_max m=16", "r=2 c=pids_max m=max", "r=4 c=pids_max m=64",
+                       "r=2 c=pids_max m=+76", "r=2 c=pids_max m=-1", "r=2 c=pids_max m=076",
+                       "r=2 c=pids_max m=9223372036854775808", "r=2 c=pids_max m=76 m=76",
+                       "r=- c=adopt m=76", "r=2 c=pids_current m=2", "r=2 c=pids_max m=" + SECRET):
+            result, _ = self.wrapper("\n".join([*opening, f"{source} {detail}", *ending]), status=101)
+            self.assertIn(b"(exit 101)", result.stderr)
+            self.assertNotIn(b"membership_maximum=", result.stderr)
+            self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
+        contradictory_category = source.replace("BoundaryRefusal", "PeerExited") + " r=2 c=pids_max m=76"
+        result, _ = self.wrapper("\n".join([*opening, contradictory_category, *ending]), status=101)
+        self.assertNotIn(b"membership_maximum=", result.stderr)
+
+        row = source + " r=2 c=pids_max m=76"
+        valid = [*opening, row, *ending]
+        legacy = (caller + " source_stage=membership source_category=BoundaryRefusal").encode()
+        for rows, status, terminate in (
+            ([row, *opening, *ending], 101, True),
+            ([*opening, *ending, row], 101, True),
+            (valid, 124, True),
+            (valid, 143, True),
+            ([*opening[:3], row, *opening[3:], *ending], 101, True),
+            ([*opening[:-1], row, reason, *ending], 101, True),
+            ([*opening[:-1], SECRET, row, *ending], 101, True),
+            ([*opening[:2], "thread \'unrelated\' panicked at src/native_pids_tests.rs:1:1:", SECRET,
+              *valid[2:]], 101, True),
+            ([*opening, row, failed.replace(SELECTED, "unrelated::test"), *ending[1:]], 101, True),
+            (valid[:-1], 101, True),
+            (valid, 101, False),
+            ([*valid[:-1], summary[:-3]], 101, True),
+            ([*valid, summary], 101, True),
+        ):
+            result, _ = self.wrapper("\n".join(rows), status=status, terminate_output=terminate)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"(exit {status})".encode(), result.stderr)
+            self.assertIn(legacy + b"\n", result.stderr)
+            self.assertIn(cleanup.encode() + b"\n", result.stderr)
+            self.assertNotIn(b"membership_slot=", result.stderr)
+            self.assertNotIn(b"membership_maximum=", result.stderr)
+            self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
+
+        for conflicting in (caller, row, row.replace("r=2", "r=0"), row.replace("m=76", "m=512"),
+                            "DOCKERLENS_NATIVE_CHECK: pids_evidence", SUCCESS):
+            result, _ = self.wrapper("\n".join([*valid, conflicting]), status=101)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"(exit 101)", result.stderr)
+            self.assertNotIn(b"membership_slot=", result.stderr)
+            self.assertNotIn(b"membership_maximum=", result.stderr)
+
     def test_pidfd_category_pairs_only_with_a_locate_syscall_escape(self):
         caller = PREFIX + "pids-eof caller=locate_batch slot=none phase=none"
         categories = ("PidfdEsrch", "PidfdEperm", "PidfdEacces", "PidfdEbadf", "PidfdEmfile",

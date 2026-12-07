@@ -41,6 +41,17 @@ def normalized_matching_metadata(method):
     observer_ast = dump(ast.parse(observer, mode='eval').body)
     wrappers = ('matching_call', 'boundary.matching_call')
     scopes = ('matching_scope', 'boundary.matching_scope')
+    membership_notes = (
+        'membership = None',
+        'membership = (None, "adopt", None)',
+        'maximum_witness = maximum if (maximum != expected and group.identities[-1] == selected.local_witness.identity '
+        'and group.membership == selected.local_witness.membership == process.membership) else None',
+        'membership = (slot, "pids_max" if maximum != expected else "pids_current", maximum_witness)',
+        *(f'membership = (slot, "{check}", None)' for check in (
+            'group', 'descendant', 'leaf', 'pids_read', 'controller', 'local_witness', 'coverage_witness')),
+    )
+    membership_assignments = {dump(ast.parse(note).body[0]) for note in membership_notes}
+
     class Erase(ast.NodeTransformer):
         def visit_FunctionDef(self, node):
             if node is not method:
@@ -53,6 +64,10 @@ def normalized_matching_metadata(method):
                 return node.body
             return self.generic_visit(node)
         def visit_Call(self, node):
+            if method.name == 'locate_batch' and dump(node) == dump(ast.parse(
+                    '_locate_failure(stage, error, membership)', mode='eval').body):
+                node.args.pop()
+                return node
             if ast.unparse(node.func) in wrappers:
                 assert len(node.args) >= 2 and dump(node.args[0]) == observer_ast, 'unreviewed matching observer'
                 assert ast.unparse(node.args[1]) in CALLS.get(method.name, ()), 'unreviewed matching callee'
@@ -77,6 +92,8 @@ def normalized_matching_metadata(method):
             return node if kept else node.body
         def visit_Assign(self, node):
             if method.name == '__init__' and dump(node) == dump(ast.parse('self._matching = observer').body[0]):
+                return None
+            if method.name == 'locate_batch' and dump(node) in membership_assignments:
                 return None
             return self.generic_visit(node)
     return Erase().visit(method)

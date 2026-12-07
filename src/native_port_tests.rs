@@ -1259,7 +1259,7 @@ impl NativeRun {
             } else {
                 effective == 0
             },
-            "exact-one dockerd effective UID corroborates mode"
+            "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=mode_mismatch count=one uid=numeric"
         );
         let elapsed = self
             .remaining()
@@ -1311,8 +1311,8 @@ impl NativeRun {
     }
 
     fn dockerd_effective_uid(&self) -> u32 {
-        // Same independent process oracle as the existing native target proof,
-        // under this test's privilege-aware shared timer/output budget.
+        // Count living dockerd processes in the owned guest under this test's
+        // existing timer and capture budget.
         let mut command = self.timer(false, Self::elevated(), 15);
         command.args(crate::native_outer_test_command::prefix());
         command.args([
@@ -1325,33 +1325,69 @@ for status in /proc/[0-9]*/status; do
   [ -f "$status" ] || continue
   IFS= read -r comm < "${status%/status}/comm" || continue
   [ "$comm" = dockerd ] || continue
-  count=$((count + 1))
-  while read -r key real uid saved filesystem; do
-    if [ "$key" = Uid: ]; then effective=$uid; break; fi
+  name= state= uid=
+  while read -r key first second rest; do
+    case "$key" in
+      Name:) name=$first ;;
+      State:) state=$first ;;
+      Uid:) uid=$second; break ;;
+    esac
   done < "$status"
+  case "$name:$state" in
+    dockerd:Z|dockerd:X|dockerd:x) continue ;;
+    dockerd:) uid= ;;
+    dockerd:*) ;;
+    :*) uid= ;;
+    *) continue ;;
+  esac
+  count=$((count + 1))
+  effective=$uid
 done
 printf '%s:%s\n' "$count" "$effective""#,
         ]);
         let output = self.capture(&mut command, None, NATIVE_CLI_STREAM_LIMIT);
-        assert!(
-            output.status.success(),
-            "completed inner dockerd UID oracle"
-        );
-        let text = std::str::from_utf8(&output.stdout)
-            .unwrap_or_else(|_| panic!("private dockerd UID UTF-8"));
-        let (count, effective) = text
-            .trim_end_matches('\n')
-            .split_once(':')
-            .unwrap_or_else(|| panic!("closed dockerd UID framing"));
-        assert!(
-            count == "1"
-                && !effective.is_empty()
-                && effective.bytes().all(|value| value.is_ascii_digit()),
-            "exactly-one numeric dockerd UID"
-        );
-        effective
-            .parse()
-            .unwrap_or_else(|_| panic!("bounded dockerd UID"))
+        if !output.status.success() {
+            panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=child_failure");
+        }
+        fn malformed() -> ! {
+            panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=malformed");
+        }
+        let row = std::str::from_utf8(&output.stdout)
+            .ok()
+            .and_then(|row| row.strip_suffix('\n'));
+        let Some((count, uid)) = row.and_then(|row| row.split_once(':')) else {
+            malformed();
+        };
+        let count = match count {
+            "0" if uid.is_empty() => "zero",
+            "1" => "one",
+            count
+                if !count.starts_with('0')
+                    && count.bytes().all(|byte| byte.is_ascii_digit())
+                    && count.parse::<u32>().is_ok_and(|value| value >= 2) =>
+            {
+                "multiple"
+            }
+            _ => malformed(),
+        };
+        let uid_field = if uid.is_empty() {
+            "missing"
+        } else if uid.bytes().all(|byte| byte.is_ascii_digit()) {
+            "numeric"
+        } else if uid
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b':')
+        {
+            "nonnumeric"
+        } else {
+            malformed()
+        };
+        match (count, uid_field, uid.parse::<u32>()) {
+            ("one", "numeric", Ok(effective)) => effective,
+            _ => panic!(
+                "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count={count} uid={uid_field}"
+            ),
+        }
     }
 
     fn namespace_probe(&self, mode: &str, argument: Option<&str>) -> std::process::Output {

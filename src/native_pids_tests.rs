@@ -872,10 +872,107 @@ const LOCATE_PIDFD_CATEGORIES: &[&str] = &[
     "PidfdEintr",
     "PidfdOtherOs",
 ];
+const LOCATE_MEMBER_ROLES: &[&str] = &["-", "0", "1", "2", "3", "4", "5"];
+const LOCATE_MEMBER_CHECKS: &[&str] = &[
+    "adopt",
+    "group",
+    "descendant",
+    "leaf",
+    "pids_read",
+    "pids_max",
+    "pids_current",
+    "controller",
+    "local_witness",
+    "coverage_witness",
+];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosedLocateMaximum {
+    Unlimited,
+    Numeric(i64),
+}
+impl ClosedLocateMaximum {
+    fn parse(role: &str, check: &str, category: &str, value: &str) -> Option<Self> {
+        if check != "pids_max" || category != "BoundaryRefusal" {
+            return None;
+        }
+        let expected = match role {
+            "0" | "3" => "16",
+            "1" | "4" => "64",
+            "2" | "5" => "max",
+            _ => return None,
+        };
+        if value == expected {
+            return None;
+        }
+        if value == "max" {
+            return Some(Self::Unlimited);
+        }
+        if value.is_empty()
+            || value.len() > 19
+            || (value.len() > 1 && value.starts_with('0'))
+            || !value.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        Some(Self::Numeric(value.parse().ok()?))
+    }
+
+    fn as_bytes(self, digits: &mut [u8; 19]) -> Option<&[u8]> {
+        match self {
+            Self::Unlimited => Some(b"max"),
+            Self::Numeric(value) => {
+                let capacity = digits.len();
+                let mut remaining = &mut digits[..];
+                std::io::Write::write_fmt(&mut remaining, format_args!("{value}")).ok()?;
+                let written = capacity - remaining.len();
+                Some(&digits[..written])
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClosedLocateMembership {
+    role: usize,
+    check: usize,
+    maximum: Option<ClosedLocateMaximum>,
+}
+impl ClosedLocateMembership {
+    fn parse(stage: &str, category: &str, detail: &str) -> Option<Self> {
+        let (role, check_and_maximum) = detail.split_once(" c=")?;
+        let (check, maximum) = match check_and_maximum.split_once(" m=") {
+            Some((check, value)) => (
+                check,
+                Some(ClosedLocateMaximum::parse(role, check, category, value)?),
+            ),
+            None => (check_and_maximum, None),
+        };
+        if stage != "membership" || (role == "-") != (check == "adopt") {
+            return None;
+        }
+        Some(Self {
+            role: LOCATE_MEMBER_ROLES
+                .iter()
+                .position(|allowed| *allowed == role)?,
+            check: LOCATE_MEMBER_CHECKS
+                .iter()
+                .position(|allowed| *allowed == check)?,
+            maximum,
+        })
+    }
+
+    fn parts(self) -> Option<(&'static str, &'static str)> {
+        Some((
+            *LOCATE_MEMBER_ROLES.get(self.role)?,
+            *LOCATE_MEMBER_CHECKS.get(self.check)?,
+        ))
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClosedLocateFailure {
     stage: usize,
     category: usize,
+    membership: Option<ClosedLocateMembership>,
 }
 impl ClosedLocateFailure {
     fn parts(self) -> Option<(&'static str, &'static str)> {
@@ -894,9 +991,10 @@ fn root_observation_from_capture(
     bytes: &[u8],
     overflow: bool,
 ) -> Option<CapturedConstructorObservation> {
-    let mut records = bytes
-        .split(|byte| *byte == b'\n')
-        .filter(|line| line.starts_with(LOCATE_PREFIX.as_bytes()));
+    let mut records = bytes.split(|byte| *byte == b'\n').filter(|line| {
+        line.trim_ascii_start()
+            .starts_with(LOCATE_PREFIX.as_bytes())
+    });
     let Some(line) = records.next() else {
         return constructor_observation_from_capture(bytes, overflow);
     };
@@ -906,8 +1004,9 @@ fn root_observation_from_capture(
         || !bytes.ends_with(b"\n")
         || records.next().is_some()
         || line.len() > 111
-        || bytes.split(|byte| *byte == b'\n').any(|line| {
-            line.starts_with(STARTUP_PREFIX.as_bytes()) || line.starts_with(BIND_PREFIX.as_bytes())
+        || bytes.split(|byte| *byte == b'\n').any(|other| {
+            let other = other.trim_ascii_start();
+            other.starts_with(b"DOCKERLENS_NATIVE_PIDS_") && other != line
         })
     {
         return None;
@@ -915,7 +1014,15 @@ fn root_observation_from_capture(
     let body =
         std::str::from_utf8(line.strip_prefix(b"DOCKERLENS_NATIVE_PIDS_LOCATE: stage=")?).ok()?;
     let (stage, category) = body.split_once(" category=")?;
+    let (category, membership) = match category.split_once(" r=") {
+        Some((category, detail)) => (
+            category,
+            Some(ClosedLocateMembership::parse(stage, category, detail)?),
+        ),
+        None => (category, None),
+    };
     let failure = ClosedLocateFailure {
+        membership,
         stage: LOCATE_STAGES.iter().position(|allowed| *allowed == stage)?,
         category: LOCATE_CATEGORIES
             .iter()
@@ -941,11 +1048,41 @@ fn write_locate_failure(mut output: impl std::io::Write, failure: ClosedLocateFa
     let Some((stage, category)) = failure.parts() else {
         return;
     };
+    let mut digits = [0; 19];
+    let membership: [&[u8]; 6] = if let Some(detail) = failure.membership {
+        let Some((role, check)) = detail.parts() else {
+            return;
+        };
+        let (maximum_key, maximum_bytes) = if let Some(maximum) = detail.maximum {
+            let Some(bytes) = maximum.as_bytes(&mut digits) else {
+                return;
+            };
+            (b" m=".as_slice(), bytes)
+        } else {
+            (b"".as_slice(), b"".as_slice())
+        };
+        [
+            b" r=",
+            role.as_bytes(),
+            b" c=",
+            check.as_bytes(),
+            maximum_key,
+            maximum_bytes,
+        ]
+    } else {
+        [b""; 6]
+    };
     let chunks: &[&[u8]] = &[
         b"DOCKERLENS_NATIVE_PIDS_LOCATE: stage=",
         stage.as_bytes(),
         b" category=",
         category.as_bytes(),
+        membership[0],
+        membership[1],
+        membership[2],
+        membership[3],
+        membership[4],
+        membership[5],
         b"\n",
     ];
     let mut line = [0; 112];
@@ -8233,6 +8370,97 @@ fn pids_measurement_caller_context_is_closed_request_only_and_valid_for_slot() {
         measurement_eof_diagnostic("pids-eof", None),
         pids_measurement_refusal_diagnostic("pids-eof")
     );
+}
+
+#[test]
+fn pids_locate_membership_roundtrips_closed_roles_checks_and_canonical_maximum() {
+    let prefix = "DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category=BoundaryRefusal";
+    for role in 0..6 {
+        for check in &LOCATE_MEMBER_CHECKS[1..] {
+            let suffix = if *check == "pids_max" { " m=76" } else { "" };
+            let line = format!("{prefix} r={role} c={check}{suffix}\n");
+            let captured = root_observation_from_capture(line.as_bytes(), false).unwrap();
+            let failure =
+                locate_failure_for_eof(Some(MeasurementCaller::LocateBatch), Some(captured))
+                    .unwrap();
+            assert!(failure.membership.is_some());
+            let mut output = Vec::new();
+            write_locate_failure(&mut output, failure);
+            assert_eq!(output, line.as_bytes());
+            assert!(output.len() <= 112);
+            assert!(
+                locate_failure_for_eof(Some(MeasurementCaller::SealMeasurements), Some(captured))
+                    .is_none()
+            );
+            assert!(root_observation_from_capture(line.as_bytes(), true).is_none());
+        }
+    }
+    for detail in [
+        "r=- c=adopt",
+        "r=2 c=pids_max",
+        "r=5 c=pids_max m=9223372036854775807",
+    ] {
+        assert!(
+            root_observation_from_capture(format!("{prefix} {detail}\n").as_bytes(), false)
+                .is_some()
+        );
+    }
+    for detail in [
+        "r=- c=leaf",
+        "r=0 c=adopt",
+        "r=6 c=pids_max m=76",
+        "r=00 c=leaf",
+        "r=2 c=pids_max m=max",
+        "r=0 c=pids_max m=16",
+        "r=2 c=pids_current m=2",
+        "r=2 c=pids_max m=076",
+        "r=2 c=pids_max m=-1",
+        "r=2 c=pids_max m=+76",
+        "r=2 c=pids_max m=9223372036854775808",
+        "r=2 c=pids_max m=76 m=76",
+        "r=2 c=PRIVATE_MEMBERSHIP_CANARY",
+        "r=2 c=pids_max m=76\0",
+    ] {
+        assert!(
+            root_observation_from_capture(format!("{prefix} {detail}\n").as_bytes(), false)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn pids_locate_membership_rejects_indented_competitors_before_reencoding() {
+    let row = "DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership category=BoundaryRefusal r=2 c=pids_max m=83\n";
+    for prefix in ["", " ", "\t", " \t"] {
+        for competitor in [
+            row.replace("m=83", "m=85"),
+            "DOCKERLENS_NATIVE_PIDS_BIND: s=w_capture_adopt\n".to_owned(),
+            "DOCKERLENS_NATIVE_PIDS_START: s=source_read k=exception\n".to_owned(),
+            "DOCKERLENS_NATIVE_PIDS_MEASUREMENT_REFUSAL: code=pids-eof\n".to_owned(),
+            "DOCKERLENS_NATIVE_PIDS_IO: phase=bind kind=eof\n".to_owned(),
+            "DOCKERLENS_NATIVE_PIDS_SETUP_REFUSAL: code=pids-eof\n".to_owned(),
+        ] {
+            let bytes = format!("{row}{prefix}{competitor}");
+            assert!(root_observation_from_capture(bytes.as_bytes(), false).is_none());
+        }
+        if !prefix.is_empty() {
+            assert!(
+                root_observation_from_capture(format!("{prefix}{row}").as_bytes(), false).is_none()
+            );
+        }
+    }
+    for unrelated in [
+        "unrelated output\n",
+        "debug: DOCKERLENS_NATIVE_PIDS_BIND is a token\n",
+    ] {
+        let bytes = format!("{unrelated}{row}{unrelated}");
+        let captured = root_observation_from_capture(bytes.as_bytes(), false).unwrap();
+        let failure =
+            locate_failure_for_eof(Some(MeasurementCaller::LocateBatch), Some(captured)).unwrap();
+        let mut output = Vec::new();
+        write_locate_failure(&mut output, failure);
+        assert_eq!(output, row.as_bytes());
+    }
 }
 
 #[test]

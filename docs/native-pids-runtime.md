@@ -22,10 +22,44 @@ closed `LocatorRefusal` category, exact direct `boundary.Refusal` / topology ref
 class (`BoundaryRefusal` / `TopologyRefusal`), or `unclassified`. The pidfd syscall site
 also has fixed errno categories described below. Other exception details stay private. The best-effort single stderr write
 precedes the original transfer abort; abort, propagation and failure state remain mandatory.
-It retains no exception text, native identifier, path or payload and performs no new source
+It retains no exception text, native identifier or path and performs no new source
 operation. The original 1024-byte root stderr reader and sole post-retirement snapshot can
 forward this record only for the retained first measurement EOF awaiting LocateBatch.
 Caller EOF alone still does not prove source entry or identify any guard's cause.
+A membership failure also records the existing check and held slot. The initial type
+adoption check carries no slot. The reader distinguishes group binding, descendant
+and leaf checks, PID counter reads, exact maximum and single-task baseline, and local
+and coverage witnesses. These labels carry no native values and use the same record bound.
+The exact wrapper adds them only on Cargo exit 101 with one chronological libtest
+failure for the selected test. The cleanup marker and LocateBatch EOF precede the
+observation-refusal panic, and the locator detail from unwind precedes the failed
+test record and summary. Earlier stage-only records retain their original handling.
+For a `pids_max` boundary refusal the already-read canonical leaf limit may be
+included as a single `membership_maximum` scalar. The locator joins the leaf to
+that role's selected local discovery witness before retaining the value. Only a
+number from 0 through the signed 64-bit maximum, or the literal `max`, can
+project, and it must disagree with the role's expected limit. No extra reads,
+timestamps, scope identity, ancestor values or cleanup authority are emitted.
+The optional membership projection requires the exact source observation-refusal
+panic at 5386:13 and its unchanged payload, one selected failure roster, original
+LF framing, Cargo 101 and no competing capture banner. Both serial nocapture
+(selected start prefix and bare FAILED) and parallel nocapture (standalone
+selected FAILED row) are accepted. Missing detail retains the earlier stage-only
+record. Invalid, conflicting or unauthenticated detail supplies no member facts;
+the original failed test and cleanup remain authoritative. A check identifies
+an operation or predicate, not an unobserved kernel cause or a limit writer.
+The first Rust decode counts indented locator-family rows as candidates but
+admits only an exact canonical record. Another first-token PIDs-family row,
+including an indented constructor or caller row, prevents re-encoding a trusted
+locator detail. Unrelated output remains unprojected and does not supply authority.
+The wrapper recognizes competing libtest structural rows and relevant PIDs
+caller/constructor/locator rows after horizontal-whitespace normalization; each
+selected row must itself remain canonical. Bare or named ok/ignored/FAILED rows,
+summaries, roster headings, members, run/context/cleanup rows and panic headers
+cannot contradict the one selected failure. An independently valid LocateBatch
+EOF after cleanup survives missing, malformed or duplicate optional locator
+rows, alongside independently supported cleanup. Standalone EOF and locator rows
+mixed with sample, seal or another caller retain their original refusal.
 
 The discovery envelope now distinguishes the existing namespace identity, fixed
 module load and epoch operations (`namespace`, `module`, `epoch`). The existing
@@ -49,7 +83,7 @@ escape. It is cleared on success/final escape; no exception property, traceback,
 message or serialization is inspected or exported.
 
 The static union retains all 17 existing stages and all 11 legacy categories. Its longest
-producer record is 91 ASCII bytes including LF; the longest projected measurement
+stage-only producer record is 91 ASCII bytes including LF; the longest stage-only projected measurement
 line is 173 bytes including LF. The original record, stderr and helper caps remain
 111, 1024 and 65536 bytes. Authored controls exercise each fixed site, compare the
 actual trusted callback and source/custody reservation ledgers with metadata

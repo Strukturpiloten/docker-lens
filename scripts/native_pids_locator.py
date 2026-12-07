@@ -185,6 +185,12 @@ LOCATE_CATEGORIES = ("BindingFailed", "UnsupportedPeerPidfd", "PeerExited",
                      "UnsupportedEventSemantics", "ConfiguredOuterUnavailable", "BoundaryRefusal", "TopologyRefusal", "unclassified")
 
 
+MEMBERSHIP_CHECKS = (
+    "adopt", "group", "descendant", "leaf", "pids_read", "pids_max", "pids_current",
+    "controller", "local_witness", "coverage_witness",
+)
+
+
 _PIDFD_ERRNOS = {
     errno.ESRCH: "PidfdEsrch", errno.EPERM: "PidfdEperm", errno.EACCES: "PidfdEacces",
     errno.EBADF: "PidfdEbadf", errno.EMFILE: "PidfdEmfile", errno.ENFILE: "PidfdEnfile",
@@ -202,8 +208,8 @@ def _pidfd_open_category(error):
     return _PIDFD_ERRNOS.get(number, "PidfdOtherOs") if type(number) is int else "unclassified"
 
 
-def _locate_failure(stage, error):
-    """Best-effort observation before abort; no values, exception text or retry."""
+def _locate_failure(stage, error, membership=None):
+    """Best-effort closed observation before abort, using only existing reads."""
     try:
         if type(stage) is not str or stage not in LOCATE_STAGES:
             return
@@ -223,8 +229,20 @@ def _locate_failure(stage, error):
                 category = _pidfd_open_category(error)
             except BaseException:
                 pass  # Keep the original closed stage with no refined category.
+        detail = ""
+        if membership is not None:
+            slot, check, maximum = membership
+            if (stage != "membership" or check not in MEMBERSHIP_CHECKS
+                    or (slot is None) != (check == "adopt") or (slot is not None and slot not in ORDER)):
+                return
+            role = "-" if slot is None else str(ORDER.index(slot))
+            detail = " r=" + role + " c=" + check
+            if maximum is not None and check == "pids_max" and category == "BoundaryRefusal":
+                if (type(maximum) is int and 0 <= maximum <= (1 << 63) - 1
+                        or type(maximum) is str and maximum == "max"):
+                    detail += " m=" + str(maximum)
         os.write(2, ("DOCKERLENS_NATIVE_PIDS_LOCATE: stage=" + stage
-                     + " category=" + category + "\n").encode("ascii"))
+                     + " category=" + category + detail + "\n").encode("ascii"))
     except BaseException:
         pass
 
@@ -1257,6 +1275,7 @@ class RuntimeLocator:
 
     def locate_batch(self, slots):
         transfer = None
+        membership = None
         stage = "input"
         try:
             require(not self.failed and not self.sealed and not self.bound and type(slots) is dict
@@ -1299,6 +1318,7 @@ class RuntimeLocator:
             transfer = discovery.discover(self.source, self.outer_group, discovery.Mode.WORKERS, consume,
                                           failure_site=discovery_failure)
             stage = "membership"
+            membership = (None, "adopt", None)
             self.source.adopt_discovery_types(transfer, self.outer_group)
             observed_identities = {row.identity[:2]: row.identity for row in transfer.types}
             result = {}
@@ -1306,17 +1326,31 @@ class RuntimeLocator:
                 slot = selected.role.value
                 candidate = selected.candidate
                 process, chain = candidate.process, candidate.namespace_chain
+                membership = (slot, "group", None)
                 group = self.source.group(process)  # complete traversal already closed
+                membership = (slot, "descendant", None)
                 self.source.descendant(self.outer_group, group)
+                membership = (slot, "leaf", None)
                 self.source.leaf(group)
                 expected = "max" if slot.endswith("unlimited") else (16 if slot.endswith("16") else 64)
+                membership = (slot, "pids_read", None)
                 maximum, current, _events = self.source.values(group)
+                # Bind the scalar to the already-selected local discovery witness.
+                # This diagnostic-only join does not replace the original checks below.
+                maximum_witness = maximum if (maximum != expected
+                    and group.identities[-1] == selected.local_witness.identity
+                    and group.membership == selected.local_witness.membership == process.membership) else None
+                membership = (slot, "pids_max" if maximum != expected else "pids_current", maximum_witness)
                 require(maximum == expected and current == 1)
+                membership = (slot, "controller", None)
                 _root, nodes = self.source.controller_groups[group.identities[-1]]
+                membership = (slot, "local_witness", None)
                 require(nodes[0][1] == observed_identities[selected.local_witness.identity]
                         and group.membership == selected.local_witness.membership == process.membership)
+                membership = (slot, "coverage_witness", None)
                 coverage = [node for node in nodes if node[1][:2] == selected.coverage_witness.identity]
                 require(len(coverage) == 1 and coverage[0][1] == observed_identities[selected.coverage_witness.identity])
+                membership = None
                 result[slot] = RuntimeBoundProcess(slot, slots[slot], process, group, chain, before[slot])
             stage = "distinctness"
             require(len({x.process.pid for x in result.values()}) == 6
@@ -1335,13 +1369,13 @@ class RuntimeLocator:
             self.bound = result
             return result  # live Python objects directly to collector, never JSON
         except LocatorRefusal as error:
-            _locate_failure(stage, error)
+            _locate_failure(stage, error, membership)
             self.failed = True
             if transfer is not None:
                 transfer.abort()
             raise
         except (Exception, KeyboardInterrupt) as error:
-            _locate_failure(stage, error)
+            _locate_failure(stage, error, membership)
             self.failed = True
             if transfer is not None:
                 transfer.abort()
