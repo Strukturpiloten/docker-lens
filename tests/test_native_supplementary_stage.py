@@ -31,6 +31,8 @@ def child(step=6, layer="outer_exec_timer", termination="exit", value=37):
 
 def transcript(step=6, row=None):
     lines = ["running 1 test", "DOCKERLENS_NATIVE_CHECK: supplementary_groups_context", EFFECTS, *(stage(i) for i in range(1, step + 1))]
+    if step >= 50:
+        lines.insert(lines.index(stage(49)) + 1, "DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture")
     if row is not None:
         lines.append(row)
     return "\n".join([*lines, PANIC, "original native command must complete successfully" if row is not None else "genuine semantic assertion", "PRIVATE_CANARY", "DOCKERLENS_NATIVE_CHECK: supplementary_groups_cleanup", f"test {SELECTED} ... FAILED", "failures:", "    " + SELECTED, wiring.FAILED]) + "\n"
@@ -192,7 +194,25 @@ class SupplementaryStageTests(unittest.TestCase):
         self.assertIn("self.status.success(),", source)
         supplementary = (ROOT / "src/native_supplementary_groups_tests.rs").read_text()
         self.assertIn("drop(diagnostic_run);", supplementary)
-        self.assertLess(supplementary.index("drop(diagnostic_run);"), supplementary.index("supplementary_groups_capture"))
+        self.assertLess(supplementary.index("supplementary_groups_capture"), supplementary.index("retirement.retire(&mut run)"))
+        self.assertLess(supplementary.index("drop(diagnostic_run);"), supplementary.index("supplementary_groups_cleanup"))
+        self.assertIn("supplementary_diagnostic::pause()", supplementary)
+
+    def test_numeric_capture_is_unique_after_group_read_and_before_named_roles(self):
+        marker = "DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture"
+        good = transcript(61, child(61, "curl_timer"))
+        self.assertIn(stage(49) + "\n" + marker + "\n" + stage(50), good)
+        self.assertEqual(self.project(good), child(61, "curl_timer"))
+        for bad in (good.replace(marker + "\n", ""),
+                    good.replace(marker, marker + "\n" + marker),
+                    good.replace(marker + "\n", "").replace(stage(48), marker + "\n" + stage(48)),
+                    good.replace(marker + "\n", "").replace(stage(50), stage(50) + "\n" + marker)):
+            self.assertEqual(self.project(bad), "")
+        capture_failure = transcript(49).replace(PANIC, marker + "\n" + PANIC)
+        self.assertEqual(self.project(capture_failure), stage(49) + " waited_status=unobserved")
+        # A failed group-file child cannot originate after the capture boundary.
+        bad = transcript(49, child(49)).replace(child(49), marker + "\n" + child(49))
+        self.assertEqual(self.project(bad), "")
 
 
 if __name__ == "__main__":

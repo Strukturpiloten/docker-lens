@@ -27,6 +27,16 @@ ASSERTION_LINE = next(
 )
 DROP_ROW = f"{CLEANUP} origin=drop role=oracle operation=delete slot=ordinary_network"
 ROLE_ROW = f"{CLEANUP} origin=role role=oracle operation=status slot=primary_network"
+DNS_START = "DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns"
+DNS_STAGE = DNS_START + "_cli_resolver"
+DNS_CHILD = "DOCKERLENS_NATIVE_DNS_CHILD:"
+DNS_PEER = "DOCKERLENS_NATIVE_DNS_PEER:"
+DNS_CAUSE = "DOCKERLENS_NATIVE_DNS_CAUSE:"
+DNS_DIAG = (
+    "DOCKERLENS_NATIVE_DNS_DIAG: peer=ready resolver=embedded_plain default_a=fail "
+    "explicit_a=fail dotted_a=fail name_http=fail ip_http=pass edge_app=fail cleanup=pass"
+)
+DNS_CLEANUP = "DOCKERLENS_NATIVE_CHECK: network_isolation_cleanup_unverified"
 
 
 def panic(source=SITES[0], line=ASSERTION_LINE, selected=SELECTED, column=5):
@@ -88,7 +98,10 @@ class RichNetworkDiagnosticTests(unittest.TestCase):
         indices = [verify.index(item) for item in boundary]
         self.assertEqual(indices, sorted(indices))
 
-    def replay(self, data, *, name=NAME, status=101, required=(), source=ROOT, timeout=15):
+    def replay(
+        self, data, *, name=NAME, status=101, required=(), source=ROOT, timeout=15,
+        families=(PRIMARY, CLEANUP),
+    ):
         with tempfile.TemporaryDirectory() as temporary:
             scratch = Path(temporary)
             captures = scratch / "captures"
@@ -140,7 +153,98 @@ else:
             )
         for line in required:
             self.assertIn(line, result.stderr.splitlines())
-        return [row for row in result.stderr.splitlines() if row.startswith((PRIMARY, CLEANUP))]
+        return [row for row in result.stderr.splitlines() if row.startswith(families)]
+
+    def test_dns_detail_keeps_the_owned_failure_and_separate_cleanup(self):
+        for outcome in ("read_refused", "datagram_seen_unverified"):
+            child = (
+                f"{DNS_CHILD} stage=cli_resolver termination=exit status=1 capture=complete "
+                f"phase=unknown class={outcome}"
+            )
+            cause = f"{DNS_CAUSE} cause={outcome}"
+            peer = f"{DNS_PEER} dotted_a={outcome}"
+            for captured in (True, False):
+                with self.subTest(outcome=outcome, captured=captured):
+                    raw = transcript(
+                        [DNS_START, DNS_STAGE, child, peer, DNS_DIAG, cause, "",
+                         panic("native_network_tests", 6508),
+                         "edge-side peer must resolve edge-only alias to its inspected IPv4",
+                         PRIVATE, DNS_CLEANUP],
+                        captured=captured,
+                    )
+                    self.assertEqual(
+                        self.replay(raw, required=(DNS_STAGE, DNS_CLEANUP, DNS_DIAG, FAILURE),
+                                    families=(DNS_CAUSE, DNS_CHILD, DNS_PEER)),
+                        [cause, child, peer],
+                    )
+
+    def test_dns_child_class_does_not_depend_on_the_optional_return(self):
+        families = (DNS_CAUSE, DNS_CHILD, DNS_PEER)
+        panic_rows = [
+            "",
+            panic("native_network_tests", 6508),
+            "edge-side peer must resolve edge-only alias to its inspected IPv4",
+        ]
+        unavailable = (
+            "DOCKERLENS_NATIVE_DNS_DIAG: peer=unavailable resolver=unrun default_a=unrun "
+            "explicit_a=unrun dotted_a=unrun name_http=unrun ip_http=unrun edge_app=unrun cleanup=pass"
+        )
+        for outcome in ("read_refused", "datagram_seen_unverified"):
+            child = (
+                f"{DNS_CHILD} stage=cli_resolver termination=exit status=1 capture=complete "
+                f"phase=unknown class={outcome}"
+            )
+            cause = f"{DNS_CAUSE} cause={outcome}"
+            peer = f"{DNS_PEER} dotted_a={outcome}"
+            prefix = [DNS_START, DNS_STAGE, child, peer]
+            cases = {
+                "missing": ([*prefix, cause, *panic_rows], [child]),
+                "duplicated": ([*prefix, DNS_DIAG, DNS_DIAG, cause, *panic_rows], [child]),
+                "late": ([*prefix, cause, *panic_rows, DNS_DIAG], [child]),
+                "unavailable": ([*prefix, unavailable, cause, *panic_rows], [cause, child]),
+            }
+            for captured in (True, False):
+                for case, (body, expected) in cases.items():
+                    with self.subTest(outcome=outcome, captured=captured, case=case):
+                        raw = transcript([*body, DNS_CLEANUP], captured=captured)
+                        self.assertEqual(
+                            self.replay(raw, required=(DNS_STAGE, DNS_CLEANUP, FAILURE),
+                                        families=families),
+                            expected,
+                        )
+
+    def test_dns_detail_requires_complete_exact_and_unique_owned_rows(self):
+        child = (
+            f"{DNS_CHILD} stage=cli_resolver termination=exit status=1 capture=complete "
+            "phase=unknown class=datagram_seen_unverified"
+        )
+        unknown_child = child.replace("class=datagram_seen_unverified", "class=unknown")
+        cause = f"{DNS_CAUSE} cause=datagram_seen_unverified"
+        peer = f"{DNS_PEER} dotted_a=datagram_seen_unverified"
+        families = (DNS_CAUSE, DNS_CHILD, DNS_PEER)
+        panic_row = panic("native_network_tests", 6508)
+        body = [
+            DNS_START, DNS_STAGE, child, peer, DNS_DIAG, cause, "", panic_row,
+            "edge-side peer must resolve edge-only alias to its inspected IPv4", PRIVATE, DNS_CLEANUP,
+        ]
+        raw = transcript(body, captured=False)
+        cases = {
+            "missing_child": (raw.replace(child + "\n", ""), []),
+            "wrong_stage": (raw.replace(child, child.replace("stage=cli_resolver", "stage=cli_lookup")), []),
+            "wrong_status": (raw.replace(child, child.replace("status=1", "status=2")), []),
+            "truncated_child": (raw.replace(child, child.replace("complete", "truncated")), []),
+            "late_cause": (raw.replace(cause + "\n", "").replace(PRIVATE, f"{cause}\n{PRIVATE}"),
+                           [unknown_child, peer]),
+            "late_peer": (raw.replace(peer + "\n", "").replace(PRIVATE, f"{peer}\n{PRIVATE}"),
+                          [cause, child]),
+            "wrong_peer_disposition": (raw.replace("dotted_a=fail name_http", "dotted_a=pass name_http"),
+                                       [cause, child]),
+        }
+        for name, (sample, expected) in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.replay(sample, required=(FAILURE,), families=families), expected)
+        # Loss of the entire bounded capture preserves only the real exit.
+        self.assertEqual(self.replay(raw.replace(PRIVATE, PRIVATE * 60000), families=families), [])
 
     def combined(self, *, captured=True, serial=False, first=None, rows=(DROP_ROW,), tail=()):
         body = [

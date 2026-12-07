@@ -4,6 +4,9 @@
 #[path = "native_supplementary_materialization_tests.rs"]
 mod materialization_tests;
 
+#[path = "native_supplementary_lifetime_tests.rs"]
+mod lifetime_tests;
+
 use super::*;
 use crate::observation::{Availability, Origin};
 use crate::target::ContainerUser;
@@ -22,6 +25,62 @@ const UNKNOWN_GROUP: &str = "dl-sg-unknown-group";
 const UNKNOWN_SLOT: usize = CASES.len() * 2;
 const OWNER_SLOTS: usize = UNKNOWN_SLOT + 1;
 const ORIGINAL_ACQUISITION_SLOTS: usize = 6;
+
+#[derive(Default)]
+struct NumericRetirement {
+    closed_prefix: usize,
+    uncertain: bool,
+    calls: usize,
+    bytes: usize,
+    elapsed: Duration,
+}
+
+impl NumericRetirement {
+    fn retire(&mut self, run: &mut HealthRun) {
+        // All six original effects, their live group-file read and the single
+        // six-ID product acquisition have completed. Keep every ID/attempt bit
+        // for the original two GLOBAL terminal absence rounds.
+        let _diagnostic = supplementary_diagnostic::pause();
+        let before = (run.calls.get(), run.bytes.get());
+        let started = Instant::now();
+        run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(started));
+        self.uncertain = true;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for index in 0..ORIGINAL_ACQUISITION_SLOTS {
+                // Close before the attempt: uncertain transport must never
+                // retry a mutation in the terminal cleanup pass.
+                self.closed_prefix = index + 1;
+                assert!(
+                    remove_container(run, index),
+                    "owned numeric work retirement"
+                );
+            }
+        }));
+        self.calls = run.calls.get() - before.0;
+        self.bytes = run.bytes.get() - before.1;
+        self.elapsed = started.elapsed();
+        run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkAfterReservedRetirement {
+            reserved: (self.calls, self.bytes),
+        });
+        if let Err(original) = result {
+            std::panic::resume_unwind(original);
+        }
+        assert!(
+            self.calls == ORIGINAL_ACQUISITION_SLOTS * 5
+                && self.bytes <= self.calls * (8192 + 2048)
+                && self.elapsed <= BorrowedOwnerPhase::CLEANUP,
+            "bounded original numeric removal transactions"
+        );
+        self.uncertain = false;
+    }
+
+    fn cleanup_anchor(&self, started: Instant) -> Instant {
+        // The second interval gets only the unused part of the ORIGINAL 46s.
+        started
+            .checked_sub(self.elapsed)
+            .expect("same invocation cleanup clock")
+    }
+}
 
 fn group_stage(index: usize, operation: &'static str) {
     supplementary_diagnostic::stage(index, operation);
@@ -868,6 +927,7 @@ fn live_supplementary_groups_match_engine() {
     run.attempted = vec![false; OWNER_SLOTS];
     run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
     let owner = BoundOuterCleanupOwner::bind(&run);
+    let mut retirement = NumericRetirement::default();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_context");
         let outer = owner.snapshot.clone();
@@ -896,6 +956,7 @@ fn live_supplementary_groups_match_engine() {
         .collect();
         let mut cases = Vec::new();
         let mut states = Vec::new();
+        let mut captured = None;
         let diagnostic_run =
             supplementary_diagnostic::Run::for_owner(std::ptr::from_ref(&run).addr());
         eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_effects");
@@ -919,6 +980,13 @@ fn live_supplementary_groups_match_engine() {
                     fixture_group_database(&database),
                     "exact borrowed image group and absent control"
                 );
+                assert!(
+                    states.len() == ORIGINAL_ACQUISITION_SLOTS,
+                    "complete six numeric effects before capture"
+                );
+                eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture");
+                captured = Some(acquisition(&run, &states, outer_backend));
+                retirement.retire(&mut run);
             }
             let mut containers = Vec::new();
             for (offset, role) in ["oracle", "rendered"].into_iter().enumerate() {
@@ -943,8 +1011,7 @@ fn live_supplementary_groups_match_engine() {
         }
         let negative = unknown_start_refusal(&mut run, &image);
         drop(diagnostic_run);
-        eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture");
-        let captured = acquisition(&run, &states[..ORIGINAL_ACQUISITION_SLOTS], outer_backend);
+        let captured = captured.expect("original six-ID capture before numeric retirement");
         run.finish_borrowed_work();
         (outer, daemon_uid, image, cases, captured, negative)
     }));
@@ -953,17 +1020,29 @@ fn live_supplementary_groups_match_engine() {
     let before_calls = run.calls.get();
     let before_bytes = run.bytes.get();
     let cleanup_started = Instant::now();
-    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(cleanup_started));
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(
+        retirement.cleanup_anchor(cleanup_started),
+    ));
     eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_cleanup");
-    let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
-        .unwrap_or(CleanupDisposition::OuterTeardownRequired);
-    let cleanup_elapsed = cleanup_started.elapsed();
+    let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cleanup_range_after_removals(&mut run, 0..OWNER_SLOTS, retirement.closed_prefix).0
+    }))
+    .unwrap_or(CleanupDisposition::OuterTeardownRequired);
+    let disposition = if retirement.uncertain {
+        CleanupDisposition::OuterTeardownRequired
+    } else {
+        disposition
+    };
+    let cleanup_elapsed = retirement.elapsed + cleanup_started.elapsed();
     diagnostic_cleanup.emit();
     terminal_cleanup(&mut run, &owner, disposition);
     let (outer, daemon_uid, image, cases, captured, negative) =
         require_verified_result(result, disposition);
-    let (cleanup_calls, cleanup_bytes) =
-        run.begin_borrowed_final(Instant::now(), before_calls, before_bytes);
+    let (cleanup_calls, cleanup_bytes) = run.begin_borrowed_final(
+        Instant::now(),
+        before_calls - retirement.calls,
+        before_bytes - retirement.bytes,
+    );
     assert!(
         !run.image_attempted
             && run.derived_id.is_none()

@@ -280,6 +280,49 @@ There is no reviewed catalogue admission or native compatibility claim.
 
 ## v2 named, mixed and unknown groups
 
+### Numeric cohort lifetime
+
+The original six PID1 workers remain simultaneously live through every original
+numeric effect and stable-identity read, the ordinary nonroot group-file read on
+slot 0, and the one unchanged six-ID product acquisition. Those are their last
+live consumers. The named/mixed roles are outside that acquisition's scope; this
+contract requires neither all ten positives nor the numeric cohort and the later
+cohort to overlap. Each role still proves its own same PID1, kernel identity,
+group membership, DAC effect and stable running state before its retirement.
+
+After the live group-file read, the capture marker now precedes that one actual
+numeric acquisition, before named creation. Only a complete capture can retire
+the numeric cohort. Its six original owned removal transactions run once there;
+all canonical IDs and attempt records remain registered. Named and mixed roles
+then follow their original order and stay live through the unknown-name refusal.
+The original phase sequence still has 87 stage rows; capture must occur exactly
+after group_database stage 49 and before stage 50. Capture/retirement failures
+retain the original first panic; the last-stage record is explicitly unobserved.
+The child observer pauses during removal so cleanup cannot impersonate a failed
+group-file child. The named rendered START is still stage 61 and still requires
+HTTP 204.
+
+The global terminal handler skips only removal attempts already closed by the
+numeric retirement. It still performs both complete ID/name absence rounds over
+all eleven attempted slots after all later work. An uncertain early transaction
+is never retried or promoted by later absence; the original failure and outer
+teardown handoff remain mandatory. The successful accounting is unchanged:
+30 early removal captures, 25 later removal captures, and 44 final absence reads,
+totalling the same 99 cleanup captures. No attempt bit or ID is discarded.
+
+Measured early cleanup calls, bytes and elapsed time carry into the final ledger.
+The late cleanup clock is offset by time already spent, so the two intervals
+share the original 46-second allowance. The invocation deadline, 22-second final
+window, ordinary accounting, 400-call/4-MiB total and 100-call/2-MiB cleanup bounds
+are unchanged. The shared WorkAfterReservedRetirement phase retains monotonic
+counters and excludes already charged retirement captures from ordinary usage.
+Final image/outer snapshots, proof schema and strict reader remain unchanged.
+
+This changes peak positive workers from ten to six, with zero numeric workers
+left before named creation. It is an independently justified lifetime reduction,
+not evidence that a resource limit caused a historical START failure. No image,
+group semantics, PIDs setting, controller access or native acceptance rule changes.
+
 Both independent positive roles add a named `daemon` case and a mixed
 `["daemon","34567"]` case. Before either runs, an ordinary nonroot read of
 the existing borrowed image's `/etc/group` must observe exactly one

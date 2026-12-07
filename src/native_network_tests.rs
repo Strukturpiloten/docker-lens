@@ -55,6 +55,7 @@ const DNS_CLI_HARD_LIMIT_SECS: u64 = 9;
 const EMBEDDED_DNS_SERVER: &str = "127.0.0.11";
 const BUSYBOX_DNS_NO_SERVER: &[u8] = b";; connection timed out; no servers could be reached\n\n";
 const BUSYBOX_DNS_READ_REFUSED: &[u8] = b"nslookup: read: Connection refused\n";
+const BUSYBOX_DNS_EMBEDDED_HEADER: &[u8] = b"Server:\t\t127.0.0.11\nAddress:\t127.0.0.11:53\n\n";
 const EMPTY_LABEL_KEY: &str = "io.dockerlens.network.empty";
 const SPECIAL_LABEL_KEY: &str = "io.dockerlens.network.special";
 const SPECIAL_LABEL_VALUE: &str = "Grüße \"quoted\" \\ path";
@@ -80,13 +81,15 @@ fn validated_run_id(outer: &str) -> Option<&str> {
     .then_some(id)
 }
 
-fn canonical_inspected_container_id(value: &Value) -> Option<&str> {
-    let id = value["Id"].as_str()?;
-    (id.len() == 64
+fn native_id(id: &str) -> bool {
+    id.len() == 64
         && id
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
-    .then_some(id)
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn canonical_inspected_container_id(value: &Value) -> Option<&str> {
+    value["Id"].as_str().filter(|id| native_id(id))
 }
 
 #[test]
@@ -326,6 +329,14 @@ fn dns_failure_category(
     named_dns_answer_category(&result.stdout, alias, expected)
 }
 
+fn busybox_dns_read_refused(stderr: &[u8]) -> bool {
+    // BusyBox emits one line for each refused read, with two attempts by default.
+    matches!(
+        stderr.strip_prefix(BUSYBOX_DNS_READ_REFUSED),
+        Some([] | BUSYBOX_DNS_READ_REFUSED)
+    )
+}
+
 fn edge_dns_failure_category(
     result: &BoundedDnsCliOutput,
     alias: &str,
@@ -346,10 +357,20 @@ fn edge_dns_failure_category(
             "cli_resolver_guard_missing"
         }
         (Some(42), b"", b"DOCKERLENS_DNS_RESOLVER_GUARD: error\n") => "cli_resolver_guard_error",
-        (Some(1), BUSYBOX_DNS_NO_SERVER, stderr) => {
+        (Some(1), stdout, stderr) => {
             match stderr.strip_prefix(b"DOCKERLENS_DNS_RESOLVER_GUARD: embedded\n") {
-                Some([]) => "cli_resolver_lookup_unreachable",
-                Some(BUSYBOX_DNS_READ_REFUSED) => "cli_resolver_read_refused",
+                Some([]) if stdout == BUSYBOX_DNS_NO_SERVER => "cli_resolver_lookup_unreachable",
+                Some(stderr)
+                    if stdout == BUSYBOX_DNS_NO_SERVER && busybox_dns_read_refused(stderr) =>
+                {
+                    "cli_resolver_read_refused"
+                }
+                Some([])
+                    if stdout.strip_prefix(BUSYBOX_DNS_EMBEDDED_HEADER)
+                        == Some(BUSYBOX_DNS_NO_SERVER) =>
+                {
+                    "cli_resolver_datagram_seen_unverified"
+                }
                 _ => category,
             }
         }
@@ -473,6 +494,7 @@ fn primary_dns_child_record(
             "cli_resolver_guard_error" => ("unknown", "guard_error"),
             "cli_resolver_lookup_unreachable" => ("unknown", "lookup_unreachable"),
             "cli_resolver_read_refused" => ("unknown", "read_refused"),
+            "cli_resolver_datagram_seen_unverified" => ("unknown", "datagram_seen_unverified"),
             "cli_docker" => primary_dns_docker_class(result),
             _ => ("unknown", "unknown"),
         };
@@ -834,6 +856,7 @@ struct DnsDiagnostic {
     explicit_a: &'static str,
     dotted_a: &'static str,
     dotted_a_response: Option<&'static str>,
+    daemon_startup: Option<&'static str>,
     name_http: &'static str,
     ip_http: &'static str,
     edge_app: &'static str,
@@ -849,6 +872,7 @@ impl DnsDiagnostic {
             explicit_a: "unrun",
             dotted_a: "unrun",
             dotted_a_response: None,
+            daemon_startup: None,
             name_http: "unrun",
             ip_http: "unrun",
             edge_app: "unrun",
@@ -858,6 +882,9 @@ impl DnsDiagnostic {
 
     fn emit(&self) {
         // Every interpolated value is selected from the fixed categories below.
+        if let Some(startup) = self.daemon_startup {
+            eprintln!("DOCKERLENS_NATIVE_DNS_DAEMON: peer=diagnostic startup={startup}");
+        }
         if let Some(response) = self.dotted_a_response {
             eprintln!("DOCKERLENS_NATIVE_DNS_PEER: dotted_a={response}");
         }
@@ -4212,19 +4239,19 @@ fn dotted_a_response(result: &BoundedDnsCliOutput, expected: Ipv4Addr) -> &'stat
         result.stderr.as_slice(),
     ) {
         (Some(1), BUSYBOX_DNS_NO_SERVER, []) => return "no_server",
-        (Some(1), BUSYBOX_DNS_NO_SERVER, BUSYBOX_DNS_READ_REFUSED) => return "read_refused",
+        (Some(1), BUSYBOX_DNS_NO_SERVER, stderr) if busybox_dns_read_refused(stderr) => {
+            return "read_refused";
+        }
         (_, _, []) => {}
         _ => return "unknown",
     }
-    // Require one complete response in the pinned applet's explicit-server
-    // format. A server heading followed by a timeout can also follow SERVFAIL.
-    let Some(answer) = result
-        .stdout
-        .strip_prefix(b"Server:\t\t127.0.0.11\nAddress:\t127.0.0.11:53\n\n")
-    else {
+    // BusyBox prints the heading after a read, before validating the datagram.
+    // A headed timeout proves receipt of a datagram, with its reply unverified.
+    let Some(answer) = result.stdout.strip_prefix(BUSYBOX_DNS_EMBEDDED_HEADER) else {
         return "unknown";
     };
     match (result.code, answer) {
+        (Some(1), BUSYBOX_DNS_NO_SERVER) => "datagram_seen_unverified",
         (Some(1), b"** server can't find edge-sentinel.: NXDOMAIN\n\n") => "nxdomain",
         (Some(1), b"** server can't find edge-sentinel.: REFUSED\n\n") => "refused",
         (Some(0), answer) if result.success => {
@@ -4255,7 +4282,74 @@ fn exact_http_probe(args: &[&str], expected: &[u8]) -> &'static str {
     }
 }
 
-fn diagnose_edge_dns(run_id: &str, api_version: &str, edge: &str, image: &str, edge_ip: Ipv4Addr) {
+fn unix_microseconds() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_micros()
+        .try_into()
+        .ok()
+}
+
+fn dns_peer_journal(peer: &str, start: u64, end: u64) -> &'static str {
+    let Ok(outer) = std::env::var("NATIVE_OUTER_CONTAINER_ID") else {
+        return "unavailable";
+    };
+    let timer = crate::native_outer_test_command::timeout_program();
+    let mut command = if std::env::var("NATIVE_PODMAN_USE_SUDO").as_deref() == Ok("1") {
+        let mut sudo = Command::new("sudo");
+        sudo.args(["-n", timer]);
+        sudo
+    } else {
+        Command::new(timer)
+    };
+    let result = command
+        .args(["--signal=TERM", "--kill-after=1s", "4s"])
+        .args(crate::native_outer_test_command::prefix())
+        .args([
+            "dns-peer-journal",
+            &outer,
+            peer,
+            &start.to_string(),
+            &end.to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = result else {
+        return "unavailable";
+    };
+    // Only the closed bridge token can reach this pipe. Refuse even a valid
+    // token with a suffix, and reap the original timer on every branch.
+    let mut output = Vec::new();
+    let captured = child
+        .stdout
+        .take()
+        .is_some_and(|stream| stream.take(32).read_to_end(&mut output).is_ok());
+    if !child.wait().is_ok_and(|status| status.success()) || !captured {
+        return "unavailable";
+    }
+    match output.as_slice() {
+        b"resolver_file\n" => "resolver_file",
+        b"namespace_setup\n" => "namespace_setup",
+        b"udp_bind\n" => "udp_bind",
+        b"tcp_bind\n" => "tcp_bind",
+        b"redirect_setup\n" => "redirect_setup",
+        b"startup_error\n" => "startup_error",
+        b"unobserved\n" => "unobserved",
+        _ => "unavailable",
+    }
+}
+
+fn diagnose_edge_dns(
+    run_id: &str,
+    api_version: &str,
+    edge: &str,
+    image: &str,
+    edge_ip: Ipv4Addr,
+    edge_network_id: Option<&str>,
+) {
     // The runner supplies the absolute deadline for its 180-second cargo
     // invocation. Missing, invalid, or nearly expired deadlines skip optional
     // commands; the mandatory failed DNS assertion still fails below.
@@ -4282,6 +4376,17 @@ fn diagnose_edge_dns(run_id: &str, api_version: &str, edge: &str, image: &str, e
         cleaned: false,
         deadline,
     };
+    let mut journal_start = None;
+    if api_version == "1.41"
+        && edge_network_id.is_some()
+        && std::env::var("NATIVE_OUTER_ENGINE").as_deref() == Ok("docker")
+        && std::env::var("NATIVE_LANE").as_deref() == Ok("debian11-rootless")
+        && std::env::var("NATIVE_DOCKER_PACKAGE").as_deref() == Ok("20.10.5+dfsg1-1+deb11u2")
+    {
+        journal_start = unix_microseconds();
+    }
+    let mut journal_peer = None;
+    let mut journal_end = None;
     let created = cli_dns(&[
         "run",
         "--detach",
@@ -4310,6 +4415,21 @@ fn diagnose_edge_dns(run_id: &str, api_version: &str, edge: &str, image: &str, e
                         .is_some_and(|networks| networks.len() == 1 && networks.contains_key(edge))
                 {
                     summary.peer = "ready";
+                    if journal_start.is_some()
+                        && inspected["Name"]
+                            .as_str()
+                            .and_then(|name| name.strip_prefix('/'))
+                            == Some(peer.as_str())
+                        && inspected["NetworkSettings"]["Networks"][edge]["NetworkID"].as_str()
+                            == edge_network_id
+                        && inspected["NetworkSettings"]["SandboxID"]
+                            .as_str()
+                            .is_some_and(native_id)
+                        && let Some(cid) = canonical_inspected_container_id(&inspected)
+                        && created.stdout.strip_suffix(b"\n") == Some(cid.as_bytes())
+                    {
+                        journal_peer = Some(cid.to_owned());
+                    }
                 } else {
                     summary.peer = "invalid";
                 }
@@ -4359,6 +4479,9 @@ fn diagnose_edge_dns(run_id: &str, api_version: &str, edge: &str, image: &str, e
             ]);
             summary.dotted_a = exact_a_result(&result, "edge-sentinel", edge_ip);
             summary.dotted_a_response = Some(dotted_a_response(&result, edge_ip));
+            if summary.dotted_a == "fail" && journal_peer.is_some() {
+                journal_end = unix_microseconds();
+            }
         }
         if diagnostic_has_budget(deadline, DNS_CLI_HARD_LIMIT_SECS, DNS_CLI_HARD_LIMIT_SECS) {
             summary.name_http = exact_http_probe(
@@ -4395,6 +4518,16 @@ fn diagnose_edge_dns(run_id: &str, api_version: &str, edge: &str, image: &str, e
                 b"network-canary",
             );
         }
+    }
+    // Take remaining time only after the existing probes have had their usual
+    // budgets. Keep both of the guard's nine-second cleanup attempts available.
+    if let (Some(peer_id), Some(start), Some(end)) = (journal_peer, journal_start, journal_end)
+        && end
+            .checked_sub(start)
+            .is_some_and(|span| span <= 75_000_000)
+        && diagnostic_has_budget(deadline, 5, 2 * DNS_CLI_HARD_LIMIT_SECS)
+    {
+        summary.daemon_startup = Some(dns_peer_journal(&peer_id, start, end));
     }
     summary.cleanup = if guard.cleanup() { "pass" } else { "fail" };
     summary.emit();
@@ -4726,19 +4859,25 @@ fn primary_dns_capture_preserves_waited_exit_signal_and_terminal_attempt() {
 #[test]
 fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
     let expected = Ipv4Addr::new(192, 0, 2, 7);
-    let primary = |stderr: &[u8], output_limit: bool| BoundedDnsCliOutput {
-        success: false,
-        code: Some(1),
+    let captured = |code, stdout: &[u8], stderr: &[u8], output_limit| BoundedDnsCliOutput {
+        success: code == 0,
+        code: Some(code),
         signal: None,
-        stdout: BUSYBOX_DNS_NO_SERVER.to_vec(),
+        stdout: stdout.to_vec(),
         stderr: stderr.to_vec(),
         output_limit,
     };
     let guard = b"DOCKERLENS_DNS_RESOLVER_GUARD: embedded\n";
     let guard_and_refusal = [guard.as_slice(), BUSYBOX_DNS_READ_REFUSED].concat();
+    let two_refusals = BUSYBOX_DNS_READ_REFUSED.repeat(2);
+    let guard_and_two_refusals = [guard.as_slice(), &two_refusals].concat();
+    let guard_and_three_refusals =
+        [guard_and_two_refusals.as_slice(), BUSYBOX_DNS_READ_REFUSED].concat();
     for (stderr, overflow, stage) in [
         (guard.as_slice(), false, "cli_resolver_lookup_unreachable"),
         (&guard_and_refusal, false, "cli_resolver_read_refused"),
+        (&guard_and_two_refusals, false, "cli_resolver_read_refused"),
+        (&guard_and_three_refusals, false, "cli_resolver"),
         (&guard_and_refusal, true, "output_limit"),
         (BUSYBOX_DNS_READ_REFUSED, false, "cli_resolver"),
         (
@@ -4748,12 +4887,56 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
         ),
     ] {
         assert_eq!(
-            edge_dns_failure_category(&primary(stderr, overflow), "edge-sentinel", expected),
+            edge_dns_failure_category(
+                &captured(1, BUSYBOX_DNS_NO_SERVER, stderr, overflow),
+                "edge-sentinel",
+                expected
+            ),
             stage
         );
     }
 
-    let header = b"Server:\t\t127.0.0.11\nAddress:\t127.0.0.11:53\n\n";
+    let header = BUSYBOX_DNS_EMBEDDED_HEADER;
+    let headed_timeout = [header, BUSYBOX_DNS_NO_SERVER].concat();
+    let wrong_heading = [
+        b"Server:\t\t127.0.0.12\nAddress:\t127.0.0.12:53\n\n".as_slice(),
+        BUSYBOX_DNS_NO_SERVER,
+    ]
+    .concat();
+    for (code, stdout, stderr, overflow, stage) in [
+        (
+            1,
+            headed_timeout.as_slice(),
+            guard.as_slice(),
+            false,
+            "cli_resolver_datagram_seen_unverified",
+        ),
+        (1, &headed_timeout, guard, true, "output_limit"),
+        (
+            1,
+            &headed_timeout,
+            &guard_and_refusal,
+            false,
+            "cli_resolver",
+        ),
+        (1, &headed_timeout, b"", false, "cli_resolver"),
+        (1, &wrong_heading, guard, false, "cli_resolver"),
+        (
+            1,
+            &headed_timeout[..headed_timeout.len() - 1],
+            guard,
+            false,
+            "cli_resolver",
+        ),
+        (124, &headed_timeout, guard, false, "cli_timeout"),
+    ] {
+        let result = captured(code, stdout, stderr, overflow);
+        assert_eq!(
+            edge_dns_failure_category(&result, "edge-sentinel", expected),
+            stage
+        );
+    }
+
     for (code, answer, stderr, output_limit, disposition) in [
         (1, BUSYBOX_DNS_NO_SERVER, b"".as_slice(), false, "no_server"),
         (
@@ -4762,6 +4945,20 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
             BUSYBOX_DNS_READ_REFUSED,
             false,
             "read_refused",
+        ),
+        (
+            1,
+            BUSYBOX_DNS_NO_SERVER,
+            &two_refusals,
+            false,
+            "read_refused",
+        ),
+        (
+            1,
+            BUSYBOX_DNS_NO_SERVER,
+            &BUSYBOX_DNS_READ_REFUSED.repeat(3),
+            false,
+            "unknown",
         ),
         (
             1,
@@ -4777,35 +4974,38 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
             false,
             "unknown",
         ),
+        (1, &headed_timeout, b"", false, "datagram_seen_unverified"),
+        (1, &headed_timeout, b"", true, "unknown"),
         (
             1,
-            [header.as_slice(), BUSYBOX_DNS_NO_SERVER]
-                .concat()
-                .as_slice(),
+            &headed_timeout,
+            BUSYBOX_DNS_READ_REFUSED,
+            false,
+            "unknown",
+        ),
+        (1, &wrong_heading, b"", false, "unknown"),
+        (
+            1,
+            &headed_timeout[..headed_timeout.len() - 1],
             b"",
             false,
             "unknown",
         ),
+        (124, &headed_timeout, b"", false, "unknown"),
         (
             1,
-            [
-                header.as_slice(),
-                b"** server can't find edge-sentinel.: NXDOMAIN\n\n",
-            ]
-            .concat()
-            .as_slice(),
+            [header, b"** server can't find edge-sentinel.: NXDOMAIN\n\n"]
+                .concat()
+                .as_slice(),
             b"",
             false,
             "nxdomain",
         ),
         (
             1,
-            [
-                header.as_slice(),
-                b"** server can't find edge-sentinel.: REFUSED\n\n",
-            ]
-            .concat()
-            .as_slice(),
+            [header, b"** server can't find edge-sentinel.: REFUSED\n\n"]
+                .concat()
+                .as_slice(),
             b"",
             false,
             "refused",
@@ -4813,7 +5013,7 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
         (
             1,
             [
-                header.as_slice(),
+                header,
                 b"** server can't find edge-sentinel.: NXDOMAIN\nREFUSED\n",
             ]
             .concat()
@@ -4824,12 +5024,9 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
         ),
         (
             0,
-            [
-                header.as_slice(),
-                b"Name:\tedge-sentinel\nAddress: 192.0.2.7\n\n",
-            ]
-            .concat()
-            .as_slice(),
+            [header, b"Name:\tedge-sentinel\nAddress: 192.0.2.7\n\n"]
+                .concat()
+                .as_slice(),
             b"",
             false,
             "matched_a",
@@ -4837,7 +5034,7 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
         (
             0,
             [
-                header.as_slice(),
+                header,
                 b"Non-authoritative answer:\nName:\tedge-sentinel\nAddress: 192.0.2.8\n\n",
             ]
             .concat()
@@ -4849,7 +5046,7 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
         (
             0,
             [
-                header.as_slice(),
+                header,
                 b"Name:\tedge-sentinel\nAddress: 192.0.2.7\nAddress: 192.0.2.8\n\n",
             ]
             .concat()
@@ -4860,7 +5057,7 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
         ),
         (
             0,
-            [header.as_slice(), b"Name:\tforeign\nAddress: 192.0.2.7\n\n"]
+            [header, b"Name:\tforeign\nAddress: 192.0.2.7\n\n"]
                 .concat()
                 .as_slice(),
             b"",
@@ -4868,14 +5065,7 @@ fn exact_busybox_read_refusal_and_dotted_a_dispositions() {
             "unknown",
         ),
     ] {
-        let result = BoundedDnsCliOutput {
-            success: code == 0,
-            code: Some(code),
-            signal: None,
-            stdout: answer.to_vec(),
-            stderr: stderr.to_vec(),
-            output_limit,
-        };
+        let result = captured(code, answer, stderr, output_limit);
         assert_eq!(dotted_a_response(&result, expected), disposition);
     }
 }
@@ -6491,6 +6681,7 @@ fi"#,
             "cli_resolver_guard_error" => Some("guard_error"),
             "cli_resolver_lookup_unreachable" => Some("lookup_unreachable"),
             "cli_resolver_read_refused" => Some("read_refused"),
+            "cli_resolver_datagram_seen_unverified" => Some("datagram_seen_unverified"),
             _ => None,
         };
         let stage = if detail.is_some() {
@@ -6500,7 +6691,18 @@ fi"#,
         };
         eprintln!("DOCKERLENS_NATIVE_CHECK: network_isolation_edge_dns_{stage}");
         eprintln!("{}", primary_dns_child_record(stage, category, result));
-        diagnose_edge_dns(&run_id, &api_version, &edge, &image, edge_ip);
+        let edge_network_id =
+            edge_only_body["NetworkSettings"]["Networks"][edge.as_str()]["NetworkID"]
+                .as_str()
+                .filter(|value| native_id(value));
+        diagnose_edge_dns(
+            &run_id,
+            &api_version,
+            &edge,
+            &image,
+            edge_ip,
+            edge_network_id,
+        );
         if let Some(detail) = detail {
             eprintln!("DOCKERLENS_NATIVE_DNS_CAUSE: cause={detail}");
         }

@@ -46,6 +46,33 @@ case $operation in
     fi
     [[ $# -ge 2 ]] && identity "$1" || refuse
     exec "${native_outer_cmd[@]}" exec "${flags[@]}" "$@" ;;
+  dns-peer-journal)
+    # Keep the monitored shell alive through the original timer's one-second
+    # KILL grace if TERM interrupts a pipe with a surviving child.
+    trap 'sleep 2; exit 2' TERM
+    # This operation is a read of one job-owned Debian daemon, never a caller command.
+    [[ $engine == docker && ${GITHUB_REPOSITORY:-} == Strukturpiloten/docker-lens &&
+       $# == 4 && $directory =~ /dockerlens-native[.]([A-Za-z0-9]{8})$ ]] || refuse
+    run=${BASH_REMATCH[1]}
+    cid "$1" && cid "$2" && [[ $1 != "$2" && $3 =~ ^[1-9][0-9]{15}$ && $4 =~ ^[1-9][0-9]{15}$ ]] || refuse
+    (( $4 >= $3 && $4 - $3 <= 75000000 )) || refuse
+    creation=$(native_outer_helper created-cid "$directory/outer-create.cid") || refuse
+    [[ $creation == "$1" ]] || refuse
+    # Read the launcher's one Renovate-owned literal as data. The caller cannot
+    # supply a replacement image, and the CID and observed image must agree.
+    pin_record=$(sed -nE '/^[[:space:]]*(export[[:space:]]+)?DEBIAN_ROOTLESS_IMAGE=/p' "$script_dir/native-conformance.sh") || refuse
+    pin_assignment="^DEBIAN_ROOTLESS_IMAGE='(ghcr[.]io/strukturpiloten/docker-debian-11-conformance-rootless:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[a-f0-9]{64})'$"
+    [[ $pin_record =~ $pin_assignment ]] || refuse
+    native_outer_daemon_binding "$1" "dl-native-$run" io.dockerlens.native-run "$run" "${BASH_REMATCH[1]}" >/dev/null || refuse
+    # Read the guest's own journal, including volatile storage, as the same
+    # guest UID used for the ordinary systemd readiness check.
+    observation=$("${native_outer_cmd[@]}" exec --user=0:0 "$1" /usr/bin/timeout --signal=TERM --kill-after=1s 2s \
+      /usr/bin/journalctl --boot=0 --no-pager --quiet --utc --output=json --lines=33 \
+      --output-fields=MESSAGE,_BOOT_ID,_UID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID \
+      --since="@$(( $3 / 1000000 ))" --until="@$(( ($4 + 999999) / 1000000 ))" \
+      _UID=1000 _SYSTEMD_USER_UNIT=docker.service 2>/dev/null |
+      python3 -IB "$script_dir/native-dns-peer-journal.py" "$2" "$3" "$4") || refuse
+    printf '%s\n' "$observation" ;;
   inspect)
     [[ $# == 3 && $1 == --format ]] && identity "$3" || refuse
     case $2 in

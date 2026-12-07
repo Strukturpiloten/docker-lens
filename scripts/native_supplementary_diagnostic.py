@@ -18,7 +18,7 @@ HTTP = re.compile(PREFIX + "HTTP: " + FIELDS + r" site=lifecycle_start expected=
 MATERIALIZATION = re.compile(PREFIX + "MATERIALIZATION: " + FIELDS + r" image=(match|mismatch|unavailable) user=(match|mismatch|unavailable) command=(match|mismatch|unavailable) groups=(match|mismatch|unavailable) cleanup=(owned|identity_mismatch|unavailable) state=(created|running|paused|restarting|removing|exited|dead|unknown|unavailable) running=(true|false|unavailable) dead=(true|false|unavailable) oom=(true|false|unavailable) error=(empty|unclassified|unavailable) reason=(none|unclassified|unavailable)")
 # Exact reviewed shared guard, not another equality with the same closed payload.
 # The source-position regression must pass whenever this assertion moves.
-START_SITE = "src/native_lifecycle_tests.rs:1057:5:"
+START_SITE = "src/native_lifecycle_tests.rs:1065:5:"
 
 
 def sequence():
@@ -127,11 +127,17 @@ def project(data, selected, status):
                ("DOCKERLENS_NATIVE_CHECK: supplementary_groups_context", start)]
     if len(context) != 1 or not running[0] < context[0] < phases[0]:
         return ""
-    if any(BOUNDARY.fullmatch(line) for line in lines[phases[0] + 1:first]):
+    if any(BOUNDARY.fullmatch(line) and line != "DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture" for line in lines[phases[0] + 1:first]):
         return ""
     expected, stage, child, child_at, count = sequence(), None, None, 0, 0
     http = None
+    captured = False
     for at, line in enumerate(lines):
+        if line == "DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture":
+            if captured or not phases[0] < at < first or count != 49 or child is not None or http is not None:
+                return ""
+            captured = True
+            continue
         if PREFIX not in line:
             continue
         if PREFIX + "MATERIALIZATION" in line:
@@ -170,7 +176,7 @@ def project(data, selected, status):
         if layer not in layers(case, role, operation) or int(value) > (255 if termination == "exit" else 64):
             return ""
         child, child_at = line, at
-    if stage is None:
+    if stage is None or (count >= 50 and not captured) or (captured and count == 49 and (child is not None or http is not None)):
         return ""
     if child is not None or http is not None:
         # The original failure record must immediately precede the matching

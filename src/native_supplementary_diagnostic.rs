@@ -23,6 +23,18 @@ thread_local! {
 
 pub(super) struct Run;
 
+pub(super) struct Pause(Option<State>);
+
+pub(super) fn pause() -> Pause {
+    Pause(STATE.with(|slot| slot.replace(None)))
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        STATE.with(|slot| slot.set(self.0));
+    }
+}
+
 impl Run {
     pub(super) fn begin() -> Self {
         CLEANUP.with(|slot| assert!(slot.get().is_none(), "no overlapping supplementary cleanup"));
@@ -488,6 +500,29 @@ mod tests {
         });
         assert!(result.is_err());
         STATE.with(|slot| assert!(slot.get().is_none()));
+    }
+
+    #[test]
+    fn supplementary_retirement_pause_restores_stage_without_adopting_cleanup_child() {
+        let _run = Run::for_owner(1);
+        stage(0, "group_database");
+        let original = STATE.with(|slot| slot.get().unwrap().step);
+        let panic = std::panic::catch_unwind(|| {
+            let _pause = pause();
+            let _child = child("curl_timer");
+            assert!(!http_scope(1, 0));
+            STATE.with(|slot| assert!(slot.get().is_none()));
+            panic!("inert cleanup failure");
+        });
+        assert!(panic.is_err());
+        STATE.with(|slot| {
+            let state = slot.get().unwrap();
+            assert!(
+                state.step == original
+                    && state.active == Some((0, "group_database"))
+                    && state.child.is_none()
+            );
+        });
     }
 
     #[test]

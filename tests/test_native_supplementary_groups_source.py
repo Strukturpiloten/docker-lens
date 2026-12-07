@@ -131,7 +131,7 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
                        'ordinary_bytes <= MAX_BYTES - CLEANUP_BYTES', 'Duration::from_secs(180)',
                        '"accounting":"separate_existing_bound"', '!run.image_attempted && run.derived_id.is_none()'):
             self.assertIn(needle, source)
-        self.assertEqual(source.count('cleanup(&mut run)'), 1)
+        self.assertEqual(source.count('cleanup_range_after_removals(&mut run'), 1)
         self.assertNotIn('run.cleanup()', source)
         self.assertNotIn('impl Drop', source)
         self.assertNotIn('run.calls.set(0)', source)
@@ -142,11 +142,11 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
         self.assertLess(terminal, verified)
         self.assertLess(source.index('Some(BorrowedOwnerPhase::Work)'),
                         source.index('BoundOuterCleanupOwner::bind(&run)'))
-        self.assertLess(source.index('Some(BorrowedOwnerPhase::Cleanup(cleanup_started))'),
-                        source.index('cleanup(&mut run)'))
+        self.assertLess(source.index('retirement.cleanup_anchor(cleanup_started)'),
+                        source.index('cleanup_range_after_removals(&mut run'))
         for snapshot in ('let before_calls = run.calls.get()', 'let before_bytes = run.bytes.get()'):
-            self.assertLess(source.index(snapshot), source.index('cleanup(&mut run)'))
-        final_phase = source.index('run.begin_borrowed_final(Instant::now(), before_calls, before_bytes)')
+            self.assertLess(source.index(snapshot), source.index('cleanup_range_after_removals(&mut run'))
+        final_phase = source.index('run.begin_borrowed_final(')
         final_read = source.index('&& image_snapshot(&run) == image && outer_context(&run) == outer')
         self.assertLess(verified, final_phase)
         self.assertLess(final_phase, final_read)

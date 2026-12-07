@@ -9,6 +9,7 @@ fn prefix(index: usize) {
     for current in 0..=index {
         if current == 6 {
             group_stage(0, "group_database");
+            eprintln!("DOCKERLENS_NATIVE_CHECK: supplementary_groups_capture");
         }
         for operation in [
             "absence_lookup",

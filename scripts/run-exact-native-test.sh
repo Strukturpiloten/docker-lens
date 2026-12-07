@@ -894,7 +894,7 @@ if (( exact_network_rich && !raw_capture_invalid && !foreign_family && original_
   # first and then an owned output block. Its uncaptured form prints it after
   # the panic. Bind either layout to the exact failing assertion.
   edge_dns_causal=$(materialize_native_raw "$capture_directory/run.raw" | python3 -I -c '
-import re, sys
+import os, re, stat, sys
 
 data = sys.stdin.buffer.read(1048577)
 if len(data) > 1048576 or b"\0" in data or not data.endswith(b"\n"):
@@ -964,7 +964,7 @@ if footer and footer not in ([b"error" + cargo_failure],
                              [b"\x1b[1m\x1b[91merror\x1b[0m" + cargo_failure]):
     sys.exit(0)
 details = [(i, line) for i, line in enumerate(lines) if family in line]
-cause_pattern = family + rb": cause=(guard_missing|guard_error|lookup_unreachable|read_refused)"
+cause_pattern = family + rb": cause=(guard_missing|guard_error|lookup_unreachable|read_refused|datagram_seen_unverified)"
 children = [(i, line) for i, line in enumerate(lines) if child_family in line]
 child = None
 joined_resolver = False
@@ -1005,7 +1005,10 @@ if children:
                                           b"answer_inconsistent", b"alias_missing")):
             sys.exit(0)
 
-    resolver_causes = {b"guard_missing": 42, b"guard_error": 42, b"lookup_unreachable": 1, b"read_refused": 1}
+    resolver_causes = {
+        b"guard_missing": 42, b"guard_error": 42, b"lookup_unreachable": 1,
+        b"read_refused": 1, b"datagram_seen_unverified": 1,
+    }
     oci_phases = {b"engine_oci_create": b"create", b"engine_oci_start": b"start"}
     engine_errnos = {b"engine_eagain", b"engine_eacces", b"engine_eperm", b"engine_enospc", b"engine_emfile"}
     docker_causes = {b"docker_exit", b"docker_socket_unreachable",
@@ -1035,6 +1038,61 @@ if children:
             child = child.rsplit(b" class=", 1)[0] + b" class=unknown"
 
 returns = [(i, line) for i, line in enumerate(lines) if b"DOCKERLENS_NATIVE_DNS_DIAG" in line]
+def read_daemon_source():
+    # Match the rich network reader: open the physical src directory once,
+    # then bind the bounded regular child to its name before and after the read.
+    def fingerprint(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    descriptors = []
+    limit = 524288
+    name = "native_network_tests.rs"
+    try:
+        directory = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        descriptors.append(directory)
+        before = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
+            return None
+        expected = fingerprint(before)
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        descriptors.append(descriptor)
+        if fingerprint(os.fstat(descriptor)) != expected:
+            return None
+        data = os.read(descriptor, limit + 1)
+        if (len(data) == before.st_size
+                and fingerprint(os.fstat(descriptor)) == expected
+                and fingerprint(os.stat(name, dir_fd=directory, follow_symlinks=False)) == expected
+                and os.path.samestat(os.fstat(directory), os.stat(sys.argv[2], follow_symlinks=False))):
+            return data
+    except OSError:
+        return None
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+    return None
+
+def exact_daemon_failure():
+    # Keep this scope, source and roster join private to the additional observation.
+    if (os.getenv("NATIVE_OUTER_ENGINE"), os.getenv("NATIVE_LANE"),
+            os.getenv("NATIVE_DOCKER_PACKAGE")) != ("docker", "debian11-rootless", "20.10.5+dfsg1-1+deb11u2"):
+        return False
+    headings = [i for i in range(panic + 2, summary) if lines[i] == b"failures:"]
+    if not headings or [line for line in lines[headings[0] + 1:summary]
+                        if line and line != b"failures:"] != [listed]:
+        return False
+    data = read_daemon_source()
+    if data is None:
+        return False
+    assertion = re.compile(
+        rb"^    assert!\(\n        edge_dns_outcome\.is_ok\(\),\n"
+        rb"        \"" + re.escape(lines[panic + 1]) + rb"\"\n    \);$", re.MULTILINE)
+    sites = list(assertion.finditer(data))
+    if len(sites) != 1:
+        return False
+    source_line = data.count(b"\n", 0, sites[0].start()) + 1
+    return lines[panic].endswith(f":{source_line}:5:".encode())
+
 if joined_resolver and len(returns) == 1:
     returned, diagnostic = returns[0]
     if (children[0][0] < returned and returned + 1 == index
@@ -1048,7 +1106,8 @@ if child is not None:
         peer_at, peer = peers[0]
         returned, diagnostic = returns[0]
         observation = re.fullmatch(
-            peer_family + rb": dotted_a=(matched_a|mismatched_a|nxdomain|refused|no_server|read_refused|unknown)", peer
+            peer_family + rb": dotted_a=(matched_a|mismatched_a|nxdomain|refused|no_server|read_refused"
+            rb"|datagram_seen_unverified|unknown)", peer
         )
         if (observation is not None and children[0][0] < peer_at and peer_at + 1 == returned < panic
                 and re.fullmatch(sys.argv[1].encode(), diagnostic)
@@ -1060,7 +1119,19 @@ if child is not None:
                     or failed_a and outcome != b"matched_a"
                     or passed and outcome == b"unknown"):
                 print(peer.decode())
-' "$dns_diag_pattern" 2>/dev/null) || edge_dns_causal=
+                daemon_family = b"DOCKERLENS_NATIVE_DNS_DAEMON"
+                daemon_rows = [(i, line) for i, line in enumerate(lines) if daemon_family in line]
+                if failed_a and len(daemon_rows) == 1:
+                    daemon_at, daemon = daemon_rows[0]
+                    tail = [line for line in lines[returned + 1:panic] if line]
+                    if (children[0][0] + 1 == daemon_at == peer_at - 1
+                            and (not tail or (joined_resolver and tail == [detail]))
+                            and re.fullmatch(daemon_family + rb": peer=diagnostic startup="
+                                             rb"(resolver_file|namespace_setup|udp_bind|tcp_bind|redirect_setup"
+                                             rb"|startup_error|unobserved|unavailable)", daemon)
+                            and exact_daemon_failure()):
+                        print(daemon.decode())
+' "$dns_diag_pattern" "$script_dir/../src" 2>/dev/null) || edge_dns_causal=
 fi
 inner_topology_diag=
 if [[ $target == native_network && $test_name == live_internal_network_blocks_external_egress &&

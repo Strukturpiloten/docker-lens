@@ -81,7 +81,7 @@ class SupplementaryMaterializationTests(unittest.TestCase):
             bad = [
                 good.replace(row() + "\n", "").replace(http.PANIC, row() + "\n" + http.PANIC),
                 good.replace(http.PAYLOAD, "foreign assertion"),
-                good.replace(base.reader.START_SITE, "src/native_lifecycle_tests.rs:1057:9:"),
+                good.replace(base.reader.START_SITE, "src/native_lifecycle_tests.rs:1065:9:"),
                 good.replace("    " + base.SELECTED, "    foreign"),
                 good.replace(base.EFFECTS, "---- foreign stdout ----"),
                 good.replace("\n", "\v", 1), good.rstrip("\n"),

@@ -1093,9 +1093,18 @@ fi
                         source.index('if message.contains("can\'t resolve")'))
         self.assertIn("mixed wrong answer must not be retried", source)
         failure = source.index('if let Err((category, result)) = &edge_dns_outcome')
-        self.assertLess(failure, source.index('diagnose_edge_dns(&run_id', failure))
-        self.assertLess(source.index('diagnose_edge_dns(&run_id', failure),
-                        source.index('edge_dns_outcome.is_ok()', failure))
+        failure_end = source.index('\n    }', failure)
+        self.assertLess(failure_end, source.index('edge_dns_outcome.is_ok()', failure))
+        detail = source.rindex('\n        if let Some(detail) = detail {', failure, failure_end)
+        # The complete diagnostic statement ends immediately before the detail branch.
+        self.assertRegex(
+            source[failure:detail],
+            r'(?m)^[ \t]*diagnose_edge_dns\(\s*&run_id\s*,[^;]*\);\s*\Z',
+        )
+        self.assertRegex(
+            source[failure_end:],
+            r'\A\s*}\s*assert!\(\s*edge_dns_outcome\.is_ok\(\)\s*,',
+        )
         self.assertIsNotNone(re.search(
             r'"--name",\s*&peer,\s*"--network",\s*edge,\s*image,\s*"sleep",\s*"120"',
             source,

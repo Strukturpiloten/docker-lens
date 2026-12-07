@@ -825,6 +825,14 @@ fn cleanup_range(
     run: &mut HealthRun,
     indices: std::ops::Range<usize>,
 ) -> (CleanupDisposition, Option<CleanupPhase>) {
+    cleanup_range_after_removals(run, indices, 0)
+}
+
+fn cleanup_range_after_removals(
+    run: &mut HealthRun,
+    indices: std::ops::Range<usize>,
+    closed_prefix: usize,
+) -> (CleanupDisposition, Option<CleanupPhase>) {
     let phase = Cell::new(CleanupPhase::LookupName);
     let mut verified = true;
     let mut first_unverified = None;
@@ -844,7 +852,7 @@ fn cleanup_range(
         }
     };
     for index in indices.clone() {
-        if run.attempted[index] {
+        if run.attempted[index] && index >= closed_prefix {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 remove_container_with_phase(run, index, &phase)
             }))
