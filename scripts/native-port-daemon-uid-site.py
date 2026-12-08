@@ -14,6 +14,7 @@ DETAIL = re.compile(
     rb"DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=(child_failure|malformed|"
     rb"mode_mismatch count=one uid=numeric|rejected count=(?:zero uid=missing|"
     rb"(?:one|multiple) uid=(?:missing|nonnumeric|numeric)))"
+    rb"(?: complete=(?P<complete>0|1|many) incomplete=(?P<incomplete>0|1) race=(?P<race>0|1))?"
 )
 SITES = {
     b"child_failure": (
@@ -38,10 +39,10 @@ SITES = {
         rb'        \);$'
     ),
     b"rejected": (
-        rb'^        match \(count, uid_field, uid\.parse::<u32>\(\)\) \{\n'
+        rb'^        match \(count, uid_field, effective_uid\) \{\n'
         rb'            \("one", "numeric", Ok\(effective\)\) => effective,\n'
         rb'            _ => (panic!)\(\n'
-        rb'                "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count=\{count\} uid=\{uid_field\}"\n'
+        rb'                "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count=\{count\} uid=\{uid_field\}\{suffix\}"\n'
         rb'            \),\n'
         rb'        \}$'
     ),
@@ -85,7 +86,15 @@ def project(record):
     match = DETAIL.fullmatch(payload)
     if match is None:
         return None
-    outcome = match[1].split(b" ", 1)[0]
+    classification = match[1]
+    complete, incomplete, race = match.group("complete", "incomplete", "race")
+    if complete is not None and (
+        not classification.startswith(b"rejected count=multiple ")
+        or (complete != b"many" and incomplete == race == b"0")
+        or (incomplete == b"0" and not classification.endswith(b" uid=numeric"))
+    ):
+        return None
+    outcome = classification.split(b" ", 1)[0]
     try:
         data = read_source()
     except OSError:

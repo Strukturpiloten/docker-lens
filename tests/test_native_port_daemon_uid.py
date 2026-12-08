@@ -18,8 +18,30 @@ SUMMARY = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 fil
 
 
 class NativePortDaemonUidTests(unittest.TestCase):
-    def test_scanner_counts_only_living_dockerd(self):
+    def scan(self, rows, observe=False):
         scanner = (ROOT / "src/native_dockerd_uid_scan.sh").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid, status in enumerate(rows, 1):
+                process = root / str(pid)
+                process.mkdir()
+                (process / "comm").write_text("dockerd\n")
+                (process / "status").write_text(status)
+            # Use only test-provided proc files and the real POSIX shell code.
+            private = 'root=$1; shift\n' + scanner.replace("/proc/", '"$root"/', 1)
+            option = ["port-observe-v1"] if observe else []
+            result = subprocess.run(
+                ["/bin/sh", "-ec", private, "scanner", directory, *option],
+                capture_output=True, text=True, timeout=3, check=True,
+            )
+            self.assertEqual(result.stderr, "")
+            return result.stdout
+
+    @staticmethod
+    def status(state="S", uid="1234", name="dockerd"):
+        return f"Name:\t{name}\nState:\t{state}\nUid:\t111\t{uid}\t222\t333\n"
+
+    def test_scanner_counts_only_living_dockerd(self):
         reference = 'include_str!("native_dockerd_uid_scan.sh")'
         self.assertIn(reference, SOURCE.read_text())
         self.assertIn(reference, (ROOT / "src/native_network_attachment_tests.rs").read_text())
@@ -27,25 +49,48 @@ class NativePortDaemonUidTests(unittest.TestCase):
             (("S", "Z"), "1:1234\n"),
             (("Z",), "0:\n"),
             (("S",), "1:1234\n"),
+            (("S", "X", "x"), "1:1234\n"),
             (("S", "S"), "2:1234\n"),
         ):
-            with self.subTest(states=states), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                for pid, state in enumerate(states, 1):
-                    process = root / str(pid)
-                    process.mkdir()
-                    (process / "comm").write_text("dockerd\n")
-                    (process / "status").write_text(
-                        f"Name:\tdockerd\nState:\t{state}\nUid:\t111\t1234\t222\t333\n"
-                    )
-                # Replace only the proc root in the actual POSIX shell scanner.
-                private = scanner.replace("/proc/", '"$1"/', 1)
-                result = subprocess.run(
-                    ["/bin/sh", "-ec", private, "scanner", directory],
-                    capture_output=True, text=True, timeout=3, check=True,
-                )
-                self.assertEqual(result.stdout, expected)
-                self.assertEqual(result.stderr, "")
+            with self.subTest(states=states):
+                self.assertEqual(self.scan([self.status(state) for state in states]), expected)
+
+    def test_scanner_observes_only_a_multiple_refusal(self):
+        live = self.status()
+        changed = self.status(name="exe")
+        for rows, primary, optional in (
+            ([], "0:\n", ""),
+            ([self.status(uid="0")], "1:0\n", ""),
+            ([live, self.status("Z"), self.status("X"), self.status("x")], "1:1234\n", ""),
+            ([live, changed], "1:1234\n", ""),
+            ([live, live], "2:1234\n", "P1 complete=many incomplete=0 race=0\n"),
+            ([live, changed, live], "2:1234\n", "P1 complete=many incomplete=0 race=1\n"),
+            ([self.status(name="dockerd extra"), live], "2:1234\n", "P1 complete=1 incomplete=0 race=1\n"),
+            ([live, "Name:\tdockerd extra\n"], "2:\n", "P1 complete=1 incomplete=1 race=1\n"),
+            ([live, self.status(name="dockerd extra") + "Uid:\t111\t5678\t222\t333\n"],
+             "2:1234\n", "P1 complete=1 incomplete=1 race=1\n"),
+            ([live, self.status(name="dockerd extra") + "Name:\tdockerd\n"],
+             "2:1234\n", "P1 complete=1 incomplete=1 race=0\n"),
+            ([self.status().replace("State:\tS\n", ""), live], "2:1234\n", "P1 complete=1 incomplete=1 race=0\n"),
+            ([live, "Name:\tdockerd\nState:\tS\n"], "2:\n", "P1 complete=1 incomplete=1 race=0\n"),
+            ([self.status().replace("Name:\tdockerd\n", ""), live], "2:1234\n", "P1 complete=1 incomplete=1 race=0\n"),
+            ([live, "State:\tS\nUid:\t111\t5678\t222\t333\nName:\tdockerd\n"],
+             "2:\n", ""),
+            ([live, "State:\tS\nUid:\t111\t5678\t222\t333\nName:\telsewhere\n"],
+             "2:\n", ""),
+            ([live, self.status(uid="4294967296")], "2:4294967296\n", "P1 complete=1 incomplete=1 race=0\n"),
+            ([live, live + "Uid:\t111\t5678\t222\t333\n"], "2:1234\n", "P1 complete=1 incomplete=1 race=0\n"),
+            ([live, live + "Name:\texe\n"], "2:1234\n", "P1 complete=1 incomplete=1 race=0\n"),
+            ([live, live + "Uid:\t111\t5678\t222\t333"], "2:1234\n", ""),
+            ([live, live + "Groups:\t0\0\n"], "2:1234\n", ""),
+            ([live, live + "Groups:\t" + (" " * 24576) + "\n"], "2:1234\n", ""),
+            ([live, live + "Groups:\t" + ("1 " * 8192) + "\n"], "2:1234\n", ""),
+            ([live, live + ("Other:\t0\n" * 100)], "2:1234\n", ""),
+            ([live] * 9, "9:1234\n", ""),
+        ):
+            with self.subTest(primary=primary, optional=optional):
+                self.assertEqual(self.scan(rows), primary)
+                self.assertEqual(self.scan(rows, observe=True), primary + optional)
 
     def wrapper(self, transcript, status=101):
         with tempfile.TemporaryDirectory() as directory:
@@ -89,6 +134,9 @@ class NativePortDaemonUidTests(unittest.TestCase):
                 "rejected count=zero uid=missing",
                 "rejected count=one uid=nonnumeric",
                 "rejected count=multiple uid=numeric",
+                "rejected count=multiple uid=numeric complete=many incomplete=0 race=0",
+                "rejected count=multiple uid=missing complete=0 incomplete=1 race=0",
+                "rejected count=multiple uid=nonnumeric complete=1 incomplete=1 race=1",
                 "mode_mismatch count=one uid=numeric",
                 "child_failure",
                 "malformed",
@@ -124,6 +172,30 @@ class NativePortDaemonUidTests(unittest.TestCase):
                 self.assertNotIn(DETAIL, result.stderr)
                 self.assertNotIn("23456", result.stderr)
                 self.assertIn(CLEANUP, result.stderr)
+
+    def test_wrapper_refuses_unbound_scan_categories_without_losing_cleanup(self):
+        rejected = "rejected count=multiple uid=numeric"
+        suffix = " complete=many incomplete=0 race=0"
+        site = self.coordinate(rejected)
+        for captured in (True, False):
+            for fields, at, status in (
+                (rejected + " complete=1 incomplete=0 race=0", site, 101),
+                (rejected.replace("numeric", "missing") + suffix, site, 101),
+                (rejected.replace("numeric", "nonnumeric") + suffix, site, 101),
+                (rejected.replace("numeric", "missing") + " complete=1 incomplete=0 race=1", site, 101),
+                (rejected.replace("multiple", "one") + suffix, site, 101),
+                (rejected + suffix + " pid=987654", site, 101),
+                (rejected + suffix, (site[0], site[1] + 1), 101),
+                (rejected + suffix, site, 124),
+            ):
+                with self.subTest(captured=captured, fields=fields, at=at, status=status):
+                    result = self.wrapper(
+                        self.transcript(DETAIL + "outcome=" + fields, captured=captured, site=at), status
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertNotIn(DETAIL, result.stderr)
+                    self.assertNotIn("987654", result.stderr)
+                    self.assertIn(CLEANUP, result.stderr)
 
     def test_wrapper_refuses_stale_or_wrong_uid_guard_in_both_layouts(self):
         payload = DETAIL + "outcome=rejected count=multiple uid=numeric"

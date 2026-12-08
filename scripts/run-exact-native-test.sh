@@ -1818,6 +1818,84 @@ if (( run_status != 0 )); then
   if [[ -n $shm_start ]]; then echo "$shm_start" >&2; fi
   if [[ -n $supplementary_stage ]]; then echo "$supplementary_stage" >&2; fi
   if [[ -n $kernel_start ]]; then echo "$kernel_start" >&2; fi
+  if (( exact_capabilities && original_run_status == 101 && !raw_capture_invalid && !foreign_family )); then
+    # Bind the optional static row to the first panic at the current shared
+    # success guard using the authoritative panic projection.
+    capabilities_guard=$(awk '
+      /^[[:space:]]*"original native command must complete successfully\{\}",$/ &&
+        previous ~ /^[[:space:]]*self.status.success\(\),$/ &&
+        assertion ~ /^[[:space:]]*assert!\($/ { hits++; line = NR - 2 }
+      { assertion = previous; previous = $0 }
+      END { if (hits == 1) print line }
+    ' "$script_dir/../src/native_health_metadata_tests.rs" 2>/dev/null) || capabilities_guard=
+    if [[ -n $capabilities_guard &&
+          $panic_site == "DOCKERLENS_NATIVE_PANIC: source=native_health_metadata_tests line=$capabilities_guard column=9" ]]; then
+      LC_ALL=C awk -v selected="$selected" '
+        BEGIN {
+          family = "DOCKERLENS_NATIVE_CAPABILITIES_COMMAND"
+          message = "original native command must complete successfully"
+          uncaptured_context = "test " selected " ... DOCKERLENS_NATIVE_CHECK: capabilities_context"
+        }
+        # Uncaptured libtest can put its test-name prefix on the first marker.
+        /^DOCKERLENS_NATIVE_CHECK: capabilities_(context|effects|cleanup)$/ || $0 == uncaptured_context {
+          name = ($0 == uncaptured_context ? "capabilities_context" : $2)
+          if (stage[name]) invalid = 1
+          stage[name] = NR
+          next
+        }
+        /DOCKERLENS_NATIVE_CHECK[[:space:]:]+capabilities([_[:space:]]|$)/ { invalid = 1 }
+        # Either custody family bars a final read even if malformed. Direct
+        # cleanup writes may precede the captured work output in libtest.
+        /DOCKERLENS_NATIVE_CHECK[[:space:]:]+lifecycle_cleanup([_[:space:]]|$)/ ||
+          /DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP/ { cleanup_custody = 1 }
+        /^thread .* panicked at / {
+          if (!primary) primary = NR
+          else if (!secondary) secondary = NR
+          last_panic = NR
+        }
+        /^[[:space:]]*test[[:space:]]+result([[:space:]:]|$)/ {
+          if (summary_line ||
+              $0 !~ /^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;( finished in [0-9]+\.[0-9]+s)?$/) invalid = 1
+          summary_line = NR
+        }
+        index($0, family) {
+          seen++
+          if (primary && NR == primary + 2 && previous == message &&
+              $0 ~ /^DOCKERLENS_NATIVE_CAPABILITIES_COMMAND: scope=[a-z_]+ role=[a-z-]+ op=[a-z_]+ route=(cli|http|outer) termination=(exit|signal|unknown) code=(0|[1-9][0-9]?[0-9]?)$/) {
+            rendered = $3 ~ /^role=(add|drop|both)-rendered$/
+            known = rendered || $3 ~ /^role=(default|add|drop|both|drop-all|netbind-only|all|all-minus-sysadmin)-cli$/
+            status = ($6 == "termination=exit" && substr($7, 6) + 0 >= 1 && substr($7, 6) + 0 <= 255) ||
+                     ($6 == "termination=signal" && substr($7, 6) + 0 >= 1 && substr($7, 6) + 0 <= 64) ||
+                     ($6 == "termination=unknown" && $7 == "code=0")
+            work = $2 == "scope=slot" && known &&
+                   (($4 == "op=check_absent" && $5 == "route=http") ||
+                    ($4 ~ /^op=(create|start)$/ && $5 == (rendered ? "route=http" : "route=cli")) ||
+                    ($4 ~ /^op=(bind_inspect|created_inspect|running_inspect|after_inspect|observe)$/ && $5 == "route=cli"))
+            tail = $3 == "role=none" &&
+                   (($2 == "scope=post_effects" && $4 == "op=daemon_health" && $5 == "route=http") ||
+                    ($2 == "scope=final" &&
+                     (($4 == "op=image_inspect" && $5 == "route=http") || ($4 == "op=outer_inspect" && $5 == "route=outer"))))
+            if (status && (work || tail)) {
+              causal = $0
+              final_read = ($2 == "scope=final")
+            }
+          }
+        }
+        { previous = $0 }
+        END {
+          context = stage["capabilities_context"]
+          effects = stage["capabilities_effects"]
+          cleanup = stage["capabilities_cleanup"]
+          if (invalid || seen != 1 || causal == "" || !context || !effects || !cleanup ||
+              context >= effects || effects >= primary || summary_line <= last_panic || summary_line <= cleanup) exit
+          if (final_read) {
+            if (cleanup <= effects || cleanup >= primary || cleanup_custody || secondary) exit
+          } else if (cleanup <= primary + 2 || (secondary && secondary <= cleanup)) exit
+          print causal
+        }
+      ' <<<"$result" >&2 || true
+    fi
+  fi
   if [[ -n $panic_site ]]; then echo "$panic_site" >&2; fi
   if [[ -n $summary ]]; then
     echo "$summary" >&2

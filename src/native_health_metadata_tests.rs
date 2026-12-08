@@ -898,11 +898,47 @@ struct NativeCommandCapture {
     error: Vec<u8>,
 }
 
+// Set only around named-capabilities calls. No raw command data enters this scope.
+type CapabilitiesCommand = (&'static str, &'static str, &'static str, &'static str);
+thread_local! {
+    static CAPABILITIES_COMMAND: Cell<Option<CapabilitiesCommand>> = const { Cell::new(None) };
+}
+
+struct CapabilitiesFailure(std::process::ExitStatus);
+
+impl std::fmt::Display for CapabilitiesFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::os::unix::process::ExitStatusExt;
+        CAPABILITIES_COMMAND.with(|context| {
+            let Some((scope, role, operation, route)) = context.get() else {
+                return Ok(());
+            };
+            let (termination, code) = if let Some(code) = self.0.code() {
+                ("exit", code)
+            } else if let Some(signal) = self.0.signal() {
+                ("signal", signal)
+            } else {
+                ("unknown", 0)
+            };
+            write!(
+                out,
+                "\nDOCKERLENS_NATIVE_CAPABILITIES_COMMAND: scope={scope} role={role} op={operation} route={route} termination={termination} code={code}"
+            )
+        })
+    }
+}
+
 impl NativeCommandCapture {
     fn require_success(self) -> Vec<u8> {
+        // Other selectors rely on the original literal panic payload.
+        assert!(
+            self.status.success() || CAPABILITIES_COMMAND.with(|scope| scope.get().is_some()),
+            "original native command must complete successfully"
+        );
         assert!(
             self.status.success(),
-            "original native command must complete successfully"
+            "original native command must complete successfully{}",
+            CapabilitiesFailure(self.status)
         );
         self.output
     }

@@ -66,6 +66,28 @@ fn small<T>(run: &HealthRun, meter: &SmallMeter, action: impl FnOnce() -> T) -> 
     meter.bytes.set(meter.bytes.get() + delta);
     value
 }
+
+fn observe_command<T>(context: CapabilitiesCommand, action: impl FnOnce() -> T) -> T {
+    struct Restore(Option<CapabilitiesCommand>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPABILITIES_COMMAND.with(|slot| slot.set(self.0));
+        }
+    }
+
+    let _restore = Restore(CAPABILITIES_COMMAND.with(|slot| slot.replace(Some(context))));
+    action()
+}
+
+fn slot_command<T>(
+    index: usize,
+    operation: &'static str,
+    route: &'static str,
+    action: impl FnOnce() -> T,
+) -> T {
+    observe_command(("slot", ROLES[index], operation, route), action)
+}
+
 fn cap_lists(index: usize) -> (&'static [&'static str], &'static [&'static str]) {
     match index {
         0 => (&[], &[]),
@@ -143,17 +165,25 @@ fn authored(run: &HealthRun, index: usize) -> Value {
     );
     request
 }
-fn projection(run: &HealthRun, meter: &SmallMeter, key: &str) -> Value {
+fn projection(
+    run: &HealthRun,
+    meter: &SmallMeter,
+    index: usize,
+    operation: &'static str,
+    key: &str,
+) -> Value {
     let bytes = small(run, meter, || {
-        docker(
-            run,
-            &[
-                "inspect".into(),
-                "--format".into(),
-                PROJECTION.into(),
-                key.into(),
-            ],
-        )
+        slot_command(index, operation, "cli", || {
+            docker(
+                run,
+                &[
+                    "inspect".into(),
+                    "--format".into(),
+                    PROJECTION.into(),
+                    key.into(),
+                ],
+            )
+        })
     });
     assert!(bytes.len() <= 4096, "bounded capability inspect projection");
     serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("closed capability inspect JSON"))
@@ -212,19 +242,26 @@ fn check_config(run: &HealthRun, index: usize, image: &Value, v: &Value, live: b
 }
 fn create_capabilities(run: &mut HealthRun, meter: &SmallMeter, index: usize) {
     assert!(
-        small(run, meter, || run.inspect(&run.names[index], false)).0 == 404,
+        small(run, meter, || {
+            slot_command(index, "check_absent", "http", || {
+                run.inspect(&run.names[index], false)
+            })
+        })
+        .0 == 404,
         "fresh capability name"
     );
     let request = rendered(index).then(|| authored(run, index));
     run.attempted[index] = true;
     let id = if let Some(request) = request {
         let (status, value) = small(run, meter, || {
-            run.api(
-                "POST",
-                request["path"].as_str().unwrap(),
-                Some(&request["body"]),
-                false,
-            )
+            slot_command(index, "create", "http", || {
+                run.api(
+                    "POST",
+                    request["path"].as_str().unwrap(),
+                    Some(&request["body"]),
+                    false,
+                )
+            })
         });
         assert!(
             status == 201 && (value["Warnings"].is_null() || value["Warnings"] == json!([])),
@@ -256,7 +293,9 @@ fn create_capabilities(run: &mut HealthRun, meter: &SmallMeter, index: usize) {
         }
         args.push(run.base.clone());
         args.extend(COMMAND.map(String::from));
-        let bytes = small(run, meter, || docker(run, &args));
+        let bytes = small(run, meter, || {
+            slot_command(index, "create", "cli", || docker(run, &args))
+        });
         std::str::from_utf8(&bytes)
             .ok()
             .and_then(|s| s.strip_suffix('\n'))
@@ -265,7 +304,7 @@ fn create_capabilities(run: &mut HealthRun, meter: &SmallMeter, index: usize) {
     };
     assert!(identifier(&id), "canonical capability create ID");
     // Never use the full shared bind while charging a small allowance.
-    let v = projection(run, meter, &run.names[index]);
+    let v = projection(run, meter, index, "bind_inspect", &run.names[index]);
     assert!(
         v["id"] == id
             && v["name"] == format!("/{}", run.names[index])
@@ -467,45 +506,61 @@ fn live_named_capabilities_match_engine() {
             let calls = run.calls.get();
             create_capabilities(&mut run, &meter, index);
             let id = run.ids[index].as_ref().unwrap().clone();
-            let created = projection(&run, &meter, &id);
+            let created = projection(&run, &meter, index, "created_inspect", &id);
             check_config(&run, index, &image, &created, false);
             if rendered(index) {
                 assert!(
-                    small(&run, &meter, || run.api(
-                        "POST",
-                        &format!("/v{}/containers/{id}/start", run.api),
-                        None,
-                        false
-                    ))
+                    small(&run, &meter, || {
+                        slot_command(index, "start", "http", || {
+                            run.api(
+                                "POST",
+                                &format!("/v{}/containers/{id}/start", run.api),
+                                None,
+                                false,
+                            )
+                        })
+                    })
                     .0 == 204,
                     "capability API start"
                 );
             } else {
-                let bytes = small(&run, &meter, || docker(&run, &["start".into(), id.clone()]));
+                let bytes = small(&run, &meter, || {
+                    slot_command(index, "start", "cli", || {
+                        docker(&run, &["start".into(), id.clone()])
+                    })
+                });
                 assert!(
                     bytes == format!("{id}\n").as_bytes(),
                     "exact capability CLI start ID"
                 );
             }
-            let current = projection(&run, &meter, &id);
+            let current = projection(&run, &meter, index, "running_inspect", &id);
             check_config(&run, index, &image, &current, true);
             let bytes = small(&run, &meter, || {
-                docker(
-                    &run,
-                    &[
-                        "exec".into(),
-                        "--user".into(),
-                        "0:0".into(),
-                        id.clone(),
-                        "sh".into(),
-                        "-c".into(),
-                        OBSERVE.into(),
-                    ],
-                )
+                slot_command(index, "observe", "cli", || {
+                    docker(
+                        &run,
+                        &[
+                            "exec".into(),
+                            "--user".into(),
+                            "0:0".into(),
+                            id.clone(),
+                            "sh".into(),
+                            "-c".into(),
+                            OBSERVE.into(),
+                        ],
+                    )
+                })
             });
             let (effect, mask) = witness(&bytes, &id);
             masks.push(mask);
-            let after = projection(&run, &meter, run.ids[index].as_ref().unwrap());
+            let after = projection(
+                &run,
+                &meter,
+                index,
+                "after_inspect",
+                run.ids[index].as_ref().unwrap(),
+            );
             check_config(&run, index, &image, &after, true);
             assert!(
                 current == after && run.calls.get() - calls == 8,
@@ -515,7 +570,11 @@ fn live_named_capabilities_match_engine() {
         }
         comparisons(&masks);
         assert!(
-            run.api("GET", "/version", None, false).1["Version"] == run.engine,
+            observe_command(("post_effects", "none", "daemon_health", "http"), || {
+                run.api("GET", "/version", None, false)
+            })
+            .1["Version"]
+                == run.engine,
             "post-capability daemon health"
         );
         assert!(
@@ -541,10 +600,16 @@ fn live_named_capabilities_match_engine() {
     terminal_cleanup(&mut run, &owner, disposition);
     let (uid, image, records, context_calls) = require_verified_result(result, disposition);
     assert!(
-        !run.image_attempted && run.derived_id.is_none() && image_snapshot(&run) == image,
+        !run.image_attempted
+            && run.derived_id.is_none()
+            && observe_command(("final", "none", "image_inspect", "http"), || {
+                image_snapshot(&run)
+            }) == image,
         "borrowed capability image unchanged and never removed"
     );
-    let outer = outer_context(&run);
+    let outer = observe_command(("final", "none", "outer_inspect", "outer"), || {
+        outer_context(&run)
+    });
     assert!(
         outer == owner.snapshot,
         "same authenticated capability outer"

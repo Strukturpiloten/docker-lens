@@ -1314,6 +1314,7 @@ impl NativeRun {
         // Count living dockerd processes in the owned guest under this test's
         // existing timer and capture budget.
         let mut command = self.timer(false, Self::elevated(), 15);
+        let observe = self.lane == "debian11-rootless" && self.mode == DaemonMode::Rootless;
         command.args(crate::native_outer_test_command::prefix());
         command.args([
             "exec",
@@ -1322,30 +1323,43 @@ impl NativeRun {
             "-ec",
             include_str!("native_dockerd_uid_scan.sh"),
         ]);
+        if observe {
+            command.args(["dockerd-uid", "port-observe-v1"]);
+        }
         let output = self.capture(&mut command, None, NATIVE_CLI_STREAM_LIMIT);
         if !output.status.success() {
             panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=child_failure");
         }
+        Self::parse_dockerd_effective_uid(&output.stdout, observe)
+    }
+
+    fn parse_dockerd_effective_uid(stdout: &[u8], observe: bool) -> u32 {
         fn malformed() -> ! {
             panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=malformed");
         }
-        let row = std::str::from_utf8(&output.stdout)
-            .ok()
-            .and_then(|row| row.strip_suffix('\n'));
+        let mut lines = stdout.splitn(2, |&byte| byte == b'\n');
+        let Some((primary, remainder)) = lines.next().zip(lines.next()) else {
+            malformed();
+        };
+        let row = std::str::from_utf8(primary).ok();
         let Some((count, uid)) = row.and_then(|row| row.split_once(':')) else {
             malformed();
         };
-        let count = match count {
-            "0" if uid.is_empty() => "zero",
-            "1" => "one",
-            count
-                if !count.starts_with('0')
-                    && count.bytes().all(|byte| byte.is_ascii_digit())
-                    && count.parse::<u32>().is_ok_and(|value| value >= 2) =>
-            {
-                "multiple"
+        let exact_count = match count {
+            "0" if uid.is_empty() => 0,
+            "1" => 1,
+            count if !count.starts_with('0') && count.bytes().all(|byte| byte.is_ascii_digit()) => {
+                match count.parse::<u32>() {
+                    Ok(value @ 2..) => value,
+                    _ => malformed(),
+                }
             }
             _ => malformed(),
+        };
+        let count = match exact_count {
+            0 => "zero",
+            1 => "one",
+            _ => "multiple",
         };
         let uid_field = if uid.is_empty() {
             "missing"
@@ -1359,10 +1373,23 @@ impl NativeRun {
         } else {
             malformed()
         };
-        match (count, uid_field, uid.parse::<u32>()) {
+        let effective_uid = uid.parse::<u32>();
+        let suffix = if remainder.is_empty() {
+            ""
+        } else if observe && count == "multiple" {
+            port_daemon_scan_suffix(
+                remainder,
+                exact_count,
+                uid_field == "numeric" && effective_uid.is_ok(),
+            )
+            .unwrap_or_default()
+        } else {
+            malformed();
+        };
+        match (count, uid_field, effective_uid) {
             ("one", "numeric", Ok(effective)) => effective,
             _ => panic!(
-                "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count={count} uid={uid_field}"
+                "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count={count} uid={uid_field}{suffix}"
             ),
         }
     }
@@ -2116,6 +2143,154 @@ const EXPECTED_SHAPES: [&str; 8] = [
     "ExposedOnlyPort",
     "EphemeralHostPort",
 ];
+
+fn port_daemon_scan_suffix(row: &[u8], exact_count: u32, usable_uid: bool) -> Option<&str> {
+    // At most eight prefiltered rows can contribute. Complete and
+    // incomplete counted rows are disjoint.
+    if !(2..=8).contains(&exact_count) {
+        return None;
+    }
+    let suffix = std::str::from_utf8(row)
+        .ok()?
+        .strip_suffix('\n')?
+        .strip_prefix("P1")?;
+    let mut fields = suffix.strip_prefix(' ')?.split(' ');
+    let complete = fields.next()?;
+    let incomplete = fields.next()?;
+    let race = fields.next()?;
+    if fields.next().is_some()
+        || !matches!(complete, "complete=0" | "complete=1" | "complete=many")
+        || !matches!(incomplete, "incomplete=0" | "incomplete=1")
+        || !matches!(race, "race=0" | "race=1")
+        || (complete != "complete=many" && incomplete == "incomplete=0" && race == "race=0")
+        || (incomplete == "incomplete=0" && !usable_uid)
+        || (exact_count == 2 && complete == "complete=many" && incomplete == "incomplete=1")
+    {
+        return None;
+    }
+    Some(suffix)
+}
+
+#[test]
+fn port_daemon_uid_reply_preserves_refusal_and_private_data() {
+    for observe in [false, true] {
+        assert_eq!(
+            NativeRun::parse_dockerd_effective_uid(b"1:1234\n", observe),
+            1234
+        );
+    }
+
+    let diagnostic = "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=";
+    for (reply, observe, expected) in [
+        (
+            &b"2:1234\n"[..],
+            false,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=1 incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=1 incomplete=1 race=0",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=1 race=1\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"3:1234\nP1 complete=many incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=many incomplete=1 race=0",
+        ),
+        (
+            b"8:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=many incomplete=0 race=0",
+        ),
+        (
+            b"9:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"4294967295:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=1 incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=0 race=0\n\xffprivate",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:4294967296\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:4294967296\nP1 complete=many incomplete=0 race=1\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:4294967296\nP1 complete=1 incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=1 incomplete=1 race=0",
+        ),
+        (
+            b"2:\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=missing",
+        ),
+        (
+            b"2:private\nP1 complete=1 incomplete=0 race=1\n",
+            true,
+            "rejected count=multiple uid=nonnumeric",
+        ),
+        (
+            b"2:+1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=nonnumeric",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=0 race=0\n",
+            false,
+            "malformed",
+        ),
+        (
+            b"1:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "malformed",
+        ),
+        (b"2:1234", true, "malformed"),
+        (
+            b"2:1234\nP1 private",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (b"2:\xff\n", true, "malformed"),
+        (b"1:4294967296\n", true, "rejected count=one uid=numeric"),
+    ] {
+        let failure =
+            std::panic::catch_unwind(|| NativeRun::parse_dockerd_effective_uid(reply, observe))
+                .expect_err("ambiguous or malformed UID evidence must fail closed");
+        let payload = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some(format!("{diagnostic}{expected}").as_str()));
+    }
+}
 
 const NATIVE_CLI_STREAM_LIMIT: usize = 8192;
 const NAMESPACE_PROBE_MODES: &[&str] = &[
