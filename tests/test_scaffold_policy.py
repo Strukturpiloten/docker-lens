@@ -21,8 +21,8 @@ ROOTLESS_PUBLICATIONS = {
         "/etc/strukturpiloten/docker/daemon.json",
     ),
     "upstream-rootless": (
-        "2026-12-03-upstream-rootless-conformance.json",
-        "0660e3a09952613836f308442d909e31aa42a7ebbfdc568c036ca7ee065c1ac1",
+        "2026-12-08-upstream-rootless-conformance.json",
+        "b889aec9354d1471da091d873edea8a2d3709ac7ff360822c5eeabf834e65e1b",
         "UPSTREAM_ROOTLESS_IMAGE",
         "/etc/systemd/user/docker.service",
     ),
@@ -202,7 +202,7 @@ class ScaffoldPolicyTests(unittest.TestCase):
                 self.assertEqual(image["release_result_artifact_name"],
                                  image["image"].rsplit("/", 1)[1] + "-release-result")
 
-    def assert_rootless_publication(self, lane: str, raw_record: bytes, source: str) -> None:
+    def assert_rootless_publication(self, lane: str, raw_record: bytes, source: str, bootstrap: str) -> None:
         _, receipt_digest, assignment, packaged_path = ROOTLESS_PUBLICATIONS[lane]
         self.assertEqual(
             hashlib.sha256(raw_record).hexdigest(), receipt_digest, "receipt checksum mismatch"
@@ -232,21 +232,28 @@ class ScaffoldPolicyTests(unittest.TestCase):
 
         packaged = image["packaged_files"][packaged_path]
         self.assertEqual((packaged["mode"], packaged["uid"], packaged["gid"]), ("0644", 0, 0))
-        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
         digest = packaged["sha256"].removeprefix("sha256:")
         self.assertIn(f"  {lane})\n    input={packaged_path}\n    digest={digest} ;;", bootstrap)
+        if lane == "upstream-rootless":
+            self.assertEqual(
+                re.findall(r"(?m)^    local paperless_image=(.*)$", bootstrap),
+                [reference],
+                "Paperless assignment mismatch",
+            )
 
     def test_rootless_conformance_publications_bind_active_pins(self) -> None:
         harness = ROOT / "scripts/native-conformance.sh"
         self.assertTrue(harness.stat().st_mode & 0o111)
         source = harness.read_text()
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
         for lane, (filename, _, _, _) in ROOTLESS_PUBLICATIONS.items():
             with self.subTest(lane=lane):
                 receipt = (ROOT / "docs/evidence/maintenance" / filename).read_bytes()
-                self.assert_rootless_publication(lane, receipt, source)
+                self.assert_rootless_publication(lane, receipt, source, bootstrap)
 
     def test_rootless_conformance_publications_refuse_wrong_pins_and_receipts(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
         receipts = {
             lane: (ROOT / "docs/evidence/maintenance" / filename).read_bytes()
             for lane, (filename, _, _, _) in ROOTLESS_PUBLICATIONS.items()
@@ -270,11 +277,36 @@ class ScaffoldPolicyTests(unittest.TestCase):
                     )
                     self.assertNotEqual(source, changed)
                     with self.assertRaisesRegex(AssertionError, "active assignment mismatch"):
-                        self.assert_rootless_publication(lane, receipts[lane], changed)
+                        self.assert_rootless_publication(lane, receipts[lane], changed, bootstrap)
             for variant, raw in (("swapped", receipts[other]), ("tampered", receipts[lane] + b" ")):
                 with self.subTest(lane=lane, receipt=variant):
                     with self.assertRaisesRegex(AssertionError, "receipt checksum mismatch"):
-                        self.assert_rootless_publication(lane, raw, source)
+                        self.assert_rootless_publication(lane, raw, source, bootstrap)
+
+    def test_upstream_rebuild_preserves_historical_receipt_and_refuses_its_tuple(self) -> None:
+        old = (ROOT / "docs/evidence/maintenance/2026-12-03-upstream-rootless-conformance.json").read_bytes()
+        self.assertEqual(hashlib.sha256(old).hexdigest(),
+                         "0660e3a09952613836f308442d909e31aa42a7ebbfdc568c036ca7ee065c1ac1")
+        filename, _, assignment, _ = ROOTLESS_PUBLICATIONS["upstream-rootless"]
+        receipt = (ROOT / "docs/evidence/maintenance" / filename).read_bytes()
+        source = (ROOT / "scripts/native-conformance.sh").read_text()
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
+        active = json.loads(receipt)["images"][0]
+        previous = json.loads(old)["images"][0]
+        current_digest, old_digest = active["index_digest"], previous["index_digest"]
+        self.assertEqual(active["version_release_source_revision"], json.loads(old)["source_revision"])
+        self.assertEqual(active["packaged_files"]["/etc/systemd/user.conf.d/90-dockerlens-pids-leaf.conf"], {
+            "sha256": "sha256:bb59bb9307583a3fa94e58bbdb8129a715f6a5a115efaf94fe2052bb735f69ec",
+            "mode": "0644", "uid": 0, "gid": 0,
+        })
+        self.assertIn(f"{assignment}='{active['image']}:{active['tag']}@{current_digest}'", source)
+        self.assertNotEqual(current_digest, old_digest)
+        for label, script, runtime, message in (
+            ("canonical", source.replace(current_digest, old_digest), bootstrap, "active assignment mismatch"),
+            ("Paperless", source, bootstrap.replace(current_digest, old_digest), "Paperless assignment mismatch"),
+        ):
+            with self.subTest(stale=label), self.assertRaisesRegex(AssertionError, message):
+                self.assert_rootless_publication("upstream-rootless", receipt, script, runtime)
 
     def test_debian_image_refresh_refuses_missing_or_duplicate_native_owner(self) -> None:
         configuration = ROOT / "renovate.json"

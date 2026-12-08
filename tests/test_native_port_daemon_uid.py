@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -20,8 +19,10 @@ SUMMARY = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 fil
 
 class NativePortDaemonUidTests(unittest.TestCase):
     def test_scanner_counts_only_living_dockerd(self):
-        source = SOURCE.read_text()
-        scanner = re.search(r'r#"(count=0; effective=.*?)"#', source, re.S)[1]
+        scanner = (ROOT / "src/native_dockerd_uid_scan.sh").read_text()
+        reference = 'include_str!("native_dockerd_uid_scan.sh")'
+        self.assertIn(reference, SOURCE.read_text())
+        self.assertIn(reference, (ROOT / "src/native_network_attachment_tests.rs").read_text())
         for states, expected in (
             (("S", "Z"), "1:1234\n"),
             (("Z",), "0:\n"),
@@ -128,7 +129,7 @@ class NativePortDaemonUidTests(unittest.TestCase):
         payload = DETAIL + "outcome=rejected count=multiple uid=numeric"
         line, column = self.coordinate("rejected count=multiple uid=numeric")
         for captured in (True, False):
-            for site in ((1204, 9), (1256, 9), (1346, 9), (line, column + 1)):
+            for site in ((1204, 9), (1256, 9), (1346, 9), (1387, 18), (line, column + 1)):
                 with self.subTest(captured=captured, site=site):
                     result = self.wrapper(self.transcript(payload, captured=captured, site=site))
                     self.assertEqual(result.returncode, 1)

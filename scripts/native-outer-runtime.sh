@@ -523,7 +523,7 @@ native_outer_create_daemon() {
   if [[ $# == 2 ]]; then
     # Box holds the canonical selector and this reviewed helper separately.
     # This closed Paperless admission must match UPSTREAM_ROOTLESS_IMAGE.
-    local paperless_image='ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:v29.8.1@sha256:5292668bc837399ce86cdb0fe1cca440dd43f5476a4c9f06b21dc0c06a5c9916'
+    local paperless_image='ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:v29.8.1@sha256:122e88f619ad4d808bea610d9742d281adf646387178b5840ea1b0045bd8bb8c'
     [[ $2 == paperless && $native_outer_engine == podman && $image_mode == rootless-systemd &&
        ${context[lane]} == upstream-rootless && ${context[image]} == "$paperless_image" &&
        ${context[owner_key]} == io.boxferry.docker-core-run && ${context[guest_dir]} == /boxferry-core &&

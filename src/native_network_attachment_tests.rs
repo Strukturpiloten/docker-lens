@@ -1180,15 +1180,26 @@ impl Run {
             rootless
         );
         self.work_stage(DiagnosticRole::Context, WorkStage::DaemonMode);
-        let process = self.podman(false, &["exec".into(), self.outer_id.clone(), "sh".into(), "-ec".into(),
-            "count=0; uid=; for p in /proc/[0-9]*/comm; do [ -r \"$p\" ] || continue; read -r n <\"$p\" || continue; [ \"$n\" = dockerd ] || continue; count=$((count+1)); uid=$(awk '/^Uid:/ {print $3}' \"${p%/comm}/status\"); done; [ \"$count\" -eq 1 ]; printf '%s\\n' \"$uid\"".into()]);
+        let process = self.podman(
+            false,
+            &[
+                "exec".into(),
+                self.outer_id.clone(),
+                "sh".into(),
+                "-ec".into(),
+                include_str!("native_dockerd_uid_scan.sh").into(),
+            ],
+        );
+        self.report_transport_failure(false, &process.status);
         assert!(
             process.status.success(),
             "attachment unique dockerd process query"
         );
         let uid = std::str::from_utf8(&process.stdout)
             .ok()
-            .and_then(|s| s.trim_end_matches('\n').parse::<u32>().ok())
+            .and_then(|row| row.strip_suffix('\n')?.strip_prefix("1:"))
+            .filter(|field| field.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|field| field.parse::<u32>().ok())
             .unwrap_or_else(|| panic!("closed attachment daemon UID"));
         assert_eq!(uid != 0, rootless);
         self.work_stage(DiagnosticRole::Context, WorkStage::Acquisition);

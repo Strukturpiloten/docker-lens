@@ -39,7 +39,7 @@ if [[ $native_outer_engine == podman ]]; then export TZ=UTC; fi
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-29-rootful
 UPSTREAM_ROOTFUL_IMAGE='ghcr.io/strukturpiloten/docker-29-rootful:v29.8.1@sha256:bc71d19fbcd6d84d1452f61e6c3cbac77b6acaba214d7eb830b79124d1a4d563'
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless
-UPSTREAM_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:v29.8.1@sha256:5292668bc837399ce86cdb0fe1cca440dd43f5476a4c9f06b21dc0c06a5c9916'
+UPSTREAM_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless:v29.8.1@sha256:122e88f619ad4d808bea610d9742d281adf646387178b5840ea1b0045bd8bb8c'
 # Debian rootful retains the containers#456 rebuild (publication 39919296714).
 # Registry/maintenance binding is not native qualification; see dependency-policy.md.
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-rootful

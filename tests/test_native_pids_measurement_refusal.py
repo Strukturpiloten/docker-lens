@@ -172,14 +172,18 @@ class MeasurementRefusalTests(OrderedCaseTest):
     def test_configured_witness_projects_independently_coherent_slots_checks_and_shapes(self):
         # Literal expected limit classes for all six roles, independent of the
         # wrapper mapping. The sole mismatch is Init=null versus explicit false.
-        for slot, limit in (("cli16", "sixteen"), ("cli64", "sixty_four"), ("cli_unlimited", "null"),
-                            ("rendered16", "sixteen"), ("rendered64", "sixty_four"), ("rendered_unlimited", "null")):
-            shapes = "string,string,string,string,false,string,string," + limit + ",null,array,array,zero"
-            line = self.configured_line(slot=slot, shapes=shapes)
-            result, trace = self.wrapper(line, status=101)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(len(trace), 2)
-            self.assertEqual(result.stderr.count((line + "\n").encode()), 1)
+        cases = (("cli16", "sixteen"), ("cli64", "sixty_four"), ("cli_unlimited", "null"),
+                            ("rendered16", "sixteen"), ("rendered64", "sixty_four"), ("rendered_unlimited", "null"))
+
+        lines = (self.configured_line(
+            slot=slot, shapes="string,string,string,string,false,string,string," + limit + ",null,array,array,zero")
+            for slot, limit in cases)
+        with ordered_case_calls(self, lines, lambda line: self.wrapper(line, status=101)) as results:
+            for line, take in results:
+                result, trace = take()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(trace), 2)
+                self.assertEqual(result.stderr.count((line + "\n").encode()), 1)
 
         passing_shapes = "string,string,string,string,false,string,string,sixteen,false,array,array,zero"
         # Coherent failures authored per predicate, not arbitrary bit flips on
@@ -203,20 +207,26 @@ class MeasurementRefusalTests(OrderedCaseTest):
             ("different command length", "11111111111101", passing_shapes, "10"),
             ("nonarray entrypoint and command", "11111111111001", "string,string,string,string,false,string,string,sixteen,false,null,object,zero", "00"),
         )
-        for label, checks, shapes, lengths in cases:
-            with self.subTest(label=label):
-                line = self.configured_line(checks=checks, shapes=shapes, lengths=lengths)
-                result, _ = self.wrapper(line, status=101)
-                self.assertIn((line + "\n").encode(), result.stderr)
+        lines = ((label, self.configured_line(checks=checks, shapes=shapes, lengths=lengths))
+                 for label, checks, shapes, lengths in cases)
+        with ordered_case_calls(self, lines, lambda case: self.wrapper(case[1], status=101)) as results:
+            for (label, line), take in results:
+                with self.subTest(label=label):
+                    result, _ = take()
+                    self.assertIn((line + "\n").encode(), result.stderr)
 
         # Every allowed shape is coherent at Id with both syntax and equality
         # false; even a string may contain a noncanonical private value.
-        for shape in ("missing", "null", "false", "true", "zero", "minus_one", "sixteen", "sixty_four",
-                      "integer", "number", "string", "array", "object"):
-            shapes = ",".join([shape, *passing_shapes.split(",")[1:]])
-            line = self.configured_line(checks="10011111111111", shapes=shapes)
-            result, _ = self.wrapper(line, status=101)
-            self.assertIn((line + "\n").encode(), result.stderr)
+        cases = ("missing", "null", "false", "true", "zero", "minus_one", "sixteen", "sixty_four",
+                      "integer", "number", "string", "array", "object")
+
+        lines = (self.configured_line(checks="10011111111111",
+                                     shapes=",".join([shape, *passing_shapes.split(",")[1:]]))
+                 for shape in cases)
+        with ordered_case_calls(self, lines, lambda line: self.wrapper(line, status=101)) as results:
+            for line, take in results:
+                result, _ = take()
+                self.assertIn((line + "\n").encode(), result.stderr)
         line = self.configured_line(checks="01111011110101", lengths="10")
         result, _ = self.wrapper(line + "\n" + SECRET, status=101)
         self.assertIn((line + "\n").encode(), result.stderr)
@@ -369,12 +379,18 @@ class MeasurementRefusalTests(OrderedCaseTest):
         for slot in ("cli16", "cli64", "cli_unlimited", "rendered16", "rendered64", "rendered_unlimited"):
             valid.extend(("sample", slot, phase) for phase in ("before", "at_limit", "after_release",
                           "after_failure" if slot.endswith("16") else "control"))
-        for caller, slot, phase in valid:
-            line = PREFIX + f"pids-eof caller={caller} slot={slot} phase={phase}"
-            result, trace = self.wrapper("DOCKERLENS_NATIVE_CHECK: pids_cleanup\n" + line, status=101)
-            self.assertEqual(len(trace), 2)
-            self.assertEqual(result.stderr.count((line + "\n").encode()), 1)
-            self.assertNotEqual(result.returncode, 0)
+        lines = (PREFIX + f"pids-eof caller={caller} slot={slot} phase={phase}"
+                 for caller, slot, phase in valid)
+
+        def invoke(line):
+            return self.wrapper("DOCKERLENS_NATIVE_CHECK: pids_cleanup\n" + line, status=101)
+
+        with ordered_case_calls(self, lines, invoke) as results:
+            for line, take in results:
+                result, trace = take()
+                self.assertEqual(len(trace), 2)
+                self.assertEqual(result.stderr.count((line + "\n").encode()), 1)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_eof_caller_context_refuses_stale_unknown_mixed_and_success_records(self):
         line = PREFIX + "pids-eof caller=sample slot=cli16 phase=after_failure"
@@ -525,7 +541,7 @@ fn main() {
         opening = ["running 1 test", context, cleanup, caller, "", panic, reason]
         ending = [failed, "", "failures:", "", "failures:", f"    {SELECTED}", "", summary]
         # Direct Rust Drop stderr follows the panic and precedes libtest completion.
-        for detail, slot, check in (
+        cases = (
             ("r=- c=adopt", "none", "adopt"),
             ("r=0 c=pids_max", "cli16", "pids_max"),
             ("r=1 c=leaf", "cli64", "leaf"),
@@ -535,15 +551,19 @@ fn main() {
             ("r=4 c=local_witness", "rendered64", "local_witness"),
             ("r=4 c=controller", "rendered64", "controller"),
             ("r=5 c=coverage_witness", "rendered_unlimited", "coverage_witness"),
-        ):
-            row = f"{source} {detail}"
-            result, _ = self.wrapper("\n".join([*opening, row, *ending]), status=101)
-            expected = caller + f" source_stage=membership source_category=BoundaryRefusal membership_slot={slot} membership_check={check}"
-            self.assertIn((expected + "\n").encode(), result.stderr)
-            self.assertIn(b"(exit 101)", result.stderr)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(row.encode(), result.stdout + result.stderr)
-        for stage, detail, eof in (
+        )
+
+        observations = ((f"{source} {detail}", slot, check) for detail, slot, check in cases)
+        with ordered_case_calls(self, observations,
+                                lambda case: self.wrapper("\n".join([*opening, case[0], *ending]), status=101)) as results:
+            for (row, slot, check), take in results:
+                result, _ = take()
+                expected = caller + f" source_stage=membership source_category=BoundaryRefusal membership_slot={slot} membership_check={check}"
+                self.assertIn((expected + "\n").encode(), result.stderr)
+                self.assertIn(b"(exit 101)", result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(row.encode(), result.stdout + result.stderr)
+        cases = (
             ("membership", "r=- c=leaf", caller),
             ("membership", "r=0 c=adopt", caller),
             ("membership", "r=6 c=leaf", caller),
@@ -553,33 +573,53 @@ fn main() {
             ("membership", "r=0 c=leaf", caller.replace("locate_batch","seal_measurements")),
             ("membership", "r=0 c=leaf", PREFIX+"pids-eof caller=sample slot=cli16 phase=before"),
             ("discovery", "r=0 c=leaf", caller),
-        ):
-            row = source.replace("stage=membership", f"stage={stage}") + " " + detail
-            result, _ = self.wrapper("\n".join([*opening[:3], eof, *opening[4:], row, *ending]), status=101)
-            output = result.stdout + result.stderr
-            self.assertNotIn(b"membership_slot=", output)
-            self.assertNotIn(SECRET.encode(), output)
-            self.assertIn(b"(exit 101)", result.stderr)
+        )
 
-        for detail, slot, maximum in (
+        def invoke(case):
+            stage, detail, eof = case
+            row = source.replace("stage=membership", f"stage={stage}") + " " + detail
+            return self.wrapper("\n".join([*opening[:3], eof, *opening[4:], row, *ending]), status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for _, take in results:
+                result, _ = take()
+                output = result.stdout + result.stderr
+                self.assertNotIn(b"membership_slot=", output)
+                self.assertNotIn(SECRET.encode(), output)
+                self.assertIn(b"(exit 101)", result.stderr)
+
+        cases = (
             ("r=2 c=pids_max m=76", "cli_unlimited", "76"),
             ("r=0 c=pids_max m=max", "cli16", "max"),
             ("r=4 c=pids_max m=0", "rendered64", "0"),
             ("r=5 c=pids_max m=9223372036854775807", "rendered_unlimited", "9223372036854775807"),
-        ):
-            result, _ = self.wrapper("\n".join([*opening, f"{source} {detail}", *ending]), status=101)
-            self.assertEqual(result.returncode, 1)
-            suffix = f" membership_slot={slot} membership_check=pids_max membership_maximum={maximum}\n"
-            self.assertEqual(result.stderr.count(suffix.encode()), 1)
+        )
 
-        for detail in ("r=0 c=pids_max m=16", "r=2 c=pids_max m=max", "r=4 c=pids_max m=64",
+        def invoke(case):
+            detail = case[0]
+            return self.wrapper("\n".join([*opening, f"{source} {detail}", *ending]), status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (_, slot, maximum), take in results:
+                result, _ = take()
+                self.assertEqual(result.returncode, 1)
+                suffix = f" membership_slot={slot} membership_check=pids_max membership_maximum={maximum}\n"
+                self.assertEqual(result.stderr.count(suffix.encode()), 1)
+
+        cases = ("r=0 c=pids_max m=16", "r=2 c=pids_max m=max", "r=4 c=pids_max m=64",
                        "r=2 c=pids_max m=+76", "r=2 c=pids_max m=-1", "r=2 c=pids_max m=076",
                        "r=2 c=pids_max m=9223372036854775808", "r=2 c=pids_max m=76 m=76",
-                       "r=- c=adopt m=76", "r=2 c=pids_current m=2", "r=2 c=pids_max m=" + SECRET):
-            result, _ = self.wrapper("\n".join([*opening, f"{source} {detail}", *ending]), status=101)
-            self.assertIn(b"(exit 101)", result.stderr)
-            self.assertNotIn(b"membership_maximum=", result.stderr)
-            self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
+                       "r=- c=adopt m=76", "r=2 c=pids_current m=2", "r=2 c=pids_max m=" + SECRET)
+
+        def invoke(detail):
+            return self.wrapper("\n".join([*opening, f"{source} {detail}", *ending]), status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for _, take in results:
+                result, _ = take()
+                self.assertIn(b"(exit 101)", result.stderr)
+                self.assertNotIn(b"membership_maximum=", result.stderr)
+                self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
         contradictory_category = source.replace("BoundaryRefusal", "PeerExited") + " r=2 c=pids_max m=76"
         result, _ = self.wrapper("\n".join([*opening, contradictory_category, *ending]), status=101)
         self.assertNotIn(b"membership_maximum=", result.stderr)
@@ -587,7 +627,7 @@ fn main() {
         row = source + " r=2 c=pids_max m=76"
         valid = [*opening, row, *ending]
         legacy = (caller + " source_stage=membership source_category=BoundaryRefusal").encode()
-        for rows, status, terminate in (
+        cases = (
             ([row, *opening, *ending], 101, True),
             ([*opening, *ending, row], 101, True),
             (valid, 124, True),
@@ -602,23 +642,36 @@ fn main() {
             (valid, 101, False),
             ([*valid[:-1], summary[:-3]], 101, True),
             ([*valid, summary], 101, True),
-        ):
-            result, _ = self.wrapper("\n".join(rows), status=status, terminate_output=terminate)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn(f"(exit {status})".encode(), result.stderr)
-            self.assertIn(legacy + b"\n", result.stderr)
-            self.assertIn(cleanup.encode() + b"\n", result.stderr)
-            self.assertNotIn(b"membership_slot=", result.stderr)
-            self.assertNotIn(b"membership_maximum=", result.stderr)
-            self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
+        )
 
-        for conflicting in (caller, row, row.replace("r=2", "r=0"), row.replace("m=76", "m=512"),
-                            "DOCKERLENS_NATIVE_CHECK: pids_evidence", SUCCESS):
-            result, _ = self.wrapper("\n".join([*valid, conflicting]), status=101)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn(b"(exit 101)", result.stderr)
-            self.assertNotIn(b"membership_slot=", result.stderr)
-            self.assertNotIn(b"membership_maximum=", result.stderr)
+        def invoke(case):
+            rows, status, terminate = case
+            return self.wrapper("\n".join(rows), status=status, terminate_output=terminate)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (_, status, _), take in results:
+                result, _ = take()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"(exit {status})".encode(), result.stderr)
+                self.assertIn(legacy + b"\n", result.stderr)
+                self.assertIn(cleanup.encode() + b"\n", result.stderr)
+                self.assertNotIn(b"membership_slot=", result.stderr)
+                self.assertNotIn(b"membership_maximum=", result.stderr)
+                self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
+
+        cases = (caller, row, row.replace("r=2", "r=0"), row.replace("m=76", "m=512"),
+                            "DOCKERLENS_NATIVE_CHECK: pids_evidence", SUCCESS)
+
+        def invoke(conflicting):
+            return self.wrapper("\n".join([*valid, conflicting]), status=101)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for _, take in results:
+                result, _ = take()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b"(exit 101)", result.stderr)
+                self.assertNotIn(b"membership_slot=", result.stderr)
+                self.assertNotIn(b"membership_maximum=", result.stderr)
 
     def test_pidfd_category_pairs_only_with_a_locate_syscall_escape(self):
         caller = PREFIX + "pids-eof caller=locate_batch slot=none phase=none"

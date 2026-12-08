@@ -404,10 +404,11 @@ trap cleanup EXIT
             return result, events, deepcopy(context)
 
     def test_actual_tail_always_runs_real_twelve_fact_reader_on_every_lane_and_backend(self):
-        for lane in LANES:
-            for backend in ("podman", "docker"):
+        cases = ((lane, backend) for lane in LANES for backend in ("podman", "docker"))
+        with ordered_case_calls(self, cases, lambda case: self.tail(*case)) as results:
+            for (lane, backend), take in results:
                 with self.subTest(lane=lane, backend=backend):
-                    result, events, context = self.tail(lane, backend)
+                    result, events, context = take()
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual([item["event"] for item in events],
                         ["prebuild", "pids_child", "pids_reader", "nofile_child", "nofile_reader", "device_child", "device_reader", "memory_child", "memory_reader", "capabilities_child", "capabilities_reader", "logging_child", "logging_reader", "complete", "teardown"])
@@ -424,10 +425,16 @@ trap cleanup EXIT
 
     def test_each_required_failure_stops_before_later_work_and_original_exit_teardown_runs(self):
         sequence = ["prebuild", "pids_child", "pids_reader", "nofile_child", "nofile_reader", "device_child", "device_reader", "memory_child", "memory_reader", "capabilities_child", "capabilities_reader", "logging_child", "logging_reader"]
-        for failure in sequence:
-            for profile in (False, True):
+        cases = ((failure, profile) for failure in sequence for profile in (False, True))
+
+        def invoke(case):
+            failure, profile = case
+            return self.tail("upstream-rootless", "docker", failure=failure, evidence=True, profile=profile)
+
+        with ordered_case_calls(self, cases, invoke) as results:
+            for (failure, profile), take in results:
                 with self.subTest(failure=failure, profile=profile):
-                    result, events, _context = self.tail("upstream-rootless", "docker", failure=failure, evidence=True, profile=profile)
+                    result, events, _context = take()
                     expected_status = 1 if failure == "prebuild" else 23
                     self.assertEqual(result.returncode, expected_status, result.stderr)
                     self.assertEqual([item["event"] for item in events], sequence[:sequence.index(failure) + 1] + ["teardown"])
