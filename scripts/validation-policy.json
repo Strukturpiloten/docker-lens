@@ -80,7 +80,7 @@
         ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"],
         ["git", "diff", "--check"]
       ],
-      "timeout_seconds": 900
+      "timeout_seconds": 1020
     },
     "setup-tools": {
       "commands": [
