@@ -904,7 +904,10 @@ thread_local! {
     static CAPABILITIES_COMMAND: Cell<Option<CapabilitiesCommand>> = const { Cell::new(None) };
 }
 
-struct CapabilitiesFailure(std::process::ExitStatus);
+struct CapabilitiesFailure {
+    status: std::process::ExitStatus,
+    stderr_empty: bool,
+}
 
 impl std::fmt::Display for CapabilitiesFailure {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -913,9 +916,9 @@ impl std::fmt::Display for CapabilitiesFailure {
             let Some((scope, role, operation, route)) = context.get() else {
                 return Ok(());
             };
-            let (termination, code) = if let Some(code) = self.0.code() {
+            let (termination, code) = if let Some(code) = self.status.code() {
                 ("exit", code)
-            } else if let Some(signal) = self.0.signal() {
+            } else if let Some(signal) = self.status.signal() {
                 ("signal", signal)
             } else {
                 ("unknown", 0)
@@ -923,7 +926,20 @@ impl std::fmt::Display for CapabilitiesFailure {
             write!(
                 out,
                 "\nDOCKERLENS_NATIVE_CAPABILITIES_COMMAND: scope={scope} role={role} op={operation} route={route} termination={termination} code={code}"
-            )
+            )?;
+            if (scope, role, operation, route) == ("slot", "netbind-only-cli", "start", "cli")
+                && termination == "exit"
+                && code != 0
+            {
+                // This timed relay's stderr does not establish a nested runtime cause.
+                let class = if self.stderr_empty {
+                    "empty"
+                } else {
+                    "unclassified"
+                };
+                write!(out, " stderr={class}")?;
+            }
+            Ok(())
         })
     }
 }
@@ -938,7 +954,10 @@ impl NativeCommandCapture {
         assert!(
             self.status.success(),
             "original native command must complete successfully{}",
-            CapabilitiesFailure(self.status)
+            CapabilitiesFailure {
+                status: self.status,
+                stderr_empty: self.error.is_empty(),
+            }
         );
         self.output
     }

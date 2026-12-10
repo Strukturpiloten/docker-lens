@@ -14,7 +14,9 @@ DETAIL = re.compile(
     rb"DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=(child_failure|malformed|"
     rb"mode_mismatch count=one uid=numeric|rejected count=(?:zero uid=missing|"
     rb"(?:one|multiple) uid=(?:missing|nonnumeric|numeric)))"
-    rb"(?: complete=(?P<complete>0|1|many) incomplete=(?P<incomplete>0|1) race=(?P<race>0|1))?"
+    rb"(?: complete=(?P<complete>0|1|many) incomplete=(?P<incomplete>0|1) race=(?P<race>0|1)"
+    rb"(?: relation=(?P<relation>direct|none|unavailable)"
+    rb" lifetime=(?P<lifetime>stable|changed|unavailable) peer=unavailable)?)?"
 )
 SITES = {
     b"child_failure": (
@@ -92,6 +94,15 @@ def project(record):
         not classification.startswith(b"rejected count=multiple ")
         or (complete != b"many" and incomplete == race == b"0")
         or (incomplete == b"0" and not classification.endswith(b" uid=numeric"))
+    ):
+        return None
+    relation, lifetime = match.group("relation", "lifetime")
+    if relation is not None and (
+        classification != b"rejected count=multiple uid=numeric"
+        or (complete, incomplete, race) != (b"many", b"0", b"0")
+        or (relation != b"unavailable" and lifetime != b"stable")
+        or os.environ.get("NATIVE_LANE") != "debian11-rootless"
+        or os.environ.get("NATIVE_DAEMON_MODE") != "rootless"
     ):
         return None
     outcome = classification.split(b" ", 1)[0]

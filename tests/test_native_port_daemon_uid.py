@@ -41,6 +41,215 @@ class NativePortDaemonUidTests(unittest.TestCase):
     def status(state="S", uid="1234", name="dockerd"):
         return f"Name:\t{name}\nState:\t{state}\nUid:\t111\t{uid}\t222\t333\n"
 
+    @staticmethod
+    def identity_status(pid, parent):
+        return (f"Name:\tdockerd\nState:\tS\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{parent}\n"
+                "Uid:\t111\t1234\t222\t333\n")
+
+    @staticmethod
+    def stat(pid, parent, stamp, name="dockerd", state="S"):
+        fields = [state, str(parent), *["0"] * 17, str(stamp), *["0"] * 30]
+        return f"{pid} ({name}) {' '.join(fields)}\n"
+
+    def scan_identity(self, parents, *, changes=None, status_override=None, stat_override=None,
+                      deadline=False):
+        scanner = (ROOT / "src/native_dockerd_uid_scan.sh").read_text()
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            for pid, parent in enumerate(parents, 1):
+                proc = root / str(pid)
+                proc.mkdir()
+                (proc / "comm").write_text("dockerd\n")
+                (proc / "stat").write_text((stat_override or {}).get(pid, self.stat(pid, parent, pid + 100)))
+                (proc / "status").write_text((status_override or {}).get(pid, self.identity_status(pid, parent)))
+            for pid, next_stat in (changes or {}).items():
+                (root / str(pid) / "readback").write_text(next_stat)
+            # Interpose only the synthetic numbered paths. Inject a transition
+            # on the second invocation for that path and retain its read count.
+            guard = '''
+root=$1; shift
+port_stat_sample() {
+  directory=${1%/stat}
+  printf '%s\n' "$2" >> "$root/stat-reads"
+  if [ -f "$directory/sample-taken" ]; then
+    if [ -f "$directory/readback" ]; then
+      cp "$directory/readback" "$1"
+    fi
+    if [ "${PORT_UID_INERT_DEADLINE-}" = yes ]; then sleep 5; fi
+  else
+    : > "$directory/sample-taken"
+  fi
+  original_port_stat_sample "$@"
+}
+head() {
+  printf '%s\n' "$2" >> "$root/head-caps"
+  command head "$@"
+}
+'''
+            private = guard + scanner.replace("/proc/", '"$root"/', 1).replace(
+                "port_stat_sample() {", "original_port_stat_sample() {", 1)
+            argv = ["/bin/sh", "-ec", private, "scanner", path, "port-observe-v2"]
+            if deadline:
+                # The actual work timer owns both samples. Model its expiry
+                # on the readback without reaching an Engine or starting work.
+                argv = ["timeout", "--signal=TERM", "--kill-after=1", "1", *argv]
+            result = subprocess.run(
+                argv, capture_output=True, text=True, timeout=4, check=False,
+                env=dict(os.environ, PORT_UID_INERT_DEADLINE="yes" if deadline else "no"),
+            )
+            reads = (root / "stat-reads").read_text().splitlines()
+            caps = [int(cap) for cap in (root / "head-caps").read_text().splitlines()]
+            return result, reads, caps
+
+    def test_scanner_correlates_only_stable_complete_identity_samples(self):
+        for parents, relation in (((0, 1), "direct"), ((0, 0), "none"), ((0, 1, 2), "direct")):
+            with self.subTest(parents=parents):
+                result, reads, caps = self.scan_identity(parents)
+                pids = [str(pid) for pid in range(1, len(parents) + 1)]
+                self.assertEqual(reads, pids * 2)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout, f"{len(parents)}:1234\nP2 complete=many incomplete=0 race=0 "
+                                               f"relation={relation} lifetime=stable peer=unavailable\n")
+                self.assertEqual(caps.count(1025), 2 * len(parents))
+                self.assertTrue(all(0 < cap <= 16384 - 2050 + 1 for cap in caps))
+
+    def test_scanner_abstains_on_incomplete_untrusted_or_changed_identity(self):
+        primary = "2:1234\n"
+        detail = "P2 complete=many incomplete=0 race=0 relation=unavailable lifetime="
+        for opts, expected, reads in (
+            ({"status_override": {1: self.status(), 2: self.status()}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"status_override": {2: self.identity_status(2, 1) + "Pid:\t2\n"}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"status_override": {2: self.identity_status(2, 1).replace("Tgid:\t2", "Tgid:\t1")}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"stat_override": {2: self.stat(7, 1, 900)}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"stat_override": {2: self.stat(2, 1, 900).rstrip("\n")}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"stat_override": {2: self.stat(2, 1, 900).replace("dockerd", "dockerd\0")}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"stat_override": {2: self.stat(2, 1, "18446744073709551616")}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"stat_override": {2: "X" * 2048}},
+             detail + "unavailable peer=unavailable\n", ["1", "2"]),
+            ({"stat_override": {1: self.stat(1, 0, "18446744073709551615"),
+                                2: self.stat(2, 1, "18446744073709551614")}},
+             detail + "stable peer=unavailable\n", ["1", "2", "1", "2"]),
+            ({"changes": {2: self.stat(2, 1, 8987654321)}},
+             detail + "changed peer=unavailable\n", ["1", "2", "1", "2"]),
+            ({"changes": {2: self.stat(2, 1, 102, name="private-helper")}},
+             detail + "changed peer=unavailable\n", ["1", "2", "1", "2"]),
+            ({"changes": {2: self.stat(2, 1, 102, state="Z")}},
+             detail + "changed peer=unavailable\n", ["1", "2", "1", "2"]),
+            ({"changes": {2: self.stat(2, 0, 102)}},
+             detail + "stable peer=unavailable\n", ["1", "2", "1", "2"]),
+            ({"changes": {2: "invalid\n"}},
+             detail + "unavailable peer=unavailable\n", ["1", "2", "1", "2"]),
+            ({"status_override": {1: "Name:\tdockerd\n"}},
+             "P1 complete=1 incomplete=1 race=0\n", ["1", "2"]),
+            ({"status_override": {2: self.identity_status(2, 1) + "Groups:\t" + (" " * 16384) + "\n"}},
+             "", ["1", "2"]),
+        ):
+            with self.subTest(opts={key: list(value) for key, value in opts.items()}):
+                result, observed, _ = self.scan_identity((0, 1), **opts)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(observed, reads)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout, primary + expected)
+        result, observed, _ = self.scan_identity((2, 1))
+        self.assertEqual(result.stdout, primary + detail + "stable peer=unavailable\n")
+        self.assertEqual(observed, ["1", "2", "1", "2"])
+        result, observed, _ = self.scan_identity((0,))
+        self.assertEqual((result.returncode, result.stdout, observed), (0, "1:1234\n", ["1"]))
+
+    def test_scanner_obeys_existing_timer_boundary(self):
+        result, observed, _ = self.scan_identity((0, 1), deadline=True)
+        self.assertEqual(result.returncode, 124)
+        self.assertEqual(result.stdout, "2:1234\n")
+        self.assertEqual(observed, ["1", "2", "1"])
+
+    def test_scanner_caps_identity_reads_without_changing_primary_count(self):
+        admitted = [str(pid) for pid in range(1, 9)]
+        result, reads, _ = self.scan_identity((0,) * 8)
+        self.assertEqual(reads, admitted * 2)
+        self.assertEqual(result.stdout, "8:1234\nP2 complete=many incomplete=0 race=0 "
+                                        "relation=none lifetime=stable peer=unavailable\n")
+        result, reads, _ = self.scan_identity((0,) * 9)
+        self.assertEqual(reads, admitted)
+        self.assertEqual((result.returncode, result.stdout), (0, "9:1234\n"))
+
+    def test_scanner_requires_raw_framing_before_identity_inference(self):
+        clean = self.identity_status(2, 1)
+        refused = "2:1234\n"
+        for field in ("Pid:", "Tgid:", "PPid:"):
+            line = next(row for row in clean.splitlines() if row.startswith(field))
+            for untrusted in (line + "\0", line + "\r", line + " ", line.replace("\t", " ", 1)):
+                with self.subTest(field=field, framing=repr(untrusted)):
+                    record = clean.replace(line + "\n", untrusted + "\n", 1)
+                    result, reads, _ = self.scan_identity((0, 1), status_override={2: record})
+                    self.assertEqual((result.returncode, result.stderr, reads), (0, "", ["1", "2"]))
+                    self.assertIn(result.stdout, (refused, refused +
+                                  "P2 complete=many incomplete=0 race=0 relation=unavailable "
+                                  "lifetime=unavailable peer=unavailable\n"))
+        for record, primary in (
+            (clean.replace("Pid:\t2", "Pid:\t2" + (" " * 2048), 1), refused),
+            (clean.replace("Uid:", ("\n" * 2048) + "Uid:"), refused),
+            (clean.replace("Uid:\t111\t1234", "Uid:\t111" + (" " * 2048) + "1234"), refused),
+            (clean.replace("Uid:\t111\t1234", "Uid:\t111" + (" " * 2048) + "1234").rstrip("\n"), "2:\n"),
+            (clean[:-1], "2:\n"),
+        ):
+            with self.subTest(primary=primary, size=len(record)):
+                result, reads, _ = self.scan_identity((0, 1), status_override={2: record})
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, primary, ""))
+                self.assertEqual(reads, ["1", "2"])
+
+    def test_scanner_charges_prefetched_bytes_to_existing_raw_allowance(self):
+        prefix = self.identity_status(2, 1)
+        allowance = 16384 - 2 * 1025
+        for extra in (0, 1):
+            with self.subTest(extra=extra):
+                tail = "Groups:\t" + (" " * (allowance + extra - len(prefix) - 9)) + "\n"
+                record = prefix + tail
+                self.assertEqual(len(record), allowance + extra)
+                result, reads, caps = self.scan_identity((0, 1), status_override={2: record})
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(caps.count(1024), 2)
+                self.assertIn(allowance - 1024 + 1, caps)
+                if extra:
+                    self.assertEqual((result.stdout, reads), ("2:1234\n", ["1", "2"]))
+                else:
+                    self.assertEqual(result.stdout, "2:1234\nP2 complete=many incomplete=0 race=0 "
+                                                    "relation=direct lifetime=stable peer=unavailable\n")
+                    self.assertEqual(reads, ["1", "2", "1", "2"])
+
+    def test_scanner_recognizes_raw_identity_labels_before_delimiter(self):
+        clean = self.identity_status(2, 1)
+        primary = "2:1234\n"
+        unavailable = ("P2 complete=many incomplete=0 race=0 relation=unavailable "
+                       "lifetime=unavailable peer=unavailable\n")
+        for field, conflicting in (("Pid:", "3"), ("Tgid:", "3"), ("PPid:", "0")):
+            duplicate = field + conflicting + "\n"
+            before_uid = clean.replace("Uid:", duplicate + "Uid:", 1)
+            after_cap = clean + "Groups:\t" + (" " * 1100) + "\n" + duplicate
+            # Cover cap before, within and just after the label, and
+            # between the duplicate's value and its line ending.
+            records = [before_uid, after_cap]
+            for consumed in range(len(duplicate) + 1):
+                pad = "Groups:\t" + (" " * (1024 - len(clean) - 9 - consumed)) + "\n"
+                records.append(clean + pad + duplicate)
+            for index, record in enumerate(records):
+                with self.subTest(field=field, position=index):
+                    result, reads, _ = self.scan_identity((0, 1), status_override={2: record})
+                    self.assertEqual((result.returncode, result.stderr, reads), (0, "", ["1", "2"]))
+                    self.assertIn(result.stdout, (primary, primary + unavailable))
+        clean += "NSpid:\t2\nNStgid:\t2\n"
+        result, reads, _ = self.scan_identity((0, 1), status_override={2: clean})
+        self.assertEqual((result.returncode, result.stderr, reads), (0, "", ["1", "2", "1", "2"]))
+        self.assertEqual(result.stdout, primary + "P2 complete=many incomplete=0 race=0 "
+                                        "relation=direct lifetime=stable peer=unavailable\n")
+
     def test_scanner_counts_only_living_dockerd(self):
         reference = 'include_str!("native_dockerd_uid_scan.sh")'
         self.assertIn(reference, SOURCE.read_text())
@@ -92,7 +301,7 @@ class NativePortDaemonUidTests(unittest.TestCase):
                 self.assertEqual(self.scan(rows), primary)
                 self.assertEqual(self.scan(rows, observe=True), primary + optional)
 
-    def wrapper(self, transcript, status=101):
+    def wrapper(self, transcript, status=101, *, lane="debian11-rootless", mode="rootless"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cargo = root / "cargo"
@@ -107,7 +316,8 @@ class NativePortDaemonUidTests(unittest.TestCase):
             return subprocess.run(
                 [str(WRAPPER), "native_port", "live_port_publications_match_engine"],
                 env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
-                         PORT_UID_TRANSCRIPT=str(raw), PORT_UID_STATUS=str(status)),
+                         PORT_UID_TRANSCRIPT=str(raw), PORT_UID_STATUS=str(status),
+                         NATIVE_LANE=lane, NATIVE_DAEMON_MODE=mode),
                 capture_output=True, text=True, timeout=8, check=False,
             )
 
@@ -226,3 +436,32 @@ class NativePortDaemonUidTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertNotIn(DETAIL, result.stderr)
                 self.assertIn(CLEANUP, result.stderr)
+
+    def test_wrapper_projects_identity_only_for_bound_debian_failure(self):
+        fields = "rejected count=multiple uid=numeric complete=many incomplete=0 race=0"
+        valid = fields + " relation=direct lifetime=stable peer=unavailable"
+        at = self.coordinate(fields)
+        for captured in (True, False):
+            for row, lane, mode, status, projected in (
+                (valid, "debian11-rootless", "rootless", 101, True),
+                (fields + " relation=unavailable lifetime=changed peer=unavailable",
+                 "debian11-rootless", "rootless", 101, True),
+                (valid, "upstream-rootless", "rootless", 101, False),
+                (valid, "debian11-rootless", "rootful", 101, False),
+                (valid, "debian11-rootless", "rootless", 124, False),
+                (valid.replace("incomplete=0", "incomplete=1"), "debian11-rootless", "rootless", 101, False),
+                (valid.replace("race=0", "race=1"), "debian11-rootless", "rootless", 101, False),
+                (valid.replace("lifetime=stable", "lifetime=changed"), "debian11-rootless", "rootless", 101, False),
+                (valid.replace("peer=unavailable", "peer=matched"), "debian11-rootless", "rootless", 101, False),
+                (valid + " pid=9876543", "debian11-rootless", "rootless", 101, False),
+            ):
+                with self.subTest(captured=captured, row=row, lane=lane, mode=mode, status=status):
+                    payload = DETAIL + f"outcome={row}"
+                    result = self.wrapper(self.transcript(payload, captured=captured, site=at), status,
+                                          lane=lane, mode=mode)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(DETAIL in result.stderr, projected)
+                    if projected:
+                        self.assertEqual(result.stderr.splitlines().count(payload), 1)
+                    self.assertNotIn("9876543", result.stderr)
+                    self.assertIn(CLEANUP, result.stderr)

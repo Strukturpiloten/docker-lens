@@ -1538,7 +1538,7 @@ if [[ $target == native_port ]]; then
       }
       /DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG/ {
         seen++
-        if (eligible && NR == first_panic+1 && length($0) <= 128)
+        if (eligible && NR == first_panic+1 && length($0) <= 192)
           detail=$0
       }
       /^[[:space:]]*thread .* panicked at/ && !first_panic {
@@ -1861,7 +1861,7 @@ if (( run_status != 0 )); then
         index($0, family) {
           seen++
           if (primary && NR == primary + 2 && previous == message &&
-              $0 ~ /^DOCKERLENS_NATIVE_CAPABILITIES_COMMAND: scope=[a-z_]+ role=[a-z-]+ op=[a-z_]+ route=(cli|http|outer) termination=(exit|signal|unknown) code=(0|[1-9][0-9]?[0-9]?)$/) {
+              $0 ~ /^DOCKERLENS_NATIVE_CAPABILITIES_COMMAND: scope=[a-z_]+ role=[a-z-]+ op=[a-z_]+ route=(cli|http|outer) termination=(exit|signal|unknown) code=(0|[1-9][0-9]?[0-9]?)( stderr=(empty|unclassified))?$/) {
             rendered = $3 ~ /^role=(add|drop|both)-rendered$/
             known = rendered || $3 ~ /^role=(default|add|drop|both|drop-all|netbind-only|all|all-minus-sysadmin)-cli$/
             status = ($6 == "termination=exit" && substr($7, 6) + 0 >= 1 && substr($7, 6) + 0 <= 255) ||
@@ -1875,7 +1875,10 @@ if (( run_status != 0 )); then
                    (($2 == "scope=post_effects" && $4 == "op=daemon_health" && $5 == "route=http") ||
                     ($2 == "scope=final" &&
                      (($4 == "op=image_inspect" && $5 == "route=http") || ($4 == "op=outer_inspect" && $5 == "route=outer"))))
-            if (status && (work || tail)) {
+            stderr_scope = NF == 7 ||
+                           ($2 == "scope=slot" && $3 == "role=netbind-only-cli" &&
+                            $4 == "op=start" && $5 == "route=cli" && $6 == "termination=exit")
+            if (status && stderr_scope && (work || tail)) {
               causal = $0
               final_read = ($2 == "scope=final")
             }

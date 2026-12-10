@@ -1324,7 +1324,7 @@ impl NativeRun {
             include_str!("native_dockerd_uid_scan.sh"),
         ]);
         if observe {
-            command.args(["dockerd-uid", "port-observe-v1"]);
+            command.args(["dockerd-uid", "port-observe-v2"]);
         }
         let output = self.capture(&mut command, None, NATIVE_CLI_STREAM_LIMIT);
         if !output.status.success() {
@@ -2150,10 +2150,22 @@ fn port_daemon_scan_suffix(row: &[u8], exact_count: u32, usable_uid: bool) -> Op
     if !(2..=8).contains(&exact_count) {
         return None;
     }
-    let suffix = std::str::from_utf8(row)
-        .ok()?
-        .strip_suffix('\n')?
-        .strip_prefix("P1")?;
+    let row = std::str::from_utf8(row).ok()?.strip_suffix('\n')?;
+    if let Some(identity) = row.strip_prefix("P2 complete=many incomplete=0 race=0 relation=") {
+        let (relation, rest) = identity.split_once(" lifetime=")?;
+        let lifetime = rest.strip_suffix(" peer=unavailable")?;
+        if usable_uid
+            && matches!(
+                (relation, lifetime),
+                ("direct" | "none" | "unavailable", "stable")
+                    | ("unavailable", "changed" | "unavailable")
+            )
+        {
+            return row.strip_prefix("P2");
+        }
+        return None;
+    }
+    let suffix = row.strip_prefix("P1")?;
     let mut fields = suffix.strip_prefix(' ')?.split(' ');
     let complete = fields.next()?;
     let incomplete = fields.next()?;
@@ -2169,6 +2181,45 @@ fn port_daemon_scan_suffix(row: &[u8], exact_count: u32, usable_uid: bool) -> Op
         return None;
     }
     Some(suffix)
+}
+
+#[test]
+fn port_daemon_identity_suffix_requires_complete_numeric_refusal() {
+    let matching =
+        b"P2 complete=many incomplete=0 race=0 relation=direct lifetime=stable peer=unavailable\n";
+    let projected =
+        port_daemon_scan_suffix(matching, 2, true).expect("bounded identity categories");
+    assert_eq!(
+        projected,
+        " complete=many incomplete=0 race=0 relation=direct lifetime=stable peer=unavailable"
+    );
+    for (count, usable) in [(0, true), (1, true), (9, true), (2, false)] {
+        assert_eq!(port_daemon_scan_suffix(matching, count, usable), None);
+    }
+    let record = std::str::from_utf8(matching).unwrap();
+    for (old, new) in [
+        ("complete=many", "complete=1"),
+        ("incomplete=0", "incomplete=1"),
+        ("race=0", "race=1"),
+        ("lifetime=stable", "lifetime=changed"),
+        ("lifetime=stable", "lifetime=unavailable"),
+        ("peer=unavailable", "peer=matched"),
+        ("peer=unavailable", "peer=unavailable pid=9876543"),
+    ] {
+        let edited = record.replace(old, new);
+        assert_eq!(port_daemon_scan_suffix(edited.as_bytes(), 2, true), None);
+    }
+    let sparse = record
+        .replace("relation=direct", "relation=unavailable")
+        .replace("lifetime=stable", "lifetime=changed");
+    assert!(port_daemon_scan_suffix(sparse.as_bytes(), 2, true).is_some());
+    let mut reply = b"2:4294967296\n".to_vec();
+    reply.extend(matching);
+    let thrown = std::panic::catch_unwind(|| NativeRun::parse_dockerd_effective_uid(&reply, true))
+        .expect_err("multiple results must still refuse");
+    let message = thrown.downcast_ref::<String>().unwrap();
+    assert!(message.ends_with("outcome=rejected count=multiple uid=numeric"));
+    assert!(!message.contains("4294967296"));
 }
 
 #[test]
