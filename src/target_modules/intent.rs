@@ -7,7 +7,7 @@ use super::{
 };
 use crate::evidence::ProtectedValue;
 use crate::observation::ResourceRef;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Explicit desired identity, never an observed or runtime-assigned name.
 pub struct TargetIdentity(ProtectedValue);
@@ -455,7 +455,7 @@ fn host_ip_overlaps(left: PortHostIp, right: PortHostIp) -> bool {
 }
 
 fn validate_container_settings(settings: &ContainerSettings) -> Result<(), IntentError> {
-    if matches!(settings.memory_limit, Some(MemoryLimit::Bytes(value)) if value.get() > i64::MAX as u64)
+    if matches!(settings.memory_limit, Some(MemoryLimit::Bytes(value)) if !(6_291_456..=i64::MAX as u64).contains(&value.get()))
         || matches!(settings.pids_limit, Some(PidsLimit::Count(value)) if value.get() > i64::MAX as u64)
         || settings
             .shm_size_bytes
@@ -541,12 +541,15 @@ fn validate_container_settings(settings: &ContainerSettings) -> Result<(), Inten
         return Err(IntentError::InvalidContainerSetting);
     }
     let mut unique = HashSet::new();
-    if !settings
-        .extra_hosts
-        .iter()
-        .all(|item| unique.insert(item.name.bytes()))
-    {
-        return Err(IntentError::DuplicateContainerSetting);
+    let mut addresses = HashMap::new();
+    for item in &settings.extra_hosts {
+        let name = item.name.bytes();
+        let address = addresses
+            .entry(name.to_ascii_lowercase())
+            .or_insert(item.address);
+        if !unique.insert(name) || *address != item.address {
+            return Err(IntentError::DuplicateContainerSetting);
+        }
     }
     if let Some(log) = &settings.log_config {
         if log.driver == LogDriver::None && !log.options.is_empty() {
@@ -572,10 +575,24 @@ fn valid_log_max_size(value: &[u8]) -> bool {
     let Some((&suffix, digits)) = value.split_last() else {
         return false;
     };
-    matches!(suffix, b'k' | b'm' | b'g')
-        && !digits.is_empty()
-        && std::str::from_utf8(digits)
-            .ok()
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .is_some_and(|size| size != 0)
+    let scale = match suffix {
+        b'k' => 1_000,
+        b'm' => 1_000_000,
+        b'g' => 1_000_000_000,
+        _ => return false,
+    };
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    std::str::from_utf8(digits)
+        .ok()
+        .and_then(|digits| digits.parse::<i64>().ok())
+        .and_then(|size| size.checked_mul(scale))
+        .is_some_and(|bytes| {
+            // The Engine scales through binary64 before converting to i64.
+            // If the product fits exactly, its integer factor fits exactly too.
+            bytes > 0
+                && i64::BITS - bytes.leading_zeros() - bytes.trailing_zeros()
+                    <= f64::MANTISSA_DIGITS
+        })
 }

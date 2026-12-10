@@ -12,7 +12,7 @@ use serde_json::Value;
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use crate::evidence::{Capture, CaptureBounds, CapturedExchange, HttpStatus, ProtectedValue};
-use crate::observation::ResourceRef;
+use crate::observation::{ResourceRef, is_redacted};
 use crate::version::{ApiVersion, ObservationId, ObservationIdError};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -153,6 +153,22 @@ pub enum RootKind {
     Container,
     Network,
     Volume,
+}
+
+impl Selector {
+    pub(crate) fn root_binding(&self) -> (RootKind, SelectionReason) {
+        match self {
+            Self::ContainerIds(_) => (RootKind::Container, SelectionReason::ExactId),
+            Self::NetworkIds(_) => (RootKind::Network, SelectionReason::ExactNetworkId),
+            Self::VolumeNames(_) => (RootKind::Volume, SelectionReason::ExactVolumeName),
+            Self::ContainerNames(_) => (RootKind::Container, SelectionReason::ExactName),
+            Self::NamePrefix(_) => (RootKind::Container, SelectionReason::NamePrefix),
+            Self::Label { .. } => (RootKind::Container, SelectionReason::Label),
+            Self::Discovery | Self::AllContainers => {
+                (RootKind::Container, SelectionReason::ExplicitAll)
+            }
+        }
+    }
 }
 
 /// An opaque inspected container root and its explicit selection reason.
@@ -1072,54 +1088,76 @@ fn validate_selector(selector: &Selector, limits: Limits) -> Result<(), Acquisit
     Ok(())
 }
 
-struct RelatedResources {
-    networks: Vec<(NativeId, bool)>,
-    volumes: Vec<NativeId>,
+#[derive(Default, Eq, PartialEq)]
+pub(crate) struct RelatedResources {
+    // True records a name fallback. An ID-bound reference wins for the same key.
+    pub(crate) networks: HashMap<NativeId, bool>,
+    pub(crate) volumes: HashSet<NativeId>,
 }
 
-fn related_ids(body: &[u8]) -> Result<RelatedResources, AcquisitionError> {
-    let root: Value = serde_json::from_slice(body).map_err(|_| AcquisitionError::Shape)?;
-    let object = root.as_object().ok_or(AcquisitionError::Shape)?;
-    let mut networks = Vec::new();
-    let mut volumes = Vec::new();
-    if let Some(endpoints) = object
-        .get("NetworkSettings")
-        .and_then(|settings| settings.get("Networks"))
-        .filter(|value| !value.is_null())
-    {
-        let entries = endpoints.as_object().ok_or(AcquisitionError::Shape)?;
-        if entries.len() > MAX_COLLECTION_ITEMS {
-            return Err(AcquisitionError::Shape);
-        }
-        for (name, endpoint) in entries {
-            let network_id = endpoint
-                .get("NetworkID")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty());
-            let id = network_id.unwrap_or(name);
-            networks.push((
-                NativeId::new(id.to_owned()).ok_or(AcquisitionError::Shape)?,
-                network_id.is_none(),
-            ));
+fn available_reference(value: Option<&Value>) -> Option<&Value> {
+    value.filter(|value| !value.is_null() && !is_redacted(value))
+}
+
+impl RelatedResources {
+    pub(crate) fn for_selector(selector: &Selector) -> Self {
+        match selector {
+            Selector::NetworkIds(ids) => Self {
+                networks: ids.iter().cloned().map(|id| (id, false)).collect(),
+                volumes: HashSet::new(),
+            },
+            Selector::VolumeNames(names) => Self {
+                networks: HashMap::new(),
+                volumes: names.iter().cloned().collect(),
+            },
+            _ => Self::default(),
         }
     }
-    if let Some(mounts) = object.get("Mounts").filter(|value| !value.is_null()) {
-        let entries = mounts.as_array().ok_or(AcquisitionError::Shape)?;
-        if entries.len() > MAX_COLLECTION_ITEMS {
-            return Err(AcquisitionError::Shape);
-        }
-        for mount in entries {
-            if mount.get("Type").and_then(Value::as_str) == Some("volume") {
-                let name = mount
-                    .get("Name")
-                    .and_then(Value::as_str)
-                    .and_then(|name| NativeId::new(name.to_owned()))
-                    .ok_or(AcquisitionError::Shape)?;
-                volumes.push(name);
+
+    pub(crate) fn include_container(&mut self, root: &Value) -> Result<(), AcquisitionError> {
+        let object = root.as_object().ok_or(AcquisitionError::Shape)?;
+        if let Some(settings) = available_reference(object.get("NetworkSettings")) {
+            let settings = settings.as_object().ok_or(AcquisitionError::Shape)?;
+            if let Some(endpoints) = available_reference(settings.get("Networks")) {
+                let entries = endpoints.as_object().ok_or(AcquisitionError::Shape)?;
+                if entries.len() > MAX_COLLECTION_ITEMS {
+                    return Err(AcquisitionError::Shape);
+                }
+                for (name, endpoint) in entries {
+                    let endpoint = endpoint.as_object().ok_or(AcquisitionError::Shape)?;
+                    let network_id = available_reference(endpoint.get("NetworkID"))
+                        .map(|value| value.as_str().ok_or(AcquisitionError::Shape))
+                        .transpose()?
+                        .filter(|value| !value.is_empty());
+                    let id = NativeId::new(network_id.unwrap_or(name).to_owned())
+                        .ok_or(AcquisitionError::Shape)?;
+                    let by_name = network_id.is_none();
+                    self.networks
+                        .entry(id)
+                        .and_modify(|previous| *previous &= by_name)
+                        .or_insert(by_name);
+                }
             }
         }
+        if let Some(mounts) = available_reference(object.get("Mounts")) {
+            let entries = mounts.as_array().ok_or(AcquisitionError::Shape)?;
+            if entries.len() > MAX_COLLECTION_ITEMS {
+                return Err(AcquisitionError::Shape);
+            }
+            for mount in entries {
+                let mount = mount.as_object().ok_or(AcquisitionError::Shape)?;
+                if mount.get("Type").and_then(Value::as_str) == Some("volume") {
+                    let name = mount
+                        .get("Name")
+                        .and_then(Value::as_str)
+                        .and_then(|name| NativeId::new(name.to_owned()))
+                        .ok_or(AcquisitionError::Shape)?;
+                    self.volumes.insert(name);
+                }
+            }
+        }
+        Ok(())
     }
-    Ok(RelatedResources { networks, volumes })
 }
 
 fn inspect_identity(body: &[u8], key: &str, expected: &NativeId) -> Result<(), AcquisitionError> {
@@ -1139,6 +1177,42 @@ fn inspected_network_id(body: &[u8]) -> Result<NativeId, AcquisitionError> {
         .ok_or(AcquisitionError::Shape)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AcquisitionShape {
+    ContainerIdentity,
+    ContainerRelated,
+    NetworkRequest,
+    NetworkIdentity,
+    NetworkId,
+    DuplicateNetworkId,
+    DuplicateNoncanonicalNetworkId,
+    VolumeRequest,
+    VolumeIdentity,
+}
+
+fn observe_shape(
+    error: AcquisitionError,
+    detail: &mut Option<AcquisitionShape>,
+    shape: AcquisitionShape,
+) -> AcquisitionError {
+    if error == AcquisitionError::Shape {
+        *detail = Some(shape);
+    }
+    error
+}
+
+#[cfg(test)]
+pub(crate) fn acquire_with_shape_detail(
+    endpoint: &Endpoint,
+    selector: Selector,
+    limits: Limits,
+    cancelled: &AtomicBool,
+) -> Result<Capture, (AcquisitionError, Option<AcquisitionShape>)> {
+    let mut detail = None;
+    acquire_inner(endpoint, selector, limits, cancelled, &mut detail)
+        .map_err(|error| (error, detail))
+}
+
 /// Read a bounded inventory from one explicitly supplied Unix socket.
 ///
 /// The caller can cancel between I/O polls. Each completed exchange is protected
@@ -1149,6 +1223,16 @@ pub fn acquire(
     selector: Selector,
     limits: Limits,
     cancelled: &AtomicBool,
+) -> Result<Capture, AcquisitionError> {
+    acquire_inner(endpoint, selector, limits, cancelled, &mut None)
+}
+
+fn acquire_inner(
+    endpoint: &Endpoint,
+    selector: Selector,
+    limits: Limits,
+    cancelled: &AtomicBool,
+    detail: &mut Option<AcquisitionShape>,
 ) -> Result<Capture, AcquisitionError> {
     validate_selector(&selector, limits)?;
     let mut budget = Budget::new(limits)?;
@@ -1172,14 +1256,7 @@ pub fn acquire(
         cancelled,
     )?;
 
-    let reason = match &selector {
-        Selector::ContainerIds(_) => SelectionReason::ExactId,
-        Selector::NetworkIds(_) | Selector::VolumeNames(_) => SelectionReason::ExactId,
-        Selector::ContainerNames(_) => SelectionReason::ExactName,
-        Selector::NamePrefix(_) => SelectionReason::NamePrefix,
-        Selector::Label { .. } => SelectionReason::Label,
-        Selector::Discovery | Selector::AllContainers => SelectionReason::ExplicitAll,
-    };
+    let (root_kind, reason) = selector.root_binding();
     let containers = match &selector {
         Selector::ContainerIds(ids) => ids.clone(),
         Selector::NetworkIds(_) | Selector::VolumeNames(_) => Vec::new(),
@@ -1205,19 +1282,12 @@ pub fn acquire(
         .into_iter()
         .filter(|id| seen.insert(id.clone()))
         .collect();
-    let mut networks: HashMap<NativeId, bool> = match &selector {
-        Selector::NetworkIds(ids) => ids.iter().cloned().map(|id| (id, false)).collect(),
-        _ => HashMap::new(),
-    };
-    let mut volumes: HashSet<NativeId> = match &selector {
-        Selector::VolumeNames(names) => names.iter().cloned().collect(),
-        _ => HashSet::new(),
-    };
-    budget.record_selection(containers.len() + networks.len() + volumes.len())?;
+    let mut related = RelatedResources::for_selector(&selector);
+    budget.record_selection(containers.len() + related.networks.len() + related.volumes.len())?;
     let mut next_reference = 1_u64;
     let mut selected_roots = Vec::with_capacity(budget.counts().selected_resources);
     let mut network_name_fallbacks = HashSet::new();
-    let mut inspected_network_ids = HashSet::new();
+    let mut inspected_network_ids = HashMap::new();
     for id in containers {
         let reference = ResourceRef::new(next_reference);
         selected_roots.push(SelectedRoot {
@@ -1236,52 +1306,40 @@ pub fn acquire(
             Some(api),
             cancelled,
         )?;
-        inspect_identity(body.as_bytes(), "Id", &id)?;
-        let related = related_ids(body.as_bytes())?;
-        let mut new_networks = HashMap::new();
-        for (id, by_name) in related.networks {
-            if let Some(previous) = networks.get_mut(&id) {
-                *previous &= by_name;
-            } else {
-                new_networks
-                    .entry(id)
-                    .and_modify(|previous: &mut bool| *previous &= by_name)
-                    .or_insert(by_name);
-            }
-        }
-        let new_volumes: HashSet<_> = related
-            .volumes
-            .into_iter()
-            .filter(|id| !volumes.contains(id))
-            .collect();
-        let additional = new_networks
+        inspect_identity(body.as_bytes(), "Id", &id)
+            .map_err(|error| observe_shape(error, detail, AcquisitionShape::ContainerIdentity))?;
+        let container =
+            serde_json::from_slice(body.as_bytes()).map_err(|_| AcquisitionError::Shape)?;
+        related
+            .include_container(&container)
+            .map_err(|error| observe_shape(error, detail, AcquisitionShape::ContainerRelated))?;
+        let pending = related
+            .networks
             .len()
-            .checked_add(new_volumes.len())
+            .checked_add(related.volumes.len())
             .ok_or(AcquisitionError::Budget(LimitError::Expansions))?;
         let projected = budget
             .expansions
-            .checked_add(additional)
+            .checked_add(pending)
             .ok_or(AcquisitionError::Budget(LimitError::Expansions))?;
         if projected > budget.limits.max_expansions {
             return Err(AcquisitionError::Budget(LimitError::Expansions));
         }
-        networks.extend(new_networks);
-        volumes.extend(new_volumes);
     }
-    let mut networks: Vec<_> = networks.into_iter().collect();
+    let mut networks: Vec<_> = related.networks.into_iter().collect();
     networks.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
-    let mut volumes: Vec<_> = volumes.into_iter().collect();
+    let mut volumes: Vec<_> = related.volumes.into_iter().collect();
     volumes.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     for (id, by_name) in networks {
         let reference = ResourceRef::new(next_reference);
         if by_name {
             network_name_fallbacks.insert(reference);
         }
-        if matches!(&selector, Selector::NetworkIds(_)) {
+        if root_kind == RootKind::Network {
             selected_roots.push(SelectedRoot {
                 resource: reference,
                 kind: RootKind::Network,
-                reason: SelectionReason::ExactNetworkId,
+                reason,
             });
         }
         next_reference = next_reference
@@ -1294,19 +1352,40 @@ pub fn acquire(
             Some(reference),
             Some(api),
             cancelled,
-        )?;
-        inspect_identity(body.as_bytes(), if by_name { "Name" } else { "Id" }, &id)?;
-        if !inspected_network_ids.insert(inspected_network_id(body.as_bytes())?) {
-            return Err(AcquisitionError::Shape);
+        )
+        .map_err(|error| observe_shape(error, detail, AcquisitionShape::NetworkRequest))?;
+        inspect_identity(body.as_bytes(), if by_name { "Name" } else { "Id" }, &id)
+            .map_err(|error| observe_shape(error, detail, AcquisitionShape::NetworkIdentity))?;
+        let native_id = inspected_network_id(body.as_bytes())
+            .map_err(|error| observe_shape(error, detail, AcquisitionShape::NetworkId))?;
+        match inspected_network_ids.entry(native_id) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(());
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let id = entry.key().as_str();
+                *detail = Some(
+                    if id.len() == 64
+                        && id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                    {
+                        AcquisitionShape::DuplicateNetworkId
+                    } else {
+                        AcquisitionShape::DuplicateNoncanonicalNetworkId
+                    },
+                );
+                return Err(AcquisitionError::Shape);
+            }
         }
     }
     for id in volumes {
         let reference = ResourceRef::new(next_reference);
-        if matches!(&selector, Selector::VolumeNames(_)) {
+        if root_kind == RootKind::Volume {
             selected_roots.push(SelectedRoot {
                 resource: reference,
                 kind: RootKind::Volume,
-                reason: SelectionReason::ExactVolumeName,
+                reason,
             });
         }
         next_reference = next_reference
@@ -1319,8 +1398,10 @@ pub fn acquire(
             Some(reference),
             Some(api),
             cancelled,
-        )?;
-        inspect_identity(body.as_bytes(), "Name", &id)?;
+        )
+        .map_err(|error| observe_shape(error, detail, AcquisitionShape::VolumeRequest))?;
+        inspect_identity(body.as_bytes(), "Name", &id)
+            .map_err(|error| observe_shape(error, detail, AcquisitionShape::VolumeIdentity))?;
     }
     remaining(budget.started, budget.limits.max_elapsed, cancelled)?;
     let capture = budget
@@ -2096,6 +2177,46 @@ mod tests {
                 limits()
             ),
             Err(AcquisitionError::Selection)
+        );
+    }
+
+    #[test]
+    fn reference_collection_preserves_fallbacks_and_ignores_whole_redaction() {
+        let mut related = RelatedResources::default();
+        let protected = serde_json::json!({
+            "NetworkSettings":{"Networks":{"__docker_lens_redacted__":true}},
+            "Mounts":{"__docker_lens_redacted__":true}
+        });
+        related.include_container(&protected).unwrap();
+        assert!(related.networks.is_empty() && related.volumes.is_empty());
+
+        let fixture = serde_json::json!({
+            "NetworkSettings":{"Networks":{
+                "legacy":{},
+                "null-id":{"NetworkID":null},
+                "redacted-id":{"NetworkID":{"__docker_lens_redacted__":true}},
+                "bound":{"NetworkID":"native-network-id"}
+            }},
+            "Mounts":[{"Type":"volume","Name":"data"},{"Type":"volume","Name":"data"}]
+        });
+        related.include_container(&fixture).unwrap();
+        related.include_container(&fixture).unwrap();
+        let named = |name| NativeId::new(String::from(name)).unwrap();
+        assert_eq!(
+            related.networks,
+            HashMap::from([
+                (named("legacy"), true),
+                (named("null-id"), true),
+                (named("redacted-id"), true),
+                (named("native-network-id"), false),
+            ])
+        );
+        assert_eq!(related.volumes, HashSet::from([named("data")]));
+        assert_eq!(
+            RelatedResources::default().include_container(&serde_json::json!({
+                "NetworkSettings":{"Networks":{"malformed":{"NetworkID":42}}}
+            })),
+            Err(AcquisitionError::Shape)
         );
     }
 }

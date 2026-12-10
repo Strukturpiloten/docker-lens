@@ -42,10 +42,11 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
         return self.run_emit(version, lane=lane, mode=mode, image=image,
                              package="20.10.5+dfsg1-1+deb11u2" if debian else "",
                              identity=identity, port_probes=probes,
-                             port_proof_override=proof_override)
+                             port_proof_override=proof_override,
+                             data_only=probes is not None or proof_override is not None)
 
-    def expected_groups(self, identity_version, ipv6=True):
-        groups = {**legacy.EXPECTED_RAW_SHAPES, **PORT_GROUPS}
+    def expected_groups(self, lane, identity_version, ipv6=True):
+        groups = {**legacy.EXPECTED_RAW_SHAPES, **PORT_GROUPS, **legacy.expected_lifecycle_shapes(lane)}
         if not ipv6:
             del groups["PortHostIpv6"]
         if identity_version == 2:
@@ -55,12 +56,9 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
 
     def assert_groups(self, destination, identity_version, ipv6=True):
         record = json.loads(destination.read_text(encoding="utf-8"))
-        expected = self.expected_groups(identity_version, ipv6)
+        expected = self.expected_groups(record["lane"], identity_version, ipv6)
         self.assertEqual(record["admitted_shapes"], expected)
         self.assertEqual(record["capability_outcome"], {name: "available" for name in expected})
-        self.assertEqual(len(expected), (31 if identity_version == 2 else 29) - (not ipv6))
-        self.assertEqual(sum(map(len, expected.values())),
-                         (49 if identity_version == 2 else 47) - (0 if ipv6 else 2))
         self.assertEqual("identity_contract" in record, identity_version == 2)
         self.assertEqual("identity_cases" in record, identity_version == 2)
         for private in (legacy.RUN_ID, "dl-identity-", "configured_user", "cleanup"):
@@ -68,10 +66,10 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
         return record
 
     def assert_rejected(self, result, destination):
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertFalse(destination.exists())
         self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr.strip(), "native evidence rejected")
+        self.assertEqual(result.stderr, "native evidence rejected\n")
 
     def test_observed_port_groups_are_exact_for_every_lane_and_both_identity_versions(self):
         for lane in LANES:
@@ -79,6 +77,7 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
                 with self.subTest(lane=lane, identity_version=identity_version):
                     result, destination = self.emit_lane(lane, identity_version)
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((result.stdout, result.stderr), ("", ""))
                     record = self.assert_groups(destination, identity_version)
                     self.assertEqual(record["port_probes"], [
                         {"shape": shape, "outcome": "observed"} for shape in legacy.PORT_SHAPES
@@ -98,6 +97,7 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
                                       ]}
                             result, destination = self.emit_lane(lane, identity_version, probes)
                             self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertEqual((result.stdout, result.stderr), ("", ""))
                             record = self.assert_groups(destination, identity_version, ipv6=False)
                             self.assertEqual(record["port_probes"], [
                                 {"shape": s, "outcome": "expected_negative", "reason": reason}
@@ -172,18 +172,21 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
             self.assertIsNotNone(match, capability)
             self.assertEqual(re.findall(r"Self::(\w+)", match.group(1)), expected)
         self.assertEqual(len(legacy.SHAPES), 10)
-        self.assertEqual(len(legacy.EXPECTED_RAW_SHAPES), 24)
         catalogue = (legacy.ROOT / "src/reviewed_catalog.rs").read_text(encoding="utf-8")
         capabilities = catalogue.split("const REVIEWED_CAPABILITIES:", 1)[1].split("];", 1)[0]
         shapes = catalogue.split("const REVIEWED_SHAPES:", 1)[1].split("];", 1)[0]
         common_names = re.findall(r"Capability::(\w+)", capabilities)
         common_shapes = re.findall(r"NativeCapabilityShape::(\w+)", shapes)
-        # The reviewed StopSignal singleton extends the catalogue, not the
-        # independently authored port groups or Debian IPv6 boundary.
-        self.assertEqual(len(common_names), 30)
-        self.assertEqual(len(common_shapes), 47)
+        # Reviewed StopSignal and guarded CommandClear extend the catalogue,
+        # not the independently authored port groups or Debian IPv6 boundary.
+        self.assertEqual(len(common_names), 31)
+        self.assertEqual(len(common_shapes), 48)
         self.assertEqual(common_names.count("StopSignal"), 1)
         self.assertEqual(common_shapes.count("StopSignal"), 1)
+        self.assertEqual(common_names.count("CommandClear"), 1)
+        self.assertEqual(common_shapes.count("ClearCommand"), 1)
+        self.assertNotIn("EntrypointClear", common_names)
+        self.assertNotIn("ClearEntrypoint", common_shapes)
         self.assertEqual(set(PORT_GROUPS) - set(common_names), {"PortHostIpv6"})
         self.assertNotIn("FixedIpv6HostPort", common_shapes)
         self.assertNotIn("EphemeralIpv6HostPort", common_shapes)
@@ -194,10 +197,14 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
         upstream_shapes = catalogue.split("const UPSTREAM_SHAPES:", 1)[1].split("];", 1)[0]
         upstream_names = re.findall(r"Capability::(\w+)", upstream)
         upstream_shape_names = re.findall(r"NativeCapabilityShape::(\w+)", upstream_shapes)
-        self.assertEqual(len(upstream_names), 31)
-        self.assertEqual(len(upstream_shape_names), 49)
+        self.assertEqual(len(upstream_names), 32)
+        self.assertEqual(len(upstream_shape_names), 50)
         self.assertEqual(upstream_names.count("StopSignal"), 1)
         self.assertEqual(upstream_shape_names.count("StopSignal"), 1)
+        self.assertEqual(upstream_names.count("CommandClear"), 1)
+        self.assertEqual(upstream_shape_names.count("ClearCommand"), 1)
+        self.assertNotIn("EntrypointClear", upstream_names)
+        self.assertNotIn("ClearEntrypoint", upstream_shape_names)
         self.assertEqual(set(upstream_names), set(common_names) | {"PortHostIpv6"})
         self.assertEqual(set(upstream_shape_names), set(common_shapes) | set(PORT_GROUPS["PortHostIpv6"]))
 
