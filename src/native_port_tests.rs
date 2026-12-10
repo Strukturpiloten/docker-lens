@@ -410,9 +410,13 @@ impl NativeRun {
             remaining > if cleanup { 1 } else { 40 },
             "shared native port deadline/reserve"
         );
-        let mut command = Command::new(if elevated { "sudo" } else { "timeout" });
+        let mut command = Command::new(if elevated {
+            "sudo"
+        } else {
+            crate::native_outer_test_command::timeout_program()
+        });
         if elevated {
-            command.args(["-n", "timeout"]);
+            command.args(["-n", crate::native_outer_test_command::timeout_program()]);
         }
         command.args([
             "--signal=TERM",
@@ -889,10 +893,10 @@ impl NativeRun {
             self.uncertain_mutation.set(true);
         }
         let mut command = self.timer(false, Self::elevated(), 16);
+        command.args(crate::native_outer_test_command::prefix());
         command.args([
-            "podman",
             "exec",
-            &required("NATIVE_OUTER_CONTAINER"),
+            &required("NATIVE_OUTER_CONTAINER_ID"),
             "docker",
             "-H",
             "unix:///dockerlens-native/docker.sock",
@@ -1255,7 +1259,7 @@ impl NativeRun {
             } else {
                 effective == 0
             },
-            "exact-one dockerd effective UID corroborates mode"
+            "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=mode_mismatch count=one uid=numeric"
         );
         let elapsed = self
             .remaining()
@@ -1307,59 +1311,102 @@ impl NativeRun {
     }
 
     fn dockerd_effective_uid(&self) -> u32 {
-        // Same independent process oracle as the existing native target proof,
-        // under this test's privilege-aware shared timer/output budget.
+        // Count living dockerd processes in the owned guest under this test's
+        // existing timer and capture budget.
         let mut command = self.timer(false, Self::elevated(), 15);
+        let observe = self.lane == "debian11-rootless" && self.mode == DaemonMode::Rootless;
+        command.args(crate::native_outer_test_command::prefix());
         command.args([
-            "podman",
             "exec",
-            &required("NATIVE_OUTER_CONTAINER"),
+            &required("NATIVE_OUTER_CONTAINER_ID"),
             "sh",
             "-ec",
-            r#"count=0; effective=
-for status in /proc/[0-9]*/status; do
-  [ -f "$status" ] || continue
-  IFS= read -r comm < "${status%/status}/comm" || continue
-  [ "$comm" = dockerd ] || continue
-  count=$((count + 1))
-  while read -r key real uid saved filesystem; do
-    if [ "$key" = Uid: ]; then effective=$uid; break; fi
-  done < "$status"
-done
-printf '%s:%s\n' "$count" "$effective""#,
+            include_str!("native_dockerd_uid_scan.sh"),
         ]);
+        if observe {
+            command.args(["dockerd-uid", "port-observe-v2"]);
+        }
         let output = self.capture(&mut command, None, NATIVE_CLI_STREAM_LIMIT);
-        assert!(
-            output.status.success(),
-            "completed inner dockerd UID oracle"
-        );
-        let text = std::str::from_utf8(&output.stdout)
-            .unwrap_or_else(|_| panic!("private dockerd UID UTF-8"));
-        let (count, effective) = text
-            .trim_end_matches('\n')
-            .split_once(':')
-            .unwrap_or_else(|| panic!("closed dockerd UID framing"));
-        assert!(
-            count == "1"
-                && !effective.is_empty()
-                && effective.bytes().all(|value| value.is_ascii_digit()),
-            "exactly-one numeric dockerd UID"
-        );
-        effective
-            .parse()
-            .unwrap_or_else(|_| panic!("bounded dockerd UID"))
+        if !output.status.success() {
+            panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=child_failure");
+        }
+        Self::parse_dockerd_effective_uid(&output.stdout, observe)
+    }
+
+    fn parse_dockerd_effective_uid(stdout: &[u8], observe: bool) -> u32 {
+        fn malformed() -> ! {
+            panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=malformed");
+        }
+        let mut lines = stdout.splitn(2, |&byte| byte == b'\n');
+        let Some((primary, remainder)) = lines.next().zip(lines.next()) else {
+            malformed();
+        };
+        let row = std::str::from_utf8(primary).ok();
+        let Some((count, uid)) = row.and_then(|row| row.split_once(':')) else {
+            malformed();
+        };
+        let exact_count = match count {
+            "0" if uid.is_empty() => 0,
+            "1" => 1,
+            count if !count.starts_with('0') && count.bytes().all(|byte| byte.is_ascii_digit()) => {
+                match count.parse::<u32>() {
+                    Ok(value @ 2..) => value,
+                    _ => malformed(),
+                }
+            }
+            _ => malformed(),
+        };
+        let count = match exact_count {
+            0 => "zero",
+            1 => "one",
+            _ => "multiple",
+        };
+        let uid_field = if uid.is_empty() {
+            "missing"
+        } else if uid.bytes().all(|byte| byte.is_ascii_digit()) {
+            "numeric"
+        } else if uid
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b':')
+        {
+            "nonnumeric"
+        } else {
+            malformed()
+        };
+        let effective_uid = uid.parse::<u32>();
+        let suffix = if remainder.is_empty() {
+            ""
+        } else if observe && count == "multiple" {
+            port_daemon_scan_suffix(
+                remainder,
+                exact_count,
+                uid_field == "numeric" && effective_uid.is_ok(),
+            )
+            .unwrap_or_default()
+        } else {
+            malformed();
+        };
+        match (count, uid_field, effective_uid) {
+            ("one", "numeric", Ok(effective)) => effective,
+            _ => panic!(
+                "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count={count} uid={uid_field}{suffix}"
+            ),
+        }
     }
 
     fn namespace_probe(&self, mode: &str, argument: Option<&str>) -> std::process::Output {
         require_namespace_probe_mode(mode);
         let mut command = self.timer(false, Self::elevated(), 16);
         let outer = format!("dl-native-{}", self.run_id);
+        command.args(crate::native_outer_test_command::context_env());
         command.args([
             "python3",
             concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/native-net-probe.py"),
-            mode,
-            &outer,
         ]);
+        // Reuse the canonical builder's checked explicit engine/directory suffix.
+        let selected = crate::native_outer_test_command::prefix();
+        command.args(&selected[selected.len() - 4..]);
+        command.args([mode, &outer]);
         if mode != "identity" {
             command.arg(
                 self.outer_identity
@@ -2096,6 +2143,205 @@ const EXPECTED_SHAPES: [&str; 8] = [
     "ExposedOnlyPort",
     "EphemeralHostPort",
 ];
+
+fn port_daemon_scan_suffix(row: &[u8], exact_count: u32, usable_uid: bool) -> Option<&str> {
+    // At most eight prefiltered rows can contribute. Complete and
+    // incomplete counted rows are disjoint.
+    if !(2..=8).contains(&exact_count) {
+        return None;
+    }
+    let row = std::str::from_utf8(row).ok()?.strip_suffix('\n')?;
+    if let Some(identity) = row.strip_prefix("P2 complete=many incomplete=0 race=0 relation=") {
+        let (relation, rest) = identity.split_once(" lifetime=")?;
+        let lifetime = rest.strip_suffix(" peer=unavailable")?;
+        if usable_uid
+            && matches!(
+                (relation, lifetime),
+                ("direct" | "none" | "unavailable", "stable")
+                    | ("unavailable", "changed" | "unavailable")
+            )
+        {
+            return row.strip_prefix("P2");
+        }
+        return None;
+    }
+    let suffix = row.strip_prefix("P1")?;
+    let mut fields = suffix.strip_prefix(' ')?.split(' ');
+    let complete = fields.next()?;
+    let incomplete = fields.next()?;
+    let race = fields.next()?;
+    if fields.next().is_some()
+        || !matches!(complete, "complete=0" | "complete=1" | "complete=many")
+        || !matches!(incomplete, "incomplete=0" | "incomplete=1")
+        || !matches!(race, "race=0" | "race=1")
+        || (complete != "complete=many" && incomplete == "incomplete=0" && race == "race=0")
+        || (incomplete == "incomplete=0" && !usable_uid)
+        || (exact_count == 2 && complete == "complete=many" && incomplete == "incomplete=1")
+    {
+        return None;
+    }
+    Some(suffix)
+}
+
+#[test]
+fn port_daemon_identity_suffix_requires_complete_numeric_refusal() {
+    let matching =
+        b"P2 complete=many incomplete=0 race=0 relation=direct lifetime=stable peer=unavailable\n";
+    let projected =
+        port_daemon_scan_suffix(matching, 2, true).expect("bounded identity categories");
+    assert_eq!(
+        projected,
+        " complete=many incomplete=0 race=0 relation=direct lifetime=stable peer=unavailable"
+    );
+    for (count, usable) in [(0, true), (1, true), (9, true), (2, false)] {
+        assert_eq!(port_daemon_scan_suffix(matching, count, usable), None);
+    }
+    let record = std::str::from_utf8(matching).unwrap();
+    for (old, new) in [
+        ("complete=many", "complete=1"),
+        ("incomplete=0", "incomplete=1"),
+        ("race=0", "race=1"),
+        ("lifetime=stable", "lifetime=changed"),
+        ("lifetime=stable", "lifetime=unavailable"),
+        ("peer=unavailable", "peer=matched"),
+        ("peer=unavailable", "peer=unavailable pid=9876543"),
+    ] {
+        let edited = record.replace(old, new);
+        assert_eq!(port_daemon_scan_suffix(edited.as_bytes(), 2, true), None);
+    }
+    let sparse = record
+        .replace("relation=direct", "relation=unavailable")
+        .replace("lifetime=stable", "lifetime=changed");
+    assert!(port_daemon_scan_suffix(sparse.as_bytes(), 2, true).is_some());
+    let mut reply = b"2:4294967296\n".to_vec();
+    reply.extend(matching);
+    let thrown = std::panic::catch_unwind(|| NativeRun::parse_dockerd_effective_uid(&reply, true))
+        .expect_err("multiple results must still refuse");
+    let message = thrown.downcast_ref::<String>().unwrap();
+    assert!(message.ends_with("outcome=rejected count=multiple uid=numeric"));
+    assert!(!message.contains("4294967296"));
+}
+
+#[test]
+fn port_daemon_uid_reply_preserves_refusal_and_private_data() {
+    for observe in [false, true] {
+        assert_eq!(
+            NativeRun::parse_dockerd_effective_uid(b"1:1234\n", observe),
+            1234
+        );
+    }
+
+    let diagnostic = "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=";
+    for (reply, observe, expected) in [
+        (
+            &b"2:1234\n"[..],
+            false,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=1 incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=1 incomplete=1 race=0",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=1 race=1\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"3:1234\nP1 complete=many incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=many incomplete=1 race=0",
+        ),
+        (
+            b"8:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=many incomplete=0 race=0",
+        ),
+        (
+            b"9:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"4294967295:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=1 incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=0 race=0\n\xffprivate",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:4294967296\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:4294967296\nP1 complete=many incomplete=0 race=1\n",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (
+            b"2:4294967296\nP1 complete=1 incomplete=1 race=0\n",
+            true,
+            "rejected count=multiple uid=numeric complete=1 incomplete=1 race=0",
+        ),
+        (
+            b"2:\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=missing",
+        ),
+        (
+            b"2:private\nP1 complete=1 incomplete=0 race=1\n",
+            true,
+            "rejected count=multiple uid=nonnumeric",
+        ),
+        (
+            b"2:+1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "rejected count=multiple uid=nonnumeric",
+        ),
+        (
+            b"2:1234\nP1 complete=many incomplete=0 race=0\n",
+            false,
+            "malformed",
+        ),
+        (
+            b"1:1234\nP1 complete=many incomplete=0 race=0\n",
+            true,
+            "malformed",
+        ),
+        (b"2:1234", true, "malformed"),
+        (
+            b"2:1234\nP1 private",
+            true,
+            "rejected count=multiple uid=numeric",
+        ),
+        (b"2:\xff\n", true, "malformed"),
+        (b"1:4294967296\n", true, "rejected count=one uid=numeric"),
+    ] {
+        let failure =
+            std::panic::catch_unwind(|| NativeRun::parse_dockerd_effective_uid(reply, observe))
+                .expect_err("ambiguous or malformed UID evidence must fail closed");
+        let payload = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some(format!("{diagnostic}{expected}").as_str()));
+    }
+}
 
 const NATIVE_CLI_STREAM_LIMIT: usize = 8192;
 const NAMESPACE_PROBE_MODES: &[&str] = &[

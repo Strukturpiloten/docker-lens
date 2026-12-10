@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "purpose": "publication-maintenance-only",
+  "native_admission": false,
+  "source_repository": "Strukturpiloten/containers",
+  "source_revision": "c28f4d2ff81deca072ac224664ef9039b940a145",
+  "run_id": "47102367353",
+  "run_attempt": "1",
+  "verified_on": "2026-12-03",
+  "verification": "immutable release and maintenance asset, native manifests and configs, runtime and scan receipts, verified index provenance and architecture SBOMs, digest-checked packaged files",
+  "images": [
+    {
+      "lane": "debian11-rootless",
+      "image": "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless",
+      "tag": "v1.0.0",
+      "index_digest": "sha256:465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4",
+      "architecture_digests": {
+        "amd64": "sha256:26a981bddb3cc46716e3cc7c4bcff86d341e8f92746ec20720d76f6b362072db",
+        "arm64": "sha256:af7f5aa2e4dda51eaaf63f2e116bd81bfb0708af51979aacfc49d676bed4f58f"
+      },
+      "config_digests": {
+        "amd64": "sha256:602565181ffdc4d5fb82335f2caba72f8ec0d8dcaaaf4e717089e0fcd0cd1b09",
+        "arm64": "sha256:c8993f15b864c3d87fe9a0f40678c0085f54ada725e6f46f77ba119606c44bad"
+      },
+      "release_result_artifact_id": "15716552247",
+      "release_result_artifact_name": "docker-debian-11-conformance-rootless-release-result",
+      "release_result_artifact_digest": "sha256:ce1531dac5f3e1539256e8b611327711e4187ce8fbc9eef30cae2c0c1b399e32",
+      "extracted_receipt_sha256": "28ad9f58d91ad76e362f3d4f205ddee7c268f16e6ed521229c7aad04ffcb01da",
+      "version_release_tag": "docker-debian-11-conformance-rootless/v1.0.0",
+      "maintenance_evidence": {
+        "release_tag": "docker-debian-11-conformance-rootless/maintenance/47102367353-1",
+        "release_id": "467696724",
+        "asset_name": "maintenance-evidence-sha256-465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4-47102367353-1.json",
+        "asset_id": "827049226",
+        "asset_digest": "sha256:fa9dc1b0df69a22456789cdd90a4cb8208603e3d3fec2feff3e2d603c040946f"
+      },
+      "packaged_files": {
+        "/etc/strukturpiloten/docker/daemon.json": {
+          "sha256": "sha256:72041117e9b2ca00740ac1678f028d92d9a39d7a6f0b62cc79692f9f222133c2",
+          "mode": "0644",
+          "uid": 0,
+          "gid": 0
+        },
+        "/etc/systemd/user/docker.service.d/debian11.conf": {
+          "sha256": "sha256:0574c1e6a02497e9d61940337dd7eebabad94bff4a6623451c53d3d7287fe7a5",
+          "mode": "0644",
+          "uid": 0,
+          "gid": 0
+        },
+        "/home/docker/.config/systemd/user/docker.service": {
+          "sha256": "sha256:d8b85e704c342f4f359a598490ed5dc91858a69ff2f4afbf335c3ddc21db1ae1",
+          "mode": "0644",
+          "uid": 1000,
+          "gid": 1000
+        }
+      }
+    }
+  ]
+}
