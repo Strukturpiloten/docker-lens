@@ -15,7 +15,7 @@ impl ObservationId {
     /// Allocate an opaque identity without reusing one within this process.
     pub fn fresh() -> Result<Self, ObservationIdError> {
         NEXT_OBSERVATION_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
             })
             .map(Self)
