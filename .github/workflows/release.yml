@@ -67,7 +67,7 @@ jobs:
         with:
           repository: Strukturpiloten/boxferry
           # renovate: datasource=github-digest depName=Strukturpiloten/boxferry currentValue=automation-v1
-          ref: d5be62e0844595ad1fd78dfcd8f671ce5197a6f5
+          ref: 3dfd46227d7b1bbaef260a35506e52cb6060f1ef
           path: _automation
           persist-credentials: false
       - name: Install locked shared tooling
@@ -77,7 +77,7 @@ jobs:
         uses: ./_automation/.github/actions/shared-crate-publish
         with:
           candidate-sha: ${{ inputs.expected_sha }}
-          automation-sha: d5be62e0844595ad1fd78dfcd8f671ce5197a6f5
+          automation-sha: 3dfd46227d7b1bbaef260a35506e52cb6060f1ef
           release-config: ${{ github.workspace }}/source/scripts/release-policy.json
           package: docker-lens
           validation-sha: ${{ needs.validation.outputs.candidate_sha }}
