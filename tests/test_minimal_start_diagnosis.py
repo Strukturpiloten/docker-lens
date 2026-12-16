@@ -8,17 +8,19 @@ import time
 import unittest
 from pathlib import Path
 
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_SCRIPT = (ROOT / "scripts/native-conformance.sh").read_text()
 START = NATIVE_SCRIPT.index("# Docker CLI errors may contain authored values.")
-END = NATIVE_SCRIPT.index("network_id=$(timeout 30", START)
+END = NATIVE_SCRIPT.index('network_id=$("$script_dir/native_gnu_timeout.py" 30', START)
 PROBE = NATIVE_SCRIPT[START:END]
 PRESENCE_HELPER = NATIVE_SCRIPT[NATIVE_SCRIPT.index("native_presence() {"):
                                NATIVE_SCRIPT.index("cleanup_remove() {")]
 
 
-class MinimalStartDiagnosisTests(unittest.TestCase):
+class MinimalStartDiagnosisTests(OrderedCaseTest):
     def run_probe(
         self,
         error: str,
@@ -261,17 +263,22 @@ esac
             ("runc: too many open files", "file_descriptors"),
         )
         secret = "synthetic-private-value-never-print"
-        for detail, category in symptoms:
-            with self.subTest(category=category, detail=detail):
-                result, created, removed, _ = self.run_probe(
-                    f"OCI runtime create failed: {detail} {secret}"
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(created, ["none", "bridge"])
-                self.assertEqual(removed, ["none", "bridge"])
-                self.assertIn(f"none_start_{category}", result.stderr)
-                self.assertIn("bridge_start_ok", result.stderr)
-                self.assertNotIn(secret, result.stdout + result.stderr)
+        def invoke(case):
+            detail, _ = case
+            # Each worker owns its fixture directory and mutable observation fields.
+            isolated = type(self)("test_fixed_oci_symptoms_are_distinct_and_private")
+            return isolated.run_probe(f"OCI runtime create failed: {detail} {secret}")
+
+        with ordered_case_calls(self, symptoms, invoke) as cases:
+            for (detail, category), evaluate in cases:
+                with self.subTest(category=category, detail=detail):
+                    result, created, removed, _ = evaluate()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(created, ["none", "bridge"])
+                    self.assertEqual(removed, ["none", "bridge"])
+                    self.assertIn(f"none_start_{category}", result.stderr)
+                    self.assertIn("bridge_start_ok", result.stderr)
+                    self.assertNotIn(secret, result.stdout + result.stderr)
 
     def test_state_error_reports_fixed_oci_symptom_after_generic_cli_error(self) -> None:
         secret = "private-state-detail-never-print"
