@@ -1,15 +1,19 @@
-"""Prepared closed tmpfs-effect-v1 reader; no runtime calls or admission."""
+"""Closed tmpfs-effect-v2 reader; no runtime calls or admission."""
 
 import json
 import os
+from pathlib import Path
 import re
 import stat
+import sys
 
-CONTRACT = "tmpfs-effect-v1"
-FILENAME = "tmpfs-effect-v1.json"
-COVERAGE = "explicit_1MiB_0700_and_2MiB_0750_rw_ro_only"
+CONTRACT = "tmpfs-effect-v2"
+FILENAME = "tmpfs-effect-v2.json"
+COVERAGE = "explicit_1MiB_0700_and_2MiB_0750_plus_omitted_size_only_mode_only_rw_ro"
 CASES = ((1048576, 0o700, False), (1048576, 0o700, True),
          (2097152, 0o750, False), (2097152, 0o750, True))
+PARTIAL = (("/dl-tmpfs-default", None, None), ("/dl-tmpfs-size", 1048576, None))
+MODE_ONLY = (("/dl-tmpfs-mode", None, 0o750),)
 LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -83,6 +87,31 @@ def context(value):
         exact(outer[key], expected)
 
 
+def validate_mount(item, specification, read_only):
+    target, size, mode = specification
+    exact(item["configuration"], {"type": "tmpfs", "target": target,
+          "size_bytes": size, "mode": mode, "read_only": read_only})
+    effect = item["effect"]
+    fields(effect, "filesystem capacity_bytes mode mount_access write_outcome saturation_bytes")
+    actual_size, actual_mode = effect["capacity_bytes"], effect["mode"]
+    require(type(actual_size) is int and 0 < actual_size <= 2**63 - 1)
+    require(type(actual_mode) is int and 0 <= actual_mode <= 0o7777)
+    if size is not None:
+        exact(actual_size, size)
+    if mode is not None:
+        exact(actual_mode, mode)
+    if read_only:
+        outcome, saturation = "refused", 0
+    elif size is not None:
+        outcome, saturation = "written_then_enospc", size
+    else:
+        outcome, saturation = "written", None
+    exact(effect["filesystem"], "tmpfs")
+    exact(effect["mount_access"], "ro" if read_only else "rw")
+    exact(effect["write_outcome"], outcome)
+    exact(effect["saturation_bytes"], saturation)
+
+
 def validate(proof, expected_context):
     """Expected context MUST come independently from the trusted harness.
 
@@ -91,7 +120,7 @@ def validate(proof, expected_context):
     """
     context(expected_context)
     fields(proof, "schema_version contract admission context apis borrowed_image cases limits coverage cleanup")
-    exact(proof["schema_version"], 1)
+    exact(proof["schema_version"], 2)
     exact(proof["contract"], CONTRACT)
     exact(proof["admission"], "unadmitted")
     context(proof["context"])
@@ -114,21 +143,25 @@ def validate(proof, expected_context):
         for key, expected in (("size_bytes", size), ("mode", mode), ("read_only", read_only)):
             exact(case[key], expected)
         require(type(case["containers"]) is list and len(case["containers"]) == 2)
+        partial_specs = PARTIAL if number < 2 else MODE_ONLY
         for role_number, role in enumerate(("oracle", "rendered")):
             item = case["containers"][role_number]
-            fields(item, "role id name owner image_id configuration effect")
+            fields(item, "role id name owner image_id configuration effect partial")
             exact(item["role"], role)
             require(hexadecimal(item["id"]) and item["id"] not in seen)
             seen.add(item["id"])
             exact(item["name"], f"dl-tmpfs-{expected_context['run_id']}-{2 * number + role_number}")
             exact(item["owner"], expected_context["run_id"])
             exact(item["image_id"], borrowed["id"])
-            exact(item["configuration"], {"type": "tmpfs", "target": "/dl-tmpfs",
-                  "size_bytes": size, "mode": mode, "read_only": read_only})
-            exact(item["effect"], {"filesystem": "tmpfs", "capacity_bytes": size,
-                  "mode": mode, "mount_access": "ro" if read_only else "rw",
-                  "write_outcome": "refused" if read_only else "written_then_enospc",
-                  "saturation_bytes": 0 if read_only else size})
+            validate_mount(item, ("/dl-tmpfs", size, mode), read_only)
+            partial = item["partial"]
+            require(type(partial) is list and len(partial) == len(partial_specs))
+            for mount, specification in zip(partial, partial_specs):
+                fields(mount, "configuration effect")
+                validate_mount(mount, specification, read_only)
+        # Compare actual defaults across roles after independently validating
+        # each closed observation. Never promote defaults into authored options.
+        exact(case["containers"][0]["partial"], case["containers"][1]["partial"])
     return {"contract": CONTRACT, "admission": "unadmitted", "coverage": COVERAGE}
 
 
@@ -151,7 +184,7 @@ def read_proof(path):
     """Read a bounded owner-private regular file, never a symlink or hardlink.
 
     Caller supplies an already authenticated private directory, not an arbitrary
-    path from the proof. No CLI/runtime/emitter registration is provided here.
+    path from the proof. The CLI supplies the independent harness context.
     """
     descriptor = directory_fd = None
     try:
@@ -186,3 +219,17 @@ def read_proof(path):
             os.close(descriptor)
         if directory_fd is not None:
             os.close(directory_fd)
+
+
+if __name__ == "__main__":
+    from native_network_rich_proof import harness_context
+
+    try:
+        if len(sys.argv) != 13 or re.fullmatch(r"0|[1-9][0-9]{0,9}", sys.argv[-1]) is None:
+            require(False)
+        directory = Path(sys.argv[1])
+        expected = harness_context(directory, *sys.argv[2:-1])
+        expected["daemon_uid"] = int(sys.argv[-1])
+        validate(read_proof(directory / FILENAME), expected)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raise SystemExit("invalid private tmpfs effect proof") from None
