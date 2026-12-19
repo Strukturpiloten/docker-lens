@@ -9,6 +9,7 @@ import subprocess
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -175,6 +176,10 @@ def materialize_artifact(capture, candidate):
     artifact = capture / "socket/pids-worker"
     artifact.mkdir(parents=True, mode=0o700)
     manifest = artifact_fixture(candidate)
+    with (ROOT / "rust-toolchain.toml").open("rb") as source:
+        channel = tomllib.load(source)["toolchain"]["channel"]
+    manifest["toolchain"] = channel
+    manifest["compiler"]["release"] = channel
     binary = bytearray(65537)
     struct.pack_into("<16sHHIQQQIHHHHHH", binary, 0, b"\x7fELF\x02\x01\x01" + b"\0" * 9,
                      2, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)

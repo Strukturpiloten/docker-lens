@@ -44,8 +44,9 @@ The Action pin has its own ordinary 72-hour Renovate rule; it does not have to m
 the producer's setup-node Action pin.
 
 Local setup accepts only the exact CI or Dev Container Node versions from that same
-immutable source. These two reviewed contexts currently differ; a semver-compatible
-ambient version is not an extra fallback. Query the hosted requirement without Node:
+immutable source. These independently selected contexts may differ and currently
+both select Node 24.22.1. A semver-compatible ambient version is not an extra
+fallback. Query the hosted requirement without Node:
 
 ```console
 python3 scripts/validation-plan.py run --task node-toolchain

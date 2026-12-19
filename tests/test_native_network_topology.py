@@ -300,7 +300,7 @@ class ParserTests(unittest.TestCase):
 
 
 class PreflightTests(unittest.TestCase):
-    def sample(self, bad_route=False, peer_swap=False, dead=False, malformed=None, capture_failure=None, diagnostic_io_failure=False, diagnostic_override=None, observation=None, parser_failure=None):
+    def sample(self, bad_route=False, peer_swap=False, dead=False, malformed=None, capture_failure=None, diagnostic_io_failure=False, diagnostic_override=None, observation=None, parser_failure=None, environment=HOSTED):
         from native_outer_diagnostic_capture import CaptureOutcome
         import native_outer_diagnostic_capture as capture_module
         calls = []
@@ -376,7 +376,7 @@ class PreflightTests(unittest.TestCase):
             return original_stat(path, *args, **kwargs)
         peers = [peer, peer | ({"daemon_starttime": 12} if peer_swap else {})]
         parse_addresses, parse_routes = TOPO.host_addresses, TOPO.host_routes
-        with patch.dict(os.environ, HOSTED, clear=True), patch.object(TOPO.os, "geteuid", return_value=0), \
+        with patch.dict(os.environ, environment, clear=True), patch.object(TOPO.os, "geteuid", return_value=0), \
                 patch.object(TOPO, "trusted_tool", side_effect=lambda path, *args: (path, (1, 2), "f" * 64)), \
                 patch.object(capture_module, "CaptureContext", FakeCapture), \
                 patch.object(TOPO.os, "pidfd_open", return_value=100), \
@@ -451,6 +451,25 @@ class PreflightTests(unittest.TestCase):
         self.sample(bad_route=True)
         self.sample(peer_swap=True)
         self.sample(dead=True)
+
+    def test_release_caller_requires_main_dispatch_before_network_preflight(self):
+        release = HOSTED | {"GITHUB_WORKFLOW_REF":
+                            "Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main"}
+        self.sample(environment=release)
+        for update in (
+            {"GITHUB_EVENT_NAME": "push"},
+            {"GITHUB_EVENT_NAME": "workflow_call"},
+            {"GITHUB_EVENT_NAME": "pull_request"},
+            {"GITHUB_REF": "refs/tags/main"},
+            {"GITHUB_REPOSITORY": "fork/docker-lens"},
+            {"RUNNER_ENVIRONMENT": "self-hosted"},
+            {"GITHUB_WORKFLOW_REF": release["GITHUB_WORKFLOW_REF"].replace("release", "other")},
+        ):
+            with self.subTest(update=update), patch.dict(os.environ, release | update, clear=True), \
+                    patch.object(TOPO, "trusted_tool") as tool, redirect_stderr(io.StringIO()):
+                with self.assertRaises(TOPO.Refused):
+                    TOPO.preflight("test", CANDIDATE, lambda *_: {})
+                tool.assert_not_called()
 
     def test_unknown_hosted_context_refuses_before_tools(self):
         for key in HOSTED:

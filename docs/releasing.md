@@ -38,12 +38,14 @@ cargo publish --dry-run --locked --package docker-lens
 gh workflow run release-validation.yml --ref main -f "expected_sha=$candidate_sha"
 ```
 
-Inspect the package listing for the declared boundaries in `Cargo.toml`. The
-standalone workflow validates the same complete gate used by the Release caller.
-It requires four independent native lanes, the published API baseline, shared
-dependencies and a final current-main recheck. Failed, absent, skipped, cancelled
-or mismatched prerequisites block the gate. Development API results cannot
-substitute for the published baseline.
+Inspect the package listing for the declared boundaries in `Cargo.toml`.
+Dispatching `release-validation.yml` on main runs the exact-candidate gate
+directly. Dispatching `release.yml` on main runs the same gate through its
+same-commit call to `release-validation.yml`. Both require four independent
+native lanes, the published API baseline, shared dependencies and a final
+current-main recheck. Failed, absent, skipped, cancelled or mismatched
+prerequisites block the gate. Development API results cannot substitute for the
+published baseline.
 
 ## Set up crates.io Trusted Publishing
 

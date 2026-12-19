@@ -1,4 +1,4 @@
-"""Original selector-26 attribution and independent optional detail controls."""
+"""Exercise selector-26 HTTP status and waited-command attribution."""
 
 import importlib.util
 import os
@@ -13,6 +13,8 @@ reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
 SELECTED = reader.SELECTED
 PANIC = f"thread '{SELECTED}' panicked at {reader.START_SITE}"
+CLEANUP = "DOCKERLENS_NATIVE_CHECK: kernel_settings_cleanup"
+WAIT_PREFIX = "DOCKERLENS_NATIVE_KERNEL_WAIT"
 
 
 def core(index=0, status=500):
@@ -41,7 +43,7 @@ def transcript(index=0, serial=False, optional=True):
                        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 100 filtered out;", ""])
 
 
-def wrapper(data, status=101, target="native_kernel_settings", selected=SELECTED):
+def wrapper(data, status=101, target="native_kernel_settings", selected=SELECTED, *, lane="upstream-rootless"):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         (root / "raw").write_bytes(data)
@@ -49,11 +51,104 @@ def wrapper(data, status=101, target="native_kernel_settings", selected=SELECTED
             "if '--list' in sys.argv: print(os.environ['SELECTED']+': test')\n"
             "else:\n sys.stdout.buffer.write(Path(os.environ['RAW']).read_bytes())\n sys.exit(int(os.environ['STATUS']))\n")
         (root / "cargo").chmod(0o700)
-        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RAW=str(root / "raw"), STATUS=str(status), SELECTED=selected)
+        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RAW=str(root / "raw"),
+                   STATUS=str(status), SELECTED=selected, NATIVE_LANE=lane)
         return subprocess.run([str(ROOT / "scripts/run-exact-native-test.sh"), target, selected.split("::")[-1]], env=env, capture_output=True, text=True, timeout=10, check=False)
 
 
 class KernelStartDiagnosticTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.health_source = (ROOT / "src/native_health_metadata_tests.rs").read_text()
+        capture = cls.health_source.index("impl NativeCommandCapture")
+        guard = cls.health_source.index("        assert!(\n            self.status.success()", capture)
+        cls.wait_line = cls.health_source.count("\n", 0, guard) + 1
+        cls.wait_site = f"src/native_health_metadata_tests.rs:{cls.wait_line}:9:"
+
+    def wait_transcript(self, row, *, index=0, serial=False):
+        return (transcript(index, serial, optional=False).replace(core(index), row)
+                .replace(reader.START_SITE, self.wait_site)
+                .replace("closed health metadata equality failed",
+                         "original native command must complete successfully"))
+
+    def test_waited_command_routes_and_statuses_preserve_work_and_cleanup(self):
+        for index, fields in (
+            (0, "role=oracle op=start route=http termination=exit code=3"),
+            (1, "role=rendered op=start route=http termination=signal code=10"),
+            (8, "role=oracle op=create route=cli termination=exit code=3"),
+            (9, "role=rendered op=create route=http termination=exit code=3"),
+            (10, "role=oracle op=observe route=cli termination=exit code=3"),
+        ):
+            row = f"{WAIT_PREFIX}: slot={index} {fields} stderr=empty"
+            for serial in (False, True):
+                with self.subTest(index=index, serial=serial):
+                    raw = self.wait_transcript(row, index=index, serial=serial).encode()
+                    projected = reader.project_wait(raw, SELECTED, 101, "upstream-rootless", self.health_source)
+                    self.assertEqual(projected, row)
+                    result = wrapper(raw)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("failed (exit 101)", result.stderr)
+                    self.assertIn(f"source=native_health_metadata_tests line={self.wait_line} column=9", result.stderr)
+                    self.assertEqual(result.stderr.splitlines().count(row), 1)
+                    self.assertIn(CLEANUP, result.stderr)
+                    self.assertNotIn("PRIVATE_CANARY", result.stdout + result.stderr)
+
+    def test_waited_command_refuses_ambiguous_evidence_without_replacing_failure(self):
+        row = f"{WAIT_PREFIX}: slot=0 role=oracle op=start route=http termination=exit code=3 stderr=unclassified"
+        raw = self.wait_transcript(row)
+        self.assertEqual(reader.project_wait(raw.encode(), SELECTED, 101, "upstream-rootless",
+                                             self.health_source * 2), "")
+        baseline = wrapper(raw.replace(row + "\n", "").encode())
+        self.assertIn("failed (exit 101)", baseline.stderr)
+        self.assertIn(CLEANUP, baseline.stderr)
+        for replacement in (
+            row.replace("role=oracle", "role=rendered"),
+            row.replace("route=http", "route=cli"),
+            row.replace("code=3", "code=124"),
+            row.replace("code=3", "code=03"),
+            row + "\n" + row,
+            row + "\nPRIVATE_CANARY",
+        ):
+            with self.subTest(replacement=replacement):
+                bad = raw.replace(row, replacement).encode()
+                projected = reader.project_wait(bad, SELECTED, 101, "upstream-rootless", self.health_source)
+                self.assertEqual(projected, "")
+                result = wrapper(bad)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (baseline.returncode, baseline.stdout, baseline.stderr))
+        for data, lane, status in (
+            (raw, "debian11-rootless", 101),
+            (raw, "upstream-rootless", 124),
+            (raw.replace(self.wait_site, self.wait_site.replace(":9:", ":5:")), "upstream-rootless", 101),
+            (raw.replace(row + "\n", "").replace(CLEANUP, CLEANUP + "\n" + row), "upstream-rootless", 101),
+        ):
+            with self.subTest(lane=lane, status=status, data=data):
+                result = wrapper(data.encode(), status, lane=lane)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"failed (exit {status})", result.stderr)
+                self.assertIn(CLEANUP, result.stderr)
+                self.assertNotIn(WAIT_PREFIX, result.stderr)
+
+    def test_waited_failure_preserves_cleanup_failure_and_legacy_http_status(self):
+        row = f"{WAIT_PREFIX}: slot=0 role=oracle op=start route=http termination=exit code=3 stderr=empty"
+        cleanup_failure = "DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified"
+        handoff = ("DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_v1 "
+                   "scope=outer_container_and_data_volume state=required")
+        for raw, expected, excluded in (
+            (self.wait_transcript(row), row, "DOCKERLENS_NATIVE_KERNEL_START:"),
+            (transcript().replace(CLEANUP, CLEANUP + "\n" + row),
+             core() + " envelope=message class=cgroup reason=operation_not_permitted", WAIT_PREFIX),
+        ):
+            raw = raw.replace(CLEANUP, f"{CLEANUP}\nthread 'cleanup' panicked at src/lib.rs:1:1:\n"
+                              f"PRIVATE_CLEANUP\n{cleanup_failure}\n{handoff}")
+            result = wrapper(raw.encode())
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("failed (exit 101)", result.stderr)
+            for evidence in (expected, cleanup_failure, handoff):
+                self.assertIn(evidence, result.stderr)
+            self.assertNotIn(excluded, result.stderr)
+            self.assertNotIn("PRIVATE_CLEANUP", result.stdout + result.stderr)
+
     def test_all_roles_cases_and_both_layouts(self):
         for index in range(14):
             for serial in (False, True):

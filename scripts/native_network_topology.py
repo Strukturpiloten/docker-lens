@@ -402,8 +402,17 @@ def admitted(environment):
          and environment.get("GITHUB_EVENT_NAME") in {"push", "workflow_dispatch"}
          and re.fullmatch(r"[0-9]{8}\.[0-9]+\.[0-9]+", environment.get("ImageVersion", "")) is not None)
     repository, workflow = environment.get("GITHUB_REPOSITORY"), environment.get("GITHUB_WORKFLOW_REF", "")
-    need((repository == "Strukturpiloten/docker-lens" and re.fullmatch(r"Strukturpiloten/docker-lens/\.github/workflows/(check|native-validation|release-validation)\.yml@refs/heads/main", workflow) is not None)
-         or (repository == "Strukturpiloten/boxferry" and workflow == "Strukturpiloten/boxferry/.github/workflows/reviewed-docker-consumer-validation.yml@refs/heads/main"))
+    if repository == "Strukturpiloten/docker-lens":
+        if workflow == "Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main":
+            need(environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch")
+        else:
+            need(re.fullmatch(
+                r"Strukturpiloten/docker-lens/\.github/workflows/(check|native-validation|release-validation)\.yml@refs/heads/main",
+                workflow,
+            ) is not None)
+    else:
+        need(repository == "Strukturpiloten/boxferry"
+             and workflow == "Strukturpiloten/boxferry/.github/workflows/reviewed-docker-consumer-validation.yml@refs/heads/main")
     need(not any(environment.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION", "CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINER_SSHKEY", "PODMAN_CONNECTIONS_CONF")))
 
 

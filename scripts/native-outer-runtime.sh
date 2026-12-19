@@ -143,7 +143,15 @@ native_outer_policy() {
       [[ -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}${DOCKER_CERT_PATH:-}${DOCKER_API_VERSION:-} ]] || return 2
       case ${GITHUB_REPOSITORY:-} in
         Strukturpiloten/docker-lens)
-          [[ ${GITHUB_WORKFLOW_REF:-} =~ ^Strukturpiloten/docker-lens/\.github/workflows/(check|native-validation|release-validation)\.yml@refs/heads/main$ ]] || return 2 ;;
+          case ${GITHUB_WORKFLOW_REF:-} in
+            Strukturpiloten/docker-lens/.github/workflows/check.yml@refs/heads/main | \
+            Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main | \
+            Strukturpiloten/docker-lens/.github/workflows/release-validation.yml@refs/heads/main) ;;
+            # Reusable release validation inherits its top-level dispatch context.
+            Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main)
+              [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || return 2 ;;
+            *) return 2 ;;
+          esac ;;
         Strukturpiloten/boxferry)
           [[ ${GITHUB_WORKFLOW_REF:-} == Strukturpiloten/boxferry/.github/workflows/reviewed-docker-consumer-validation.yml@refs/heads/main ]] || return 2 ;;
       esac

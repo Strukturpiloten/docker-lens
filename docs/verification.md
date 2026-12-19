@@ -263,10 +263,11 @@ through all26 ordered calls on all four lanes, not the later admission head.
 The [sanitized source receipt](evidence/command-clear-independent-review-40119803977.json)
 binds the original raw bytes and four reviewed envelopes. Its tier is independent
 retained metadata/ZIP/log evidence and source assertions, not new live API or
-permission-response authentication. Original bytes stay unchanged. Final-edit
-complete/package and fresh exact-final-head four-lane26 gates/review remain due;
-ADR 0019's trusted-harness/public-projection tier and
-ADR 0012's actual consumer obligations remain. No private-payload replay or
+permission-response authentication. Original bytes stay unchanged. On the exact
+final commit, all 32 checks must pass in each of the four profiles. Final-edit
+complete/package checks, independent review and downstream acceptance remain due.
+ADR 0019's trusted-harness/public-projection tier and ADR 0012's actual
+consumer obligations remain. No private-payload replay or
 application acceptance is claimed.
 
 ## Recovered nofile source and bounded canonical integration
@@ -331,8 +332,8 @@ and separate native authority/effect evidence remain required.
 
 ## Bounded #31 source recovery: first twenty-three invocations
 
-The current coordinator requires twenty-three exact ignored invocations. It keeps
-the original nineteen in order and restores the existing
+This recovery checkpoint required twenty-three exact ignored invocations. It kept
+the original nineteen in order and restored the existing
 `health-start-interval-boundary-v1` and `lifecycle-default-effects-v1` closures as
 calls 20 and 21. These include their independent request/effect/legacy-negative
 oracles, strict private readers, original deadlines/resource caps, registered
@@ -351,8 +352,8 @@ informs recovery but cannot qualify the changed source. Source22's topology,
 closed diagnostics, current pins and cleanup-status fixes are preserved. The
 maintained scoped runner-profile policy below supersedes only the experimental
 non-acceptance barrier; native observations remain capability-unadmitted.
-The complete 28-call inventory remains pending; this
-stage does not complete #31 or authorize admission/release.
+The complete 28-call inventory was still pending at this checkpoint, which
+granted no admission or release authority.
 
 The four recovered proof/wiring Python modules independently cover configuration
 versus scheduling effects, exact Debian CLI refusal, null/missing/type semantics,
@@ -377,8 +378,8 @@ publication. The original 180-second deadline, 400 calls/4 MiB aggregate and
 16 KiB private proof cap remain unchanged, including selected-backend snapshot
 charging. Offline proof/custody/wrapper/emitter controls are not native evidence.
 
-Earlier checkpoint descriptions below retain their historical cohort counts;
-the current required invocation ledger is the twenty-six-call definition at the top.
+Checkpoint descriptions retain their historical cohort counts. The current
+required invocation ledger has thirty-two calls.
 
 The [command-clear contract](native-command-clear-contract.md) retains both
 nonempty image defaults and four independent CLI/rendered cases, including the
@@ -397,12 +398,12 @@ ADR 0036 now adds the guarded raw-source singleton, not catalogue admission.
 The nineteen arguments and all current limits stay unchanged. No offline control
 establishes native effects or cleanup completion.
 
-The current minimum and pinned development compiler are Rust 1.98.1.
-`Cargo.toml` supplies the minimum for Clippy and `scripts/check-msrv.sh`;
-`rust-toolchain.toml` selects the same compiler for normal Cargo commands.
-The scaffold policy tests check alignment and MSRV failure propagation through
-the shared local, PR/main, native-dispatch, and release offline gate. Earlier
-verification records below retain the Rust versions used at those checkpoints.
+The declared minimum is Rust 1.98.1. `Cargo.toml` supplies that minimum for
+Clippy and `scripts/check-msrv.sh`. `rust-toolchain.toml` selects Rust 1.100.1
+for development commands. The scaffold policy tests check the toolchain floor
+and MSRV failure propagation through the shared local, PR/main, native-dispatch,
+and release offline gate. Earlier verification records below retain the Rust
+versions used at those checkpoints.
 
 ## Shared development automation
 
@@ -417,8 +418,9 @@ Docker #127 hosted-backend rollout or expand product compatibility.
 
 ## Explicit hosted outer Docker backend
 
-The [canonical test-only outer runtime](native-outer-runtime.md) keeps local default
-Podman and explicitly selects Docker in the three admitted hosted native workflows.
+The [canonical test-only outer runtime](native-outer-runtime.md) defaults to
+Podman locally. The Check, reviewed native dispatcher and reusable release
+validator select Docker explicitly in their hosted native jobs.
 It verifies local rootful daemon/service/listener identity (including systemd
 activation), private CLI configuration, actual versions and owned inner resources.
 Docker-specific listing, data ownership, logging and removal are not Podman prefix
@@ -429,8 +431,9 @@ Definitions and mocked controls do not establish Docker-backend compatibility.
 Fresh exact-candidate complete and four-lane gates remain required.
 
 The maintained [GitHub-runner userns prerequisite](native-outer-runtime.md#maintained-github-runner-upstream-rootless-userns-prerequisite)
-applies only to the owned upstream-rootless fixture in the three exact admitted
-hosted native contexts. Its hermetic controls exercise
+applies only to the owned upstream-rootless fixture in the exact admitted
+hosted native contexts, including the main dispatch of `release.yml` through
+its call to `release-validation.yml`. Its hermetic controls exercise
 selection/custody, config-suppressed no-cache compile/add/remove, uncertain
 mutation/creation retention, effective-label bracketing and independent profile
 cleanup. Linux fake-client integration exercises the actual fixed bridge under
@@ -444,20 +447,24 @@ native sequence and verified-label/removed-profile cleanup record before ordinar
 receipt publication and success. Negative controls preserve native failure and
 cancellation and block acceptance for missing completion, invalid/incomplete
 receipts, retained custody, resource/profile cleanup or publication failure.
-For the admitted AppArmor parser 4.0.1, category-specific warning enablement
-and fatal severity are separate: compile/add explicitly select both for ABI,
-rule-downgraded and rule-not-enforced while retaining other warning defaults.
-Independent synthetic compiler-mask controls cover the severity-only ABI and
+
+The earlier AppArmor parser 4.0.1 controls model separate category-specific
+warning enablement and fatal severity. Compile and add explicitly select both
+for ABI, rule-downgraded and rule-not-enforced while retaining other warning
+defaults. Synthetic compiler-mask controls cover the severity-only ABI and
 downgrade counterexample, refusal before loading, a warning-free lifecycle and
 the separate rule-not-enforced fatal path. These controls execute no parser or
-policy. The canonical native consumers and BoxFerry's exact reviewed-consumer
-source binding require fresh final-source rehearsals after this correction;
-immutable historical evidence and exact Ubuntu24/parser admission remain unchanged.
-Main push, trusted-main PR dispatch and standalone exact-main release dispatch
-retain their existing event/ref/actor/candidate guards; no reusable-workflow or
-untrusted PR context is added. Fresh integrated complete and native gates remain
-required; neither these controls nor policy adoption proves native compatibility,
-cgroup/PIDs authority or product capability admission.
+policy. The separate BoxFerry Ubuntu 24 consumer still uses parser 4.0.1.
+Current DockerLens Ubuntu 26 requires parser 5.0.2.
+
+Main push, trusted-main PR dispatch and standalone exact-main release validation
+retain their event, ref, actor and candidate guards. When `release.yml` is
+dispatched on main, its same-commit call to `release-validation.yml` runs the
+`native-conformance` matrix with the caller's `release.yml@refs/heads/main`
+workflow identity and inherited `workflow_dispatch` event. Both release routes
+require an exact current-main candidate SHA. Native compatibility requires fresh
+integrated complete and native gates. Cgroup/PIDs authority and product
+capability admission require their own evidence.
 
 Publication controls also exercise the original aggregate cutoff after storage
 sampling stops: declining remaining allowances, expired starts, late zero,
@@ -1239,7 +1246,7 @@ the general network test. It compares independently CLI-created bridges with
 matched inert requests sent to Engine, then checks direct Engine inspect values.
 The rendered internal and ordinary bridges both enable ICC and masquerade; their
 single-homed peers must each have healthy same-bridge HTTP. A task-owned BusyBox
-HTTP sidecar and the nested Docker daemon attach to one separate outer Podman
+HTTP sidecar and the nested Docker daemon attach to one separate outer
 bridge with distinct private IPv4 addresses and network namespaces. The ordinary
 peer must fetch the sidecar by direct IPv4 before and after the internal peer
 fails to fetch that same address. The sidecar is not in the inner Docker host
@@ -1247,16 +1254,17 @@ namespace: traffic from inner bridges crosses Docker's FORWARD path. No public
 Internet or DNS result is involved. Sidecar setup failures expose only closed
 phases, error categories, and a fixed canary-write stage. A successful write-stage
 marker proves only that the health file was written, not that HTTP started or
-that the permission text came from the sidecar rather than the Podman logs query.
+that the permission text came from the sidecar rather than the selected outer
+backend logs query.
 The HTTP document root contains only the synthetic canary. Private httpd stderr
 is captured outside that root with owner-only permissions, capped at 8 KiB or
 less by a checked file-size limit in the HTTP process subshell, and removed
 on exit. Supported shells use 512-byte or 1-KiB limit units; neither can exceed
 that cap. Limit setup failure prevents HTTP startup and fails the lane.
 A unique, exact closed cause marker from a nonzero httpd return takes precedence
-over unrelated Podman logs-query errors;
-missing applets and shell errors remain distinct causes. Missing, conflicting,
-or malformed cause markers do not establish an attributed cause. These
+over unrelated outer backend logs-query errors. Missing applets and shell errors
+remain distinct causes. Missing, conflicting, or malformed cause markers do not
+establish an attributed cause. These
 diagnostics preserve sidecar privileges and cannot turn a failed lane into
 positive network evidence.
 A panic-time inner cleanup attempt separately reports a closed pass/fail result.
@@ -1310,10 +1318,11 @@ format/lint script; PR and main CI call the complete offline gate. PR checks
 never run the privileged native matrix or claim native Engine evidence.
 
 The native workflow lanes are `debian11-rootful`, `debian11-rootless`,
-`upstream-rootful`, and `upstream-rootless`. Each has its own rootful outer Podman container, inner
-Docker daemon and storage volume, and independent hosted CI job. Debian 11's
-distribution `docker.io` package revision is asserted separately from the
-Engine release reported by `/version`. Engine releases are matched exactly;
+`upstream-rootful`, and `upstream-rootless`. Each has its own outer container,
+inner Docker daemon and storage volume, and independent hosted CI job. Local
+runs use rootful outer Podman. Admitted hosted jobs verify and use rootful outer
+Docker. Debian 11's distribution `docker.io` package revision is asserted
+separately from the Engine release reported by `/version`. Engine releases are matched exactly;
 the Debian lanes allow only the Debian `+dfsg1` suffix, not a version prefix.
 The rootless lane runs a rootless inner
 daemon; rootless outer Podman nesting is not assumed.
@@ -1430,22 +1439,25 @@ effect in a published library build. After its shape-specific assertions pass,
 the test writes a private closed shape list. The manifest emitter checks that
 list against the full catalog admission set before declaring positive outcomes.
 
-The Debian guests are maintained test images published by containers#260.
+The Debian guest images are listed in the
+[maintained pin inventory](../scripts/native-conformance.sh).
 Each contains native docker.io 20.10.5+dfsg1-1+deb11u2; the harness checks
 that installed package revision separately from /version. The upstream
 images contain Engine 29.8.1. No lane installs packages at runtime. Debian 11
 is a historical compatibility baseline, not current security support.
 The Debian rootless image needs --oom-score-adj=0 on its privileged rootful
-outer Podman container for nested workloads. This lane explicitly disables
-AppArmor for that already-privileged outer container only; the harness does
-not change host policy. The Debian rootless lane additionally mounts its
+outer container on both backends for nested workloads. This lane explicitly
+disables AppArmor for that already-privileged outer container only. The Debian
+rootless lane additionally mounts its
 task-owned outer data-root volume with suid,dev. Controlled independent CLI
 probes showed the historical runc could not start a read-only named-volume
 container when that outer mount instead had nosuid,nodev. The harness checks
-the effective mount flags before native tests. The other three lanes keep
-their default volume and AppArmor options. Their independent native runs
-must pass with that unchanged setup; the historical lane's requirements
-do not authorize broadening the other lanes' configuration.
+the effective mount flags before native tests. The other three lanes keep their
+default volume options. Admitted hosted upstream-rootless runs use the
+[owned AppArmor profile](native-outer-runtime.md). The other AppArmor options
+remain unchanged. Independent native runs must pass with these configurations.
+The historical lane's requirements do not authorize broadening other lanes'
+configuration.
 
 Only `debian11-rootless` passes `--storage-driver=vfs` to its inner Docker
 launcher, and the harness requires `Driver=vfs` in the existing bounded
@@ -1649,10 +1661,10 @@ platforms retain their existing timeout-connect path; this is not new macOS
 validation. These controls neither contact nor authenticate an Engine, and do
 not replace the complete and exact-candidate four-lane native gates.
 
-The existing Renovate native `cargo` manager owns the unchanged `Cargo.toml`
-socket2 `=0.6.5` declaration and its lockfile resolution. This transport change
-adds no dependency, software pin, extraction path, shared gate definition, or
-manager; no Renovate or lockfile edit is needed. Rust 1.85 remains the MSRV.
+At this transport checkpoint, Renovate's Cargo manager owned the existing
+`Cargo.toml` socket2 `=0.6.5` pin and its lockfile resolution. The change
+required no dependency, pin, extraction path, shared gate or manager update.
+The declared MSRV at that checkpoint was Rust 1.85.
 
 The ignored `live_read_only_acquisition_matches_oracle` test is invoked only by the
 isolated native Engine harness. It reads that harness's explicit socket and
@@ -1813,8 +1825,22 @@ These fixture-isolation definitions preserve all eight shapes, TCP/UDP,
 exposed-only and namespace checks and existing budgets; they are not native
 qualification or permission to retry, force allocations or admit a boundary.
 Context uses genuine bounded acquisition/decode scope, direct and CLI Engine
-facts, and exactly one inner dockerd's effective UID; an environment assertion
-alone is not mode, version or capability evidence. The reused outer-namespace
+facts, and one live inner dockerd's effective UID. On the exact Debian 11
+rootless profile, a coherent multiple-process scan can be resolved by proving
+which daemon owns the listening descriptor for the run's mounted socket.
+The host holds the socket node across the HTTP, CLI and acquisition checks.
+The outer snapshot matches the recorded container identity, including its
+start time, within two seconds. Its private capture accepts the canonical
+65,536-byte JSON limit and one framing newline. It accounts for the backend's
+snapshot calls and charges captured bytes, including overflow detection, to
+the port selector's existing budgets.
+The bounded guest check joins that node to a stable service generation and
+process, verifies its listener and executable, and returns the observed numeric
+effective UID privately. The selector checks its deadline after the final socket
+and process identity reads. A missing, changed, late or ambiguous result retains
+the original refusal and separate cleanup. After a successful exact port test,
+the wrapper emits a closed marker if this branch was exercised. The other
+selectors and profiles retain the original singleton check. The reused outer-namespace
 helper retains immutable outer identity and its held namespace FD. Before
 identity publication or namespace entry, that exact FD's kernel device/inode
 must differ from the helper's host/self network namespace. A name, label or

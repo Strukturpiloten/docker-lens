@@ -8,6 +8,7 @@ use crate::acquisition::{
 };
 use crate::decoder::decode_capture;
 use crate::evidence::CaptureRoute;
+use crate::native_network_tests::UniqueDiagnosticJson;
 use crate::observation::ResourceRef;
 use crate::target::{
     Argument, ContainerIntent, ContainerLabel, ContainerSettings, DockerApiRenderer, DockerPlanner,
@@ -25,7 +26,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU16;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -410,6 +411,10 @@ impl NativeRun {
             remaining > if cleanup { 1 } else { 40 },
             "shared native port deadline/reserve"
         );
+        Self::timer_command(elevated, (remaining - 1).min(limit))
+    }
+
+    fn timer_command(elevated: bool, seconds: u64) -> Command {
         let mut command = Command::new(if elevated {
             "sudo"
         } else {
@@ -418,11 +423,7 @@ impl NativeRun {
         if elevated {
             command.args(["-n", crate::native_outer_test_command::timeout_program()]);
         }
-        command.args([
-            "--signal=TERM",
-            "--kill-after=1",
-            &(remaining - 1).min(limit).to_string(),
-        ]);
+        command.args(["--signal=TERM", "--kill-after=1", &seconds.to_string()]);
         command
     }
 
@@ -441,7 +442,10 @@ impl NativeRun {
         cap: usize,
     ) -> std::process::Output {
         self.calls.set(self.calls.get() + 1);
-        assert!(self.calls.get() <= 512, "bounded port command count");
+        assert!(
+            self.calls.get() <= PORT_COMMAND_LIMIT,
+            "bounded port command count"
+        );
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         if input.is_some() {
             command.stdin(Stdio::piped());
@@ -470,7 +474,7 @@ impl NativeRun {
         self.bytes
             .set(self.bytes.get() + stdout.len() + stderr.len());
         assert!(
-            !overflow && !error_overflow && self.bytes.get() <= 8 * 1024 * 1024,
+            !overflow && !error_overflow && self.bytes.get() <= PORT_COMMAND_BYTE_LIMIT,
             "bounded private port output"
         );
         std::process::Output {
@@ -1200,7 +1204,9 @@ impl NativeRun {
     fn context(&mut self) {
         eprintln!("DOCKERLENS_NATIVE_CHECK: port_context");
         self.require_outer_identity();
+        let mut listener_binding = self.port_listener_binding();
         let (status, bytes) = self.api("GET", "/version", None);
+        listener_binding = listener_binding.filter(PortListenerBinding::current);
         assert_eq!(status, 200);
         let version: Value =
             serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("private port version JSON"));
@@ -1223,11 +1229,13 @@ impl NativeRun {
             "--format".into(),
             "{{.Server.Version}}|{{.Server.APIVersion}}".into(),
         ]);
+        listener_binding = listener_binding.filter(PortListenerBinding::current);
         assert_eq!(
             cli_version.trim_end_matches('\n'),
             format!("{}|{}", self.engine_release, self.api_version)
         );
         let (status, bytes) = self.api("GET", &format!("/v{}/info", self.api_version), None);
+        listener_binding = listener_binding.filter(PortListenerBinding::current);
         assert_eq!(status, 200);
         let info: Value =
             serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("private port info JSON"));
@@ -1245,6 +1253,7 @@ impl NativeRun {
             "{{json .SecurityOptions}}".into(),
         ]))
         .unwrap_or_else(|_| panic!("private port CLI mode JSON"));
+        listener_binding = listener_binding.filter(PortListenerBinding::current);
         assert_eq!(
             cli_security
                 .iter()
@@ -1252,7 +1261,7 @@ impl NativeRun {
             observed_rootless
         );
         assert_eq!(observed_rootless, self.mode == DaemonMode::Rootless);
-        let effective = self.dockerd_effective_uid();
+        let (effective, listener_scan) = self.dockerd_effective_uid(listener_binding.as_ref());
         assert!(
             if observed_rootless {
                 effective > 0
@@ -1279,8 +1288,17 @@ impl NativeRun {
                 max_elapsed: elapsed.min(Duration::from_secs(15)),
             },
             &AtomicBool::new(false),
-        )
-        .unwrap_or_else(|_| panic!("actual bounded native port acquisition"));
+        );
+        if let Some(scan) = listener_scan.as_deref()
+            && !listener_binding
+                .as_ref()
+                .is_some_and(PortListenerBinding::current)
+        {
+            Self::parse_dockerd_effective_uid(scan, true, || {
+                PortListenerObservation::Refused("changed")
+            });
+        }
+        let capture = capture.unwrap_or_else(|_| panic!("actual bounded native port acquisition"));
         assert_eq!(capture.route(), CaptureRoute::ExplicitUnixSocket);
         assert!(
             capture
@@ -1307,33 +1325,211 @@ impl NativeRun {
             // rootful mode without replacing observed release/API/capture ID.
             facts.mode = DaemonMode::Rootful;
         }
+        if listener_scan.is_some() {
+            emit_port_serving_listener_marker();
+        }
         self.fact_source = Some(facts);
     }
 
-    fn dockerd_effective_uid(&self) -> u32 {
+    fn dockerd_effective_uid(
+        &self,
+        binding: Option<&PortListenerBinding>,
+    ) -> (u32, Option<Vec<u8>>) {
         // Count living dockerd processes in the owned guest under this test's
         // existing timer and capture budget.
-        let mut command = self.timer(false, Self::elevated(), 15);
+        let elevated = Self::elevated();
+        let outer_id = required("NATIVE_OUTER_CONTAINER_ID");
+        let mut command = self.timer(false, elevated, 15);
         let observe = self.lane == "debian11-rootless" && self.mode == DaemonMode::Rootless;
         command.args(crate::native_outer_test_command::prefix());
         command.args([
             "exec",
-            &required("NATIVE_OUTER_CONTAINER_ID"),
+            &outer_id,
             "sh",
             "-ec",
             include_str!("native_dockerd_uid_scan.sh"),
         ]);
         if observe {
-            command.args(["dockerd-uid", "port-observe-v2"]);
+            command.args(["dockerd-uid", "port-observe-v3"]);
         }
+        let cutoff = Instant::now() + Duration::from_secs(15);
         let output = self.capture(&mut command, None, NATIVE_CLI_STREAM_LIMIT);
         if !output.status.success() {
             panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=child_failure");
         }
-        Self::parse_dockerd_effective_uid(&output.stdout, observe)
+        match Self::parse_dockerd_effective_uid(&output.stdout, observe, || {
+            self.observe_daemon_listener(&outer_id, elevated, cutoff, binding)
+        }) {
+            PortDaemonUid::Singleton(uid) => (uid, None),
+            PortDaemonUid::Listener(proof) => (proof.effective, Some(output.stdout)),
+        }
     }
 
-    fn parse_dockerd_effective_uid(stdout: &[u8], observe: bool) -> u32 {
+    fn port_listener_binding(&self) -> Option<PortListenerBinding> {
+        if self.lane != "debian11-rootless"
+            || self.mode != DaemonMode::Rootless
+            || self.api_version != "1.41"
+        {
+            return None;
+        }
+        let capture = PathBuf::from(std::env::var_os("NATIVE_CAPTURE_DIR")?);
+        let outer_run = std::env::var_os("NATIVE_OUTER_RUN_DIRECTORY")?;
+        if capture.as_os_str() != outer_run.as_os_str()
+            || capture.file_name()?.to_str()? != format!("dockerlens-native.{}", self.run_id)
+        {
+            return None;
+        }
+        PortListenerBinding::hold(
+            &capture,
+            Path::new(&self.socket),
+            self.outer_identity.as_deref()?,
+        )
+    }
+
+    // Both optional commands share the remaining original UID window and
+    // consume the existing command and byte budgets before any port mutation.
+    fn observe_daemon_listener(
+        &self,
+        outer_id: &str,
+        elevated: bool,
+        cutoff: Instant,
+        binding: Option<&PortListenerBinding>,
+    ) -> PortListenerObservation {
+        let Some(binding) = binding else {
+            return PortListenerObservation::Refused("scope");
+        };
+        let expected_image = include_str!("../scripts/native-conformance.sh")
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("DEBIAN_ROOTLESS_IMAGE='")?
+                    .strip_suffix('\'')
+            });
+        if self.lane != "debian11-rootless"
+            || self.mode != DaemonMode::Rootless
+            || self.api_version != "1.41"
+            || !matches!(self.engine_release.as_str(), "20.10.5" | "20.10.5+dfsg1")
+            || std::env::var("NATIVE_DOCKER_PACKAGE").ok().as_deref()
+                != Some("20.10.5+dfsg1-1+deb11u2")
+            || std::env::var("NATIVE_IDENTITY_CANDIDATE_SHA")
+                .ok()
+                .as_deref()
+                != Some(self.candidate.as_str())
+            || std::env::var("NATIVE_OUTER_IMAGE").ok().as_deref() != expected_image
+            || !self.attempted.is_empty()
+            || !self.created.is_empty()
+            || binding.outer_id != outer_id
+            || !binding.current()
+        {
+            return PortListenerObservation::Refused("scope");
+        }
+        let Some(image_digest) =
+            expected_image.and_then(|image| image.rsplit_once('@').map(|(_, digest)| digest))
+        else {
+            return PortListenerObservation::Refused("scope");
+        };
+        let Some(snapshot_calls) = port_listener_snapshot_budget(
+            self.calls.get(),
+            self.bytes.get(),
+            crate::native_outer_test_command::snapshot_extra_calls(),
+        ) else {
+            return PortListenerObservation::Refused("budget");
+        };
+        if self.listener_time_left(cutoff) < Duration::from_secs(10) {
+            return PortListenerObservation::Refused("budget");
+        }
+        let mut inspect = Self::timer_command(elevated, PORT_LISTENER_SNAPSHOT_TIME.as_secs());
+        inspect.args(crate::native_outer_test_command::prefix());
+        inspect.args(["snapshot", outer_id]);
+        let snapshot_cutoff = Instant::now() + PORT_LISTENER_SNAPSHOT_TIME;
+        let (status, snapshot) = self.capture_listener_child(
+            &mut inspect,
+            PORT_LISTENER_SNAPSHOT_STREAM_LIMIT,
+            snapshot_calls,
+        );
+        if let Err(refusal) =
+            binding.check_snapshot(status, &snapshot, &self.run_id, image_digest, || {
+                Instant::now() < snapshot_cutoff
+            })
+        {
+            return refusal;
+        }
+        if self.listener_time_left(cutoff) < Duration::from_secs(7) {
+            return PortListenerObservation::Refused("budget");
+        }
+
+        let mut command = Self::timer_command(elevated, 6);
+        command.args(crate::native_outer_test_command::prefix());
+        command.args([
+            "exec",
+            "--user",
+            "0",
+            outer_id,
+            "/usr/bin/timeout",
+            "--signal=TERM",
+            "--kill-after=1s",
+            "4s",
+            "/usr/bin/env",
+            "-i",
+            "PATH=/usr/bin:/bin",
+            "LC_ALL=C",
+            "/usr/bin/perl",
+            "-T",
+            "-e",
+            include_str!("native_port_daemon_listener.pl"),
+            "debian11-rootless-serving-uid",
+        ]);
+        let (status, output) =
+            self.capture_listener_child(&mut command, PORT_LISTENER_FRAME_LIMIT, 1);
+        finish_port_listener_observation(
+            status,
+            &output,
+            binding.node,
+            || binding.current(),
+            || self.listener_time_left(cutoff),
+        )
+    }
+
+    fn listener_time_left(&self, cutoff: Instant) -> Duration {
+        cutoff
+            .saturating_duration_since(Instant::now())
+            .min(self.remaining().saturating_sub(Duration::from_secs(40)))
+    }
+
+    fn capture_listener_child(
+        &self,
+        command: &mut Command,
+        limit: usize,
+        call_cost: usize,
+    ) -> (Option<i32>, Vec<u8>) {
+        let calls = self.calls.get() + call_cost;
+        if calls > PORT_COMMAND_LIMIT {
+            return (None, Vec::new());
+        }
+        self.calls.set(calls);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let Ok(mut child) = command.spawn() else {
+            return (None, Vec::new());
+        };
+        let mut output = Vec::new();
+        let read = child.stdout.take().is_some_and(|stream| {
+            stream
+                .take((limit + 1) as u64)
+                .read_to_end(&mut output)
+                .is_ok()
+        });
+        let status = child.wait().ok().and_then(|status| status.code());
+        self.bytes.set(self.bytes.get() + output.len());
+        (status.filter(|_| read && output.len() <= limit), output)
+    }
+
+    fn parse_dockerd_effective_uid(
+        stdout: &[u8],
+        observe: bool,
+        listener: impl FnOnce() -> PortListenerObservation,
+    ) -> PortDaemonUid {
         fn malformed() -> ! {
             panic!("DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=malformed");
         }
@@ -1375,19 +1571,34 @@ impl NativeRun {
         };
         let effective_uid = uid.parse::<u32>();
         let suffix = if remainder.is_empty() {
-            ""
+            std::borrow::Cow::Borrowed("")
         } else if observe && count == "multiple" {
-            port_daemon_scan_suffix(
-                remainder,
-                exact_count,
-                uid_field == "numeric" && effective_uid.is_ok(),
-            )
-            .unwrap_or_default()
+            let usable_uid = uid_field == "numeric" && effective_uid.is_ok();
+            if let Some(counted) = PortCountedSet::parse(remainder, exact_count, usable_uid) {
+                match listener() {
+                    PortListenerObservation::Serving(proof) => {
+                        return PortDaemonUid::Listener(proof);
+                    }
+                    PortListenerObservation::Refused(phase) => {
+                        std::borrow::Cow::Owned(counted.diagnostic(Some(phase)))
+                    }
+                    PortListenerObservation::Late => {
+                        std::borrow::Cow::Owned(counted.diagnostic(Some("late")))
+                    }
+                    PortListenerObservation::Absent => {
+                        std::borrow::Cow::Owned(counted.diagnostic(None))
+                    }
+                }
+            } else {
+                std::borrow::Cow::Borrowed(
+                    port_daemon_scan_suffix(remainder, exact_count, usable_uid).unwrap_or_default(),
+                )
+            }
         } else {
             malformed();
         };
         match (count, uid_field, effective_uid) {
-            ("one", "numeric", Ok(effective)) => effective,
+            ("one", "numeric", Ok(effective)) => PortDaemonUid::Singleton(effective),
             _ => panic!(
                 "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count={count} uid={uid_field}{suffix}"
             ),
@@ -2215,8 +2426,10 @@ fn port_daemon_identity_suffix_requires_complete_numeric_refusal() {
     assert!(port_daemon_scan_suffix(sparse.as_bytes(), 2, true).is_some());
     let mut reply = b"2:4294967296\n".to_vec();
     reply.extend(matching);
-    let thrown = std::panic::catch_unwind(|| NativeRun::parse_dockerd_effective_uid(&reply, true))
-        .expect_err("multiple results must still refuse");
+    let thrown = std::panic::catch_unwind(|| {
+        NativeRun::parse_dockerd_effective_uid(&reply, true, || PortListenerObservation::Absent)
+    })
+    .expect_err("multiple results must still refuse");
     let message = thrown.downcast_ref::<String>().unwrap();
     assert!(message.ends_with("outcome=rejected count=multiple uid=numeric"));
     assert!(!message.contains("4294967296"));
@@ -2226,8 +2439,10 @@ fn port_daemon_identity_suffix_requires_complete_numeric_refusal() {
 fn port_daemon_uid_reply_preserves_refusal_and_private_data() {
     for observe in [false, true] {
         assert_eq!(
-            NativeRun::parse_dockerd_effective_uid(b"1:1234\n", observe),
-            1234
+            NativeRun::parse_dockerd_effective_uid(b"1:1234\n", observe, || {
+                PortListenerObservation::Absent
+            }),
+            PortDaemonUid::Singleton(1234)
         );
     }
 
@@ -2332,9 +2547,12 @@ fn port_daemon_uid_reply_preserves_refusal_and_private_data() {
         (b"2:\xff\n", true, "malformed"),
         (b"1:4294967296\n", true, "rejected count=one uid=numeric"),
     ] {
-        let failure =
-            std::panic::catch_unwind(|| NativeRun::parse_dockerd_effective_uid(reply, observe))
-                .expect_err("ambiguous or malformed UID evidence must fail closed");
+        let failure = std::panic::catch_unwind(|| {
+            NativeRun::parse_dockerd_effective_uid(reply, observe, || {
+                PortListenerObservation::Absent
+            })
+        })
+        .expect_err("ambiguous or malformed UID evidence must fail closed");
         let payload = failure
             .downcast_ref::<String>()
             .map(String::as_str)
@@ -2344,6 +2562,13 @@ fn port_daemon_uid_reply_preserves_refusal_and_private_data() {
 }
 
 const NATIVE_CLI_STREAM_LIMIT: usize = 8192;
+const PORT_COMMAND_LIMIT: usize = 512;
+const PORT_COMMAND_BYTE_LIMIT: usize = 8 * 1024 * 1024;
+// native-outer-observation.py bounds the normalized JSON before printing its LF.
+const PORT_LISTENER_SNAPSHOT_JSON_LIMIT: usize = 65_536;
+const PORT_LISTENER_SNAPSHOT_STREAM_LIMIT: usize = PORT_LISTENER_SNAPSHOT_JSON_LIMIT + 1;
+const PORT_LISTENER_SNAPSHOT_TIME: Duration = Duration::from_secs(2);
+const PORT_LISTENER_FRAME_LIMIT: usize = 96;
 const NAMESPACE_PROBE_MODES: &[&str] = &[
     "identity",
     "curl_version",
@@ -5029,4 +5254,774 @@ fn rootless_low_fixed_ports_missing_capability_and_api_floor_remain_pre_io_rejec
         .unwrap()
         .observation_id = ObservationId::fresh().unwrap();
     assert!(ValidatedCapabilities::new(&foreign_scope).is_err());
+}
+
+struct PortCountedSet {
+    relation: &'static str,
+    uid: &'static str,
+    pid_depth: &'static str,
+}
+
+impl PortCountedSet {
+    fn parse(row: &[u8], exact_count: u32, usable_uid: bool) -> Option<Self> {
+        if !usable_uid || !(2..=8).contains(&exact_count) {
+            return None;
+        }
+        let row = std::str::from_utf8(row)
+            .ok()?
+            .strip_suffix("......\n")?
+            .strip_prefix("P3 complete=many incomplete=0 race=0 relation=")?;
+        let (relation, set) = row.split_once(" lifetime=stable set1=")?;
+        let relation = match relation {
+            "none" => "none",
+            "direct" => "direct",
+            _ => return None,
+        };
+        let (uid, pid_depth) = set.split_once('-')?;
+        let uid = match uid {
+            "fo" => "fixture_only",
+            "so" => "same_other",
+            "mf" => "mixed_fixture",
+            "mo" => "mixed_other",
+            _ => return None,
+        };
+        let pid_depth = match pid_depth {
+            "bo" => "base_only",
+            "un" => "uniform_nested",
+            "mx" => "mixed",
+            "na" => "unavailable",
+            _ => return None,
+        };
+        Some(Self {
+            relation,
+            uid,
+            pid_depth,
+        })
+    }
+
+    fn diagnostic(&self, listener: Option<&str>) -> String {
+        let Self {
+            relation,
+            uid,
+            pid_depth,
+        } = self;
+        let listener = listener.map_or_else(String::new, |phase| format!(" listener={phase}"));
+        format!(
+            " complete=many incomplete=0 race=0 relation={relation} lifetime=stable peer=unavailable\nDOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG: uid={uid} pid_depth={pid_depth}{listener}"
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PortSocketNode(u64, u64);
+
+fn port_listener_snapshot_budget(
+    calls: usize,
+    bytes: usize,
+    snapshot_extra: usize,
+) -> Option<usize> {
+    let snapshot_calls = 1 + snapshot_extra;
+    // Both private streams can charge one overflow byte before refusing.
+    let needed = PORT_LISTENER_SNAPSHOT_STREAM_LIMIT + PORT_LISTENER_FRAME_LIMIT + 2;
+    (PORT_COMMAND_LIMIT.saturating_sub(calls) > snapshot_calls
+        && PORT_COMMAND_BYTE_LIMIT.saturating_sub(bytes) >= needed)
+        .then_some(snapshot_calls)
+}
+
+impl PortSocketNode {
+    fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
+        (metadata.file_type().is_socket() && metadata.ino() > 0)
+            .then_some(Self(metadata.dev(), metadata.ino()))
+    }
+}
+
+struct PortListenerBinding {
+    path: PathBuf,
+    socket: File,
+    node: PortSocketNode,
+    outer_id: String,
+    proc: File,
+    pid: u32,
+    started_at: String,
+    start_ticks: u64,
+}
+
+impl PortListenerBinding {
+    fn hold(capture: &Path, path: &Path, identity: &str) -> Option<Self> {
+        let metadata = fs::symlink_metadata(capture).ok()?;
+        if !capture.is_absolute()
+            || !metadata.is_dir()
+            || metadata.mode() & 0o777 != 0o700
+            || capture.join("socket/docker.sock") != path
+        {
+            return None;
+        }
+        let mut fields = identity.split('|');
+        let outer_id = fields.next()?.to_owned();
+        let pid = fields.next()?.parse().ok()?;
+        let launch = fields.next()?;
+        let start_ticks = fields.next()?.parse().ok()?;
+        if !canonical_id(&outer_id) || pid <= 1 || start_ticks == 0 || fields.next().is_some() {
+            return None;
+        }
+        let (encoded, rest) = launch.as_bytes().as_chunks::<2>();
+        if encoded.is_empty()
+            || launch.len() > 128
+            || !rest.is_empty()
+            || !launch.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let started_at = String::from_utf8(
+            encoded
+                .iter()
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+                .collect::<Option<Vec<_>>>()?,
+        )
+        .ok()?;
+        if !started_at
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        {
+            return None;
+        }
+        let proc = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(format!("/proc/{pid}"))
+            .ok()?;
+        let socket = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(path)
+            .ok()?;
+        let node = PortSocketNode::from_metadata(&socket.metadata().ok()?)?;
+        let binding = Self {
+            path: path.into(),
+            socket,
+            node,
+            outer_id,
+            proc,
+            pid,
+            started_at,
+            start_ticks,
+        };
+        binding.current().then_some(binding)
+    }
+
+    fn current(&self) -> bool {
+        let current = fs::symlink_metadata(&self.path)
+            .ok()
+            .and_then(|info| PortSocketNode::from_metadata(&info));
+        let held = self
+            .socket
+            .metadata()
+            .ok()
+            .and_then(|info| PortSocketNode::from_metadata(&info));
+        current == Some(self.node)
+            && held == Some(self.node)
+            && self.path.parent().is_some_and(|parent| {
+                parent
+                    .canonicalize()
+                    .is_ok_and(|observed| observed == parent)
+            })
+            && self.ticks() == Some(self.start_ticks)
+    }
+
+    fn ticks(&self) -> Option<u64> {
+        let stat = File::open(format!("/proc/self/fd/{}/stat", self.proc.as_raw_fd())).ok()?;
+        let mut bytes = String::new();
+        if stat.take(4097).read_to_string(&mut bytes).ok()? > 4096 || !bytes.ends_with('\n') {
+            return None;
+        }
+        let (process, rest) = bytes.rsplit_once(") ")?;
+        if !process.starts_with(&format!("{} (", self.pid)) {
+            return None;
+        }
+        let mut fields = rest.split_whitespace();
+        if !matches!(
+            fields.next()?,
+            "R" | "S" | "D" | "T" | "t" | "I" | "P" | "W"
+        ) {
+            return None;
+        }
+        fields.nth(18)?.parse().ok()
+    }
+
+    fn check_snapshot(
+        &self,
+        status: Option<i32>,
+        bytes: &[u8],
+        run: &str,
+        digest: &str,
+        on_time: impl FnOnce() -> bool,
+    ) -> Result<(), PortListenerObservation> {
+        if status != Some(0) || !self.matches_snapshot(bytes, run, digest) || !self.current() {
+            return Err(PortListenerObservation::Refused("mount"));
+        }
+        if !on_time() {
+            return Err(PortListenerObservation::Late);
+        }
+        Ok(())
+    }
+
+    fn matches_snapshot(&self, bytes: &[u8], run: &str, digest: &str) -> bool {
+        let Some(json) = bytes.strip_suffix(b"\n") else {
+            return false;
+        };
+        if json.len() > PORT_LISTENER_SNAPSHOT_JSON_LIMIT {
+            return false;
+        }
+        let Ok(UniqueDiagnosticJson(outer)) = serde_json::from_slice(json) else {
+            return false;
+        };
+        let Some(mounts) = outer["Mounts"].as_array() else {
+            return false;
+        };
+        let mut guest = mounts
+            .iter()
+            .filter(|mount| mount["Destination"] == "/dockerlens-native");
+        outer["Id"] == self.outer_id
+            && outer["Name"].as_str().is_some_and(|name| {
+                name.strip_prefix('/').unwrap_or(name) == format!("dl-native-{run}")
+            })
+            && outer["ImageDigest"] == digest
+            && outer["State"]["Running"] == true
+            && outer["State"]["Pid"].as_u64() == Some(u64::from(self.pid))
+            && outer["State"]["StartedAt"]
+                .as_str()
+                .is_some_and(|snapshot| port_listener_same_start(&self.started_at, snapshot))
+            && outer["Config"]["Labels"]["io.dockerlens.native-run"] == run
+            && guest.next().is_some_and(|mount| {
+                mount["Type"] == "bind"
+                    && mount["RW"] == true
+                    && mount["Source"].as_str() == self.path.parent().and_then(Path::to_str)
+            })
+            && guest.next().is_none()
+    }
+}
+
+fn port_listener_same_start(namespace: &str, snapshot: &str) -> bool {
+    let Some((date, clock)) = snapshot.split_once('T') else {
+        return false;
+    };
+    if date.is_empty() || clock.is_empty() {
+        return false;
+    }
+    // Docker can expose the same timestamp as a string. Podman's Go template
+    // can render its UTC time.Time with a space and a textual zone instead.
+    namespace == snapshot
+        || namespace
+            .strip_suffix(" +0000 UTC")
+            .and_then(|stamp| stamp.split_once(' '))
+            .zip(clock.strip_suffix('Z'))
+            .is_some_and(|(stamp, utc_clock)| stamp == (date, utc_clock))
+}
+
+#[derive(PartialEq, Eq)]
+struct PortServingDaemon {
+    effective: u32,
+}
+
+#[derive(PartialEq, Eq)]
+enum PortDaemonUid {
+    Singleton(u32),
+    Listener(PortServingDaemon),
+}
+
+impl std::fmt::Debug for PortDaemonUid {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("closed native UID decision")
+    }
+}
+
+enum PortListenerObservation {
+    Absent,
+    Refused(&'static str),
+    Late,
+    Serving(PortServingDaemon),
+}
+
+fn finish_port_listener_observation(
+    status: Option<i32>,
+    output: &[u8],
+    expected: PortSocketNode,
+    current: impl FnOnce() -> bool,
+    time_left: impl FnOnce() -> Duration,
+) -> PortListenerObservation {
+    let result = port_listener_result(status, output, expected, current());
+    if time_left().is_zero() {
+        return PortListenerObservation::Late;
+    }
+    result
+}
+
+fn port_listener_result(
+    status: Option<i32>,
+    output: &[u8],
+    expected: PortSocketNode,
+    current: bool,
+) -> PortListenerObservation {
+    if !current {
+        return PortListenerObservation::Refused("changed");
+    }
+    if status == Some(124) {
+        return PortListenerObservation::Refused("timeout");
+    }
+    if status != Some(0) {
+        // A 137 may come from the child or from a supervising timer.
+        return PortListenerObservation::Refused("unavailable");
+    }
+    if let Some(proof) = parse_port_listener_join(output, expected) {
+        return PortListenerObservation::Serving(proof);
+    }
+    if let Some(phase) = output
+        .strip_prefix(b"DLPORT-LISTENER1 ")
+        .and_then(|row| row.strip_suffix(b"\n"))
+        && let Some(phase) = [
+            "scope",
+            "node",
+            "service",
+            "launcher",
+            "namespace",
+            "connect",
+            "process",
+            "listener",
+            "descriptor",
+            "changed",
+            "uid",
+        ]
+        .into_iter()
+        .find(|value| value.as_bytes() == phase)
+    {
+        return PortListenerObservation::Refused(phase);
+    }
+    PortListenerObservation::Refused("unavailable")
+}
+
+fn emit_port_serving_listener_marker() {
+    // The exact-test wrapper needs this finite marker on successful libtest runs.
+    let _ = writeln!(
+        std::io::stderr(),
+        "DOCKERLENS_NATIVE_CHECK: port_serving_listener_verified"
+    );
+}
+
+fn parse_port_listener_join(output: &[u8], expected: PortSocketNode) -> Option<PortServingDaemon> {
+    fn decimal(value: &str) -> Option<u64> {
+        if value.is_empty()
+            || (value.len() > 1 && value.starts_with('0'))
+            || !value.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        value.parse().ok()
+    }
+    let frame = std::str::from_utf8(output)
+        .ok()?
+        .strip_prefix("DLPORT-LISTENER2 joined ")?
+        .strip_suffix('\n')?;
+    let (uid, node) = frame.split_once(' ')?;
+    let (device, inode) = node.split_once(':')?;
+    let effective = u32::try_from(decimal(uid)?).ok()?;
+    (effective == 1000 && PortSocketNode(decimal(device)?, decimal(inode)?) == expected)
+        .then_some(PortServingDaemon { effective })
+}
+
+#[test]
+fn port_listener_feeds_only_the_joined_effective_uid_or_preserves_the_refusal() {
+    let uid = b"2:1234\nP3 complete=many incomplete=0 race=0 relation=none lifetime=stable set1=mf-mx......\n";
+    let node = PortSocketNode(12, 34);
+    let joined = b"DLPORT-LISTENER2 joined 1000 12:34\n";
+    assert_eq!(
+        NativeRun::parse_dockerd_effective_uid(uid, true, || finish_port_listener_observation(
+            Some(0),
+            joined,
+            node,
+            || true,
+            || Duration::from_secs(1)
+        )),
+        PortDaemonUid::Listener(PortServingDaemon { effective: 1000 })
+    );
+    for (status, wire, current, expected) in [
+        (Some(0), &joined[..], false, "changed"),
+        (Some(0), b"DLPORT-LISTENER1 joined\n", true, "unavailable"),
+        (Some(0), b"DLPORT-LISTENER1 uid\n", true, "uid"),
+        (
+            Some(0),
+            b"DLPORT-LISTENER2 joined 1000 12:34\nDLPORT-LISTENER2 joined 1000 12:34\n",
+            true,
+            "unavailable",
+        ),
+        (
+            Some(0),
+            b"DLPORT-LISTENER2 joined 1000 12:34",
+            true,
+            "unavailable",
+        ),
+        (
+            Some(0),
+            b"DLPORT-LISTENER2 joined 01000 12:34\n",
+            true,
+            "unavailable",
+        ),
+        (
+            Some(0),
+            b"DLPORT-LISTENER2 joined 4294967296 12:34\n",
+            true,
+            "unavailable",
+        ),
+        (
+            Some(0),
+            b"DLPORT-LISTENER2 joined 1234 12:34\n",
+            true,
+            "unavailable",
+        ),
+        (
+            Some(0),
+            b"DLPORT-LISTENER2 joined 1000 12:35\n",
+            true,
+            "unavailable",
+        ),
+        (
+            Some(0),
+            b"DLPORT-LISTENER2 joined 1000 13:34\n",
+            true,
+            "unavailable",
+        ),
+        (None, joined, true, "unavailable"),
+        (Some(137), joined, true, "unavailable"),
+        (Some(1), joined, true, "unavailable"),
+        (Some(124), joined, true, "timeout"),
+    ] {
+        let failed = std::panic::catch_unwind(|| {
+            NativeRun::parse_dockerd_effective_uid(uid, true, || {
+                port_listener_result(status, wire, node, current)
+            })
+        })
+        .expect_err("incomplete, late or unbound evidence must preserve the refusal");
+        let detail = failed.downcast_ref::<String>().unwrap();
+        assert!(detail.starts_with(
+            "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count=multiple uid=numeric"
+        ));
+        assert!(detail.ends_with(&format!("listener={expected}")));
+        assert!(!detail.contains("1234") && !detail.contains("1000"));
+    }
+    assert_eq!(
+        NativeRun::parse_dockerd_effective_uid(b"1:1234\n", true, || unreachable!()),
+        PortDaemonUid::Singleton(1234)
+    );
+    let failed = std::panic::catch_unwind(|| {
+        NativeRun::parse_dockerd_effective_uid(b"2:1234\n", true, || unreachable!())
+    })
+    .unwrap_err();
+    assert!(
+        failed
+            .downcast_ref::<String>()
+            .unwrap()
+            .ends_with("outcome=rejected count=multiple uid=numeric")
+    );
+    assert!(
+        std::panic::catch_unwind(|| {
+            NativeRun::parse_dockerd_effective_uid(uid, false, || unreachable!())
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn port_listener_rejects_a_join_completed_at_the_final_identity_cutoff() {
+    let uid = b"2:1234\nP3 complete=many incomplete=0 race=0 relation=none lifetime=stable set1=mf-mx......\n";
+    let joined = b"DLPORT-LISTENER2 joined 1000 12:34\n";
+    let failed = std::panic::catch_unwind(|| {
+        NativeRun::parse_dockerd_effective_uid(uid, true, || {
+            let identity_read = Cell::new(false);
+            let observation = finish_port_listener_observation(
+                Some(0),
+                joined,
+                PortSocketNode(12, 34),
+                || {
+                    identity_read.set(true);
+                    true
+                },
+                || {
+                    if identity_read.get() {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(1)
+                    }
+                },
+            );
+            assert!(matches!(observation, PortListenerObservation::Late));
+            observation
+        })
+    })
+    .expect_err("late evidence must preserve the original refusal");
+    assert!(
+        failed
+            .downcast_ref::<String>()
+            .unwrap()
+            .ends_with("listener=late")
+    );
+}
+
+#[test]
+fn port_listener_snapshot_charges_both_backends_at_the_call_boundary() {
+    let run = start_window_control_run();
+    let needed = PORT_LISTENER_SNAPSHOT_STREAM_LIMIT + PORT_LISTENER_FRAME_LIMIT + 2;
+    let at_byte_boundary = PORT_COMMAND_BYTE_LIMIT - needed;
+    for (extra, remaining) in [(0, 2), (1, 3)] {
+        run.calls.set(PORT_COMMAND_LIMIT - remaining);
+        let cost = port_listener_snapshot_budget(run.calls.get(), at_byte_boundary, extra).unwrap();
+        assert_eq!(cost, 1 + extra);
+        assert!(
+            port_listener_snapshot_budget(run.calls.get() + 1, at_byte_boundary, extra).is_none()
+        );
+        assert!(
+            port_listener_snapshot_budget(run.calls.get(), at_byte_boundary + 1, extra).is_none()
+        );
+        assert_eq!(
+            run.capture_listener_child(&mut Command::new("/bin/true"), 1, cost),
+            (Some(0), Vec::new())
+        );
+        assert_eq!(run.calls.get(), PORT_COMMAND_LIMIT - 1);
+        assert_eq!(
+            run.capture_listener_child(&mut Command::new("/bin/true"), 1, 1),
+            (Some(0), Vec::new())
+        );
+        assert_eq!(run.calls.get(), PORT_COMMAND_LIMIT);
+        assert_eq!(
+            run.capture_listener_child(&mut Command::new("/bin/true"), 1, 1),
+            (None, Vec::new())
+        );
+        assert_eq!(run.calls.get(), PORT_COMMAND_LIMIT);
+    }
+}
+
+#[test]
+fn port_listener_binding_refuses_a_foreign_mount_generation_or_socket_leaf() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    use std::os::unix::net::UnixListener;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let pid = std::process::id();
+    let directory = std::env::temp_dir().join(format!(
+        "dl-port-listener-{pid}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let directory = Scratch(directory.canonicalize().unwrap());
+    let bind_source = directory.0.join("socket");
+    fs::create_dir(&bind_source).unwrap();
+    let socket = bind_source.join("docker.sock");
+    let _original = UnixListener::bind(&socket).unwrap();
+    let outer_id = "a".repeat(64);
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let ticks = stat
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap();
+    let identity_for = |started: &str| {
+        let encoded: String = started.bytes().map(|byte| format!("{byte:02x}")).collect();
+        format!("{outer_id}|{pid}|{encoded}|{ticks}")
+    };
+    let started = "2026-12-19T18:35:10.123456789Z";
+    let identity = identity_for(started);
+    let binding = PortListenerBinding::hold(&directory.0, &socket, &identity).unwrap();
+    let digest = format!("sha256:{}", "b".repeat(64));
+    let env: Vec<_> = (0..64)
+        .map(|index| format!("FIXTURE_ENV_{index}={}", "value".repeat(24)))
+        .collect();
+    let snapshot = json!({
+        "Id": outer_id, "Name": "dl-native-Ab12Cd34", "ImageDigest": digest,
+        "State": { "Running": true, "Pid": pid, "StartedAt": started },
+        "Config": {
+            "Env": env,
+            "Labels": { "io.dockerlens.native-run": "Ab12Cd34" },
+            "Annotations": { "io.dockerlens.fixture": "" },
+        },
+        "Mounts": [{ "Destination": "/dockerlens-native", "Source": bind_source, "Type": "bind", "RW": true }],
+    });
+    let frame = |value: &Value| {
+        let mut bytes = serde_json::to_vec(value).unwrap();
+        bytes.push(b'\n');
+        bytes
+    };
+    let wire = frame(&snapshot);
+    assert!(wire.len() > NATIVE_CLI_STREAM_LIMIT);
+    assert!(binding.current());
+    assert!(binding.matches_snapshot(&wire, "Ab12Cd34", &digest));
+    assert!(!binding.matches_snapshot(&wire[..wire.len() - 1], "Ab12Cd34", &digest));
+    let duplicate =
+        String::from_utf8(wire.clone())
+            .unwrap()
+            .replacen("\"Env\":", "\"Env\":[],\"Env\":", 1);
+    assert!(!binding.matches_snapshot(duplicate.as_bytes(), "Ab12Cd34", &digest));
+    let podman_identity = identity_for("2026-12-19 18:35:10.123456789 +0000 UTC");
+    let podman = PortListenerBinding::hold(&directory.0, &socket, &podman_identity).unwrap();
+    assert!(podman.matches_snapshot(&wire, "Ab12Cd34", &digest));
+    let stale_identity = identity_for("2026-12-19 18:35:10.123456788 +0000 UTC");
+    let stale = PortListenerBinding::hold(&directory.0, &socket, &stale_identity).unwrap();
+    assert!(!stale.matches_snapshot(&wire, "Ab12Cd34", &digest));
+
+    let mut exact = snapshot.clone();
+    exact["Config"]["Annotations"]["io.dockerlens.fixture"] =
+        json!("x".repeat(PORT_LISTENER_SNAPSHOT_STREAM_LIMIT - wire.len()));
+    let mut exact = frame(&exact);
+    assert_eq!(exact.len(), PORT_LISTENER_SNAPSHOT_STREAM_LIMIT);
+    let mut run = start_window_control_run();
+    run.created.clear();
+    run.uncertain_mutation.set(false);
+    run.cleaned = false;
+    let path = directory.0.join("snapshot.json");
+    fs::write(&path, &exact).unwrap();
+    let (status, observed) = run.capture_listener_child(
+        Command::new("/bin/cat").arg(&path),
+        PORT_LISTENER_SNAPSHOT_STREAM_LIMIT,
+        1,
+    );
+    assert_eq!(observed, exact);
+    assert!(
+        binding
+            .check_snapshot(status, &observed, "Ab12Cd34", &digest, || true)
+            .is_ok()
+    );
+    assert!(matches!(
+        binding.check_snapshot(status, &observed, "Ab12Cd34", &digest, || false),
+        Err(PortListenerObservation::Late)
+    ));
+
+    exact.push(b'\n');
+    fs::write(&path, &exact).unwrap();
+    let (status, truncated) = run.capture_listener_child(
+        Command::new("/bin/cat").arg(&path),
+        PORT_LISTENER_SNAPSHOT_STREAM_LIMIT,
+        1,
+    );
+    assert_eq!(status, None);
+    assert_eq!(truncated.len(), PORT_LISTENER_SNAPSHOT_STREAM_LIMIT + 1);
+    assert_eq!(run.calls.get(), 2);
+    assert_eq!(run.bytes.get(), observed.len() + truncated.len());
+    let uid = b"2:1234\nP3 complete=many incomplete=0 race=0 relation=none lifetime=stable set1=mf-mx......\n";
+    let failed = std::panic::catch_unwind(|| {
+        NativeRun::parse_dockerd_effective_uid(uid, true, || {
+            binding
+                .check_snapshot(status, &truncated, "Ab12Cd34", &digest, || true)
+                .unwrap_err()
+        })
+    })
+    .expect_err("oversized snapshot preserves the counted UID refusal");
+    assert!(
+        failed
+            .downcast_ref::<String>()
+            .unwrap()
+            .ends_with("listener=mount")
+    );
+    assert!(run.cleanup_attempt("primary"));
+    assert!(run.cleaned);
+    assert_eq!(run.calls.get(), 2);
+
+    for (path, value) in [
+        ("/Mounts/0/Source", json!("/other/socket")),
+        ("/Mounts/0/RW", json!(false)),
+        ("/State/Pid", json!(pid + 1)),
+        ("/State/StartedAt", json!("2026-12-19T18:35:10.123456788Z")),
+        ("/State/StartedAt", Value::Null),
+        ("/ImageDigest", json!("foreign")),
+        (
+            "/Mounts",
+            json!([snapshot["Mounts"][0].clone(), snapshot["Mounts"][0].clone()]),
+        ),
+    ] {
+        let mut bad = snapshot.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(!binding.matches_snapshot(&frame(&bad), "Ab12Cd34", &digest));
+    }
+    assert!(PortListenerBinding::hold(&directory.0, &socket, &format!("{identity}0")).is_none());
+    fs::rename(&socket, bind_source.join("original.sock")).unwrap();
+    symlink("original.sock", &socket).unwrap();
+    assert!(!binding.current());
+    assert!(PortListenerBinding::hold(&directory.0, &socket, &identity).is_none());
+    fs::remove_file(&socket).unwrap();
+    let _replacement = UnixListener::bind(&socket).unwrap();
+    assert!(!binding.current());
+}
+
+#[test]
+fn port_daemon_counted_scanner_feeds_the_real_uid_refusal_parser() {
+    let fixture = r#"
+proc=$(mktemp -d)
+trap 'rm -r -- "$proc"' EXIT
+for pid in 1 2; do
+  uid=1000; namespaces=$pid
+  if [ "$pid" = 2 ]; then uid=1234; namespaces=$(printf '2\t8'); fi
+  mkdir "$proc/$pid"
+  printf 'dockerd\n' > "$proc/$pid/comm"
+  printf 'Name:\tdockerd\nState:\tS\nTgid:\t%s\nPid:\t%s\nPPid:\t0\nUid:\t111\t%s\t222\t333\nNStgid:\t%s\nNSpid:\t%s\n' \
+    "$pid" "$pid" "$uid" "$namespaces" "$namespaces" > "$proc/$pid/status"
+  awk -v pid="$pid" 'BEGIN {
+    printf "%s (dockerd) S", pid
+    for (field = 2; field <= 50; field++) printf " %d", field == 20 ? pid : 0
+    print ""
+  }' > "$proc/$pid/stat"
+done
+"#;
+    let scanner = include_str!("native_dockerd_uid_scan.sh").replacen("/proc/", "\"$proc\"/", 1);
+    let output = Command::new("/bin/sh")
+        .args([
+            "-ec",
+            &format!("{fixture}{scanner}"),
+            "scanner",
+            "port-observe-v3",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    let wire = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        wire,
+        "2:1234\nP3 complete=many incomplete=0 race=0 relation=none lifetime=stable set1=mf-mx......\n"
+    );
+
+    let rejected =
+        "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count=multiple uid=numeric";
+    let detail =
+        " complete=many incomplete=0 race=0 relation=none lifetime=stable peer=unavailable";
+    let counted = "DOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG: uid=mixed_fixture pid_depth=mixed";
+    let legacy = format!("2:1234\nP2{detail}\n");
+    for (reply, expected) in [
+        (wire.clone(), format!("{rejected}{detail}\n{counted}")),
+        (wire.replace("mf-mx", "mf-xx"), rejected.into()),
+        (
+            wire.replace("lifetime=stable", "lifetime=changed"),
+            rejected.into(),
+        ),
+        (
+            format!("{wire}{}\n", wire.lines().nth(1).unwrap()),
+            rejected.into(),
+        ),
+        (legacy, format!("{rejected}{detail}")),
+    ] {
+        let failed = std::panic::catch_unwind(|| {
+            NativeRun::parse_dockerd_effective_uid(reply.as_bytes(), true, || {
+                PortListenerObservation::Absent
+            })
+        })
+        .expect_err("every multiple process result must still refuse");
+        assert_eq!(failed.downcast_ref::<String>(), Some(&expected));
+    }
 }

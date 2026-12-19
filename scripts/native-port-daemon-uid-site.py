@@ -18,6 +18,14 @@ DETAIL = re.compile(
     rb"(?: relation=(?P<relation>direct|none|unavailable)"
     rb" lifetime=(?P<lifetime>stable|changed|unavailable) peer=unavailable)?)?"
 )
+COUNTED_SET = re.compile(
+    rb"DOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG: "
+    rb"uid=(?:fixture_only|same_other|mixed_fixture|mixed_other) "
+    rb"pid_depth=(?:base_only|uniform_nested|mixed|unavailable)"
+)
+LISTENER = re.compile(
+    rb"joined|scope|node|service|launcher|namespace|connect|process|listener|descriptor|changed|uid|mount|budget|late|timeout|unavailable"
+)
 SITES = {
     b"child_failure": (
         rb'^        if !output\.status\.success\(\) \{\n'
@@ -30,7 +38,7 @@ SITES = {
         rb'        \}$'
     ),
     b"mode_mismatch": (
-        rb'^        let effective = self\.dockerd_effective_uid\(\);\n'
+        rb'^        let \(effective, listener_scan\) = self\.dockerd_effective_uid\(listener_binding\.as_ref\(\)\);\n'
         rb'        (assert!)\(\n'
         rb'            if observed_rootless \{\n'
         rb'                effective > 0\n'
@@ -42,7 +50,7 @@ SITES = {
     ),
     b"rejected": (
         rb'^        match \(count, uid_field, effective_uid\) \{\n'
-        rb'            \("one", "numeric", Ok\(effective\)\) => effective,\n'
+        rb'            \("one", "numeric", Ok\(effective\)\) => PortDaemonUid::Singleton\(effective\),\n'
         rb'            _ => (panic!)\(\n'
         rb'                "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: outcome=rejected count=\{count\} uid=\{uid_field\}\{suffix\}"\n'
         rb'            \),\n'
@@ -123,9 +131,40 @@ def project(record):
     return None
 
 
+def project_counted_set(record):
+    lines = record.split(b"\n", 2)
+    if len(lines) != 3:
+        return None
+    original = b"\n".join(lines[:2]) + b"\n"
+    if len(original) > 256:
+        return None
+    detail = project(original)
+    if detail is None:
+        return None
+    counted, separator, listener = lines[2].removesuffix(b"\n").partition(b" listener=")
+    match = DETAIL.fullmatch(detail)
+    if (
+        lines[2].endswith(b"\n")
+        and COUNTED_SET.fullmatch(counted)
+        and match is not None
+        and match[1] == b"rejected count=multiple uid=numeric"
+        and match.group("relation") in (b"direct", b"none")
+        and match.group("lifetime") == b"stable"
+    ):
+        if separator and LISTENER.fullmatch(listener):
+            counted += separator + listener
+        return counted + b"\n" + detail
+    return detail
+
+
 if __name__ == "__main__":
-    record = sys.stdin.buffer.read(257)
-    if len(record) <= 256 and record.endswith(b"\n"):
-        detail = project(record)
-        if detail is not None:
-            sys.stdout.buffer.write(detail + b"\n")
+    if sys.argv[1:] == ["--counted-set"]:
+        # Bound the optional record independently. Preserve an already
+        # validated original line if the supplementary transport is invalid.
+        record = sys.stdin.buffer.read(386)
+        detail = project_counted_set(record)
+    else:
+        record = sys.stdin.buffer.read(257)
+        detail = project(record) if len(record) <= 256 and record.endswith(b"\n") else None
+    if detail is not None:
+        sys.stdout.buffer.write(detail + b"\n")

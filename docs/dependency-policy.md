@@ -241,13 +241,12 @@ The decoder's exact serde_json requirement in `Cargo.toml` owns the reviewed
 Engine JSON parser version. Its registry checksum and complete resolution are
 recorded in `Cargo.lock`; consumers must resolve the reviewed dependency rather
 than downgrade their own locked parser to an older DockerLens requirement.
-The bounded Unix-socket connector pins socket2 0.6.5
-for connect_timeout. Cargo.lock
-records their dependency graphs and registry checksums. Renovate owns Cargo
-manifest pins and lockfile through its Cargo manager. rust-toolchain.toml pins
-Rust 1.98.1; Cargo.toml declares the same MSRV, 1.98.1. Clippy derives its MSRV
-from that manifest without a separate override. Rust distribution uses its
-standard toolchain integrity mechanism; no separate checksum is claimed.
+The bounded Unix-socket connector pins socket2 `=0.6.7` for `connect_timeout`.
+`Cargo.lock` records the dependency graphs and registry checksums. Renovate's
+Cargo manager owns the manifest pins and lockfile. `rust-toolchain.toml` pins
+development Rust 1.100.1. `Cargo.toml` declares Rust 1.98.1 as the minimum.
+Clippy derives its MSRV from that manifest. Rust distribution uses its
+standard toolchain integrity mechanism.
 `scripts/check-msrv.sh` derives that minimum from `Cargo.toml` and asks
 rustup to install its verified distribution before checking all targets, using
 `--no-self-update` so compiler installation does not update the separately
@@ -257,12 +256,12 @@ compiler selection remain required. The
 serde_json pin remains owned by Renovate's existing Cargo manager; no regex
 manager, manager path, grouping rule, or additional dependency is needed.
 
-The Rust 1.98.1 minimum alignment changes no extraction path or dependency
-resolution. The existing toolchain regex extracts exactly one 1.98.1 channel;
-the enabled Cargo manager owns the manifest and lockfile, and GitHub Actions
-owns Action refs. No new or duplicate manager is needed. The exact qualified native-image tuples
-remain fixed during this overhaul. Local validation, PR/main Check,
-reviewed native dispatch, and Release validation consume the same
+The earlier Rust 1.98.1 minimum alignment preserved the extraction path and
+dependency resolution. The toolchain regex extracted the single development
+channel, which was 1.98.1 at that checkpoint. The qualified native-image tuples
+stayed fixed during that change. The Cargo manager still owns the manifest and
+lockfile, and the GitHub Actions manager owns Action refs. Local validation,
+PR/main Check, reviewed native dispatch, and Release validation consume the same
 `scripts/check-all.sh` and manifest-derived `scripts/check-msrv.sh`; no workflow
 pin or definition needs a separate version edit. Historical evidence and native
 Engine baselines retain their recorded versions.
@@ -477,13 +476,12 @@ unchanged.
 
 The AppArmor parser 4.0.1 and Ubuntu 24 observations above retain
 their historical scope. Current Check, reviewed native dispatch and
-release validation callers select `ubuntu-26.04`; the separate hosted
-boot trial admits `ImageOS=ubuntu26` and selects signed Resolute host
-packages while retaining its Noble guest. The existing parser bound
-does not admit a different installed parser on Ubuntu 26.04. Missing
-or changed prerequisites must still refuse; fresh exact-candidate
-qualification and any separately reviewed prerequisite update remain
-required before a compatibility claim.
+release validation callers select `ubuntu-26.04`. The current DockerLens
+AppArmor prerequisite requires exact parser 5.0.2, while the separate
+BoxFerry Ubuntu 24 consumer retains parser 4.0.1. The hosted boot trial
+admits `ImageOS=ubuntu26` and selects signed Resolute host packages while
+retaining its Noble guest. Missing or changed prerequisites refuse.
+Compatibility claims require fresh exact-candidate qualification.
 
 The no-change Renovate statements above concern their individual
 native-profile and cleanup changes. The hosted trial records below

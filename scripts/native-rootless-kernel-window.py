@@ -46,6 +46,8 @@ def admitted(environment):
     repository = environment.get("GITHUB_REPOSITORY")
     workflow = environment.get("GITHUB_WORKFLOW_REF", "")
     if repository == "Strukturpiloten/docker-lens":
+        if workflow == "Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main":
+            return environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         return re.fullmatch(r"Strukturpiloten/docker-lens/\.github/workflows/(check|native-validation|release-validation)\.yml@refs/heads/main", workflow) is not None
     return (repository == "Strukturpiloten/boxferry"
             and workflow == "Strukturpiloten/boxferry/.github/workflows/reviewed-docker-consumer-validation.yml@refs/heads/main")

@@ -14,6 +14,7 @@ SELECTED = "native_port_tests::live_port_publications_match_engine"
 PHASE = "DOCKERLENS_NATIVE_CHECK: port_outer_identity"
 CLEANUP = "DOCKERLENS_NATIVE_PORT_CLEANUP_DIAG: attempt=primary outcome=pass reserve=reserved mutation=clear"
 DETAIL = "DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG: "
+COUNTED = "DOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG: uid=mixed_fixture pid_depth=mixed"
 SUMMARY = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out;"
 
 
@@ -52,7 +53,7 @@ class NativePortDaemonUidTests(unittest.TestCase):
         return f"{pid} ({name}) {' '.join(fields)}\n"
 
     def scan_identity(self, parents, *, changes=None, status_override=None, stat_override=None,
-                      deadline=False):
+                      deadline=False, option="port-observe-v2"):
         scanner = (ROOT / "src/native_dockerd_uid_scan.sh").read_text()
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
@@ -88,7 +89,7 @@ head() {
 '''
             private = guard + scanner.replace("/proc/", '"$root"/', 1).replace(
                 "port_stat_sample() {", "original_port_stat_sample() {", 1)
-            argv = ["/bin/sh", "-ec", private, "scanner", path, "port-observe-v2"]
+            argv = ["/bin/sh", "-ec", private, "scanner", path, option]
             if deadline:
                 # The actual work timer owns both samples. Model its expiry
                 # on the readback without reaching an Engine or starting work.
@@ -113,6 +114,25 @@ head() {
                                                f"relation={relation} lifetime=stable peer=unavailable\n")
                 self.assertEqual(caps.count(1025), 2 * len(parents))
                 self.assertTrue(all(0 < cap <= 16384 - 2050 + 1 for cap in caps))
+
+    def test_counted_scan_distinguishes_uid_and_depth_without_changing_primary(self):
+        first = self.identity_status(1, 0).replace("\t1234\t", "\t1000\t")
+        first += "NStgid:\t1\nNSpid:\t1\n"
+        second = self.identity_status(2, 1) + "NStgid:\t2\t8\nNSpid:\t2\t8\n"
+        frame = "complete=many incomplete=0 race=0 relation=direct lifetime=stable"
+        for record, expected in (
+            (second, f"P3 {frame} set1=mf-mx......"),
+            (second.replace("NSpid:", "NSpid "), f"P3 {frame} set1=mf-na......"),
+            (second + "NSpid:\t2\t8\n", f"P3 {frame} set1=mf-na......"),
+            (second.replace("\t222\t", "\tinvalid\t"), f"P2 {frame} peer=unavailable"),
+        ):
+            with self.subTest(expected=expected, record=record):
+                result, reads, _ = self.scan_identity(
+                    (0, 1), option="port-observe-v3", status_override={1: first, 2: record}
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(result.stdout, f"2:1234\n{expected}\n")
+                self.assertEqual(reads, ["1", "2", "1", "2"])
 
     def test_scanner_abstains_on_incomplete_untrusted_or_changed_identity(self):
         primary = "2:1234\n"
@@ -301,23 +321,34 @@ head() {
                 self.assertEqual(self.scan(rows), primary)
                 self.assertEqual(self.scan(rows, observe=True), primary + optional)
 
-    def wrapper(self, transcript, status=101, *, lane="debian11-rootless", mode="rootless"):
+    def wrapper(self, transcript, status=101, *, lane="debian11-rootless", mode="rootless",
+                libtest=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cargo = root / "cargo"
-            cargo.write_text(
-                "#!/bin/sh\n"
-                f"case \" $* \" in *' --list '*) printf '%s\\n' '{SELECTED}: test' ;;\n"
-                '*) cat "$PORT_UID_TRANSCRIPT"; exit "$PORT_UID_STATUS" ;; esac\n'
-            )
+            if libtest is None:
+                cargo.write_text(
+                    "#!/bin/sh\n"
+                    f"case \" $* \" in *' --list '*) printf '%s\\n' '{SELECTED}: test' ;;\n"
+                    '*) cat "$PORT_UID_TRANSCRIPT"; exit "$PORT_UID_STATUS" ;; esac\n'
+                )
+            else:
+                cargo.write_text(
+                    "#!/bin/sh\n"
+                    'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\n'
+                    '[ "$#" -gt 0 ] || exit 2\n'
+                    'shift\nexec "$PORT_UID_LIBTEST" "$@"\n'
+                )
             cargo.chmod(0o700)
             raw = root / "transcript"
             raw.write_text(transcript)
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                       PORT_UID_TRANSCRIPT=str(raw), PORT_UID_STATUS=str(status),
+                       PORT_UID_LIBTEST=str(libtest or ""), NATIVE_LANE=lane, NATIVE_DAEMON_MODE=mode)
+            env.pop("RUST_TEST_NOCAPTURE", None)
             return subprocess.run(
                 [str(WRAPPER), "native_port", "live_port_publications_match_engine"],
-                env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
-                         PORT_UID_TRANSCRIPT=str(raw), PORT_UID_STATUS=str(status),
-                         NATIVE_LANE=lane, NATIVE_DAEMON_MODE=mode),
+                env=env,
                 capture_output=True, text=True, timeout=8, check=False,
             )
 
@@ -465,3 +496,94 @@ head() {
                         self.assertEqual(result.stderr.splitlines().count(payload), 1)
                     self.assertNotIn("9876543", result.stderr)
                     self.assertIn(CLEANUP, result.stderr)
+
+    def test_counted_wrapper_preserves_original_failure_and_separate_cleanup(self):
+        fields = ("rejected count=multiple uid=numeric complete=many incomplete=0 race=0 "
+                  "relation=none lifetime=stable peer=unavailable")
+        payload = DETAIL + "outcome=" + fields
+        for captured in (True, False):
+            with self.subTest(captured=captured):
+                raw = self.transcript(payload, captured=captured, site=self.coordinate(fields))
+                baseline = self.wrapper(raw)
+                self.assertEqual(baseline.stderr.splitlines().count(payload), 1)
+                self.assertIn(CLEANUP, baseline.stderr)
+                self.assertIn("failed (exit 101)", baseline.stderr)
+                for evidence, projected in (
+                    (COUNTED, COUNTED),
+                    (COUNTED + " listener=joined", COUNTED + " listener=joined"),
+                    (COUNTED + " listener=timeout", COUNTED + " listener=timeout"),
+                    (COUNTED + " listener=late", COUNTED + " listener=late"),
+                    (COUNTED + " listener=mount", COUNTED + " listener=mount"),
+                    (COUNTED + " listener=DLPORT-LISTENER2 joined 1000 12:34", COUNTED),
+                    (COUNTED + " listener=joined uid=PRIVATE_CANARY", COUNTED),
+                    (COUNTED + "\n" + COUNTED, None),
+                    (COUNTED.replace("pid_depth=mixed", "pid_depth=PRIVATE_CANARY"), None),
+                    ("unrelated\n" + COUNTED, None),
+                ):
+                    with self.subTest(evidence=evidence):
+                        result = self.wrapper(raw.replace(payload, payload + "\n" + evidence))
+                        expected = baseline.stderr
+                        if projected:
+                            expected = expected.replace(payload, projected + "\n" + payload)
+                        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                         (1, baseline.stdout, expected))
+                raw = raw.replace(payload, payload + "\n" + COUNTED + " listener=joined")
+                wrong_lane = self.wrapper(raw, lane="upstream-rootless")
+                self.assertEqual(wrong_lane.returncode, 1)
+                self.assertNotIn("DOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG", wrong_lane.stderr)
+                self.assertIn(CLEANUP, wrong_lane.stderr)
+                failed_cleanup = CLEANUP.replace("outcome=pass", "outcome=fail")
+                result = self.wrapper(raw.replace(CLEANUP, failed_cleanup))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("failed (exit 101)", result.stderr)
+                self.assertIn(failed_cleanup, result.stderr)
+                self.assertIn(payload, result.stderr)
+
+    def test_listener_branch_marker_requires_one_closed_match_and_a_pass(self):
+        marker = "DOCKERLENS_NATIVE_CHECK: port_serving_listener_verified"
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n"
+        for evidence, lane, status, expected in (
+            (marker, "debian11-rootless", 0, True),
+            (f"test {SELECTED} ... {marker}", "debian11-rootless", 0, True),
+            (f"test other::test ... {marker}", "debian11-rootless", 0, False),
+            (marker, "upstream-rootless", 0, False),
+            (marker, "debian11-rootless", 101, False),
+            (marker + "\n" + marker, "debian11-rootless", 0, False),
+            (f"{marker}\ntest {SELECTED} ... {marker}", "debian11-rootless", 0, False),
+            (marker + " uid=1000", "debian11-rootless", 0, False),
+        ):
+            with self.subTest(evidence=evidence, lane=lane, status=status):
+                result = self.wrapper(f"running 1 test\n{evidence}\n{summary}", status, lane=lane)
+                self.assertEqual(result.returncode, int(status != 0))
+                self.assertEqual(result.stdout.splitlines().count(marker), int(expected))
+                self.assertNotIn("uid=1000", result.stdout + result.stderr)
+
+    def test_listener_branch_marker_survives_real_default_libtest_capture(self):
+        marker = "DOCKERLENS_NATIVE_CHECK: port_serving_listener_verified"
+        signature = "fn emit_port_serving_listener_marker() {"
+        source = SOURCE.read_text()
+        start = source.index(signature)
+        end = source.index("\n}", start) + len("\n}")
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "listener_marker.rs"
+            libtest = fixture.with_suffix("")
+            fixture.write_text(
+                "use std::io::Write;\n" + source[start:end] + "\n"
+                "mod native_port_tests {\n"
+                "    #[test]\n"
+                "    #[ignore]\n"
+                "    fn live_port_publications_match_engine() {\n"
+                '        eprintln!("PRIVATE_LIBTEST_CANARY");\n'
+                "        super::emit_port_serving_listener_marker();\n"
+                "    }\n"
+                "}\n"
+            )
+            build = subprocess.run(["rustc", "--edition=2024", "--test", str(fixture),
+                                    "-o", str(libtest)], cwd=ROOT, capture_output=True,
+                                   text=True, timeout=30, check=False)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            result = self.wrapper("", libtest=libtest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [marker,
+                         "required native test passed: native_port::live_port_publications_match_engine"])
+        self.assertNotIn("PRIVATE_LIBTEST_CANARY", result.stdout + result.stderr)

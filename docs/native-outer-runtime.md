@@ -4,10 +4,9 @@
 Local execution defaults to rootful Podman. Empty/unknown values, remote selectors,
 wrong daemon identity and unavailable selected tools refuse; no probe-based or
 failure-driven fallback exists. Hosted native jobs explicitly select Docker.
-The same four digest-pinned **inner** Engines and BusyBox pin remain. The current
-coordinator requires twenty-three exact tests; source receipts and admission
-rules remain unchanged. Synthetic
-controls and definitions do not qualify a native lane.
+The coordinator uses four digest-pinned **inner** Engine fixtures and a
+digest-pinned BusyBox sidecar. It requires thirty-two exact tests per lane.
+Synthetic controls and definitions do not qualify a native lane.
 
 The [maintained GitHub-runner userns prerequisite](#maintained-github-runner-upstream-rootless-userns-prerequisite)
 requires exact owned-task label and per-job profile-removal evidence for hosted
@@ -30,13 +29,11 @@ records are not migrated by a DockerLens runner change. Both repository/platform
 pairs remain exact; cross-pairs refuse. A helper-closure update needs its own
 review and complete hash inventory.
 
-Runner metadata is not permission to alter host policy. The existing AppArmor
-userns prerequisite retains its Ubuntu 24/parser 4.0.1 boundary and refuses
-Ubuntu 26 before policy I/O. Fresh platform/parser/ABI/kernel-profile lifecycle
-evidence and a separate reviewed authorization are needed before that mutation
-can be enabled on Ubuntu 26. Consequently upstream-rootless and any aggregate
-requiring it may remain blocked after ordinary setup is aligned. Other missing
-Docker/service/executable/resource prerequisites still refuse normally.
+The maintained AppArmor userns prerequisite binds DockerLens Ubuntu 26 to
+parser 5.0.2 and the separate BoxFerry Ubuntu 24 consumer to parser 4.0.1.
+Runner metadata alone grants no permission to alter host policy. Both paths
+still require the exact AppArmor context, supported kernel features, held
+parser and ABI, and verified profile lifecycle described below.
 
 The internal runtime-receipt CLI now takes the selected exact runner label as
 its sixth argument after storage_root. The canonical preflight derives it from
@@ -275,12 +272,13 @@ The maintained source selector `github_runner_userns_v1` applies only to the
 owned `upstream-rootless` fixture with explicitly selected outer Docker in
 DockerLens's exact GitHub-hosted Ubuntu 26/Linux native job. The closed contexts
 are `check.yml` main `push`, `native-validation.yml` trusted-main
-`workflow_dispatch`, and `release-validation.yml` exact-main
-`workflow_dispatch`, all with job ID `native-conformance`. The release workflow
-is standalone; no `workflow_call` context is admitted. A clean checkout must
-match the supplied exact candidate SHA. The original caller checks clean HEAD
-before privilege escalation; the root helper never invokes caller-configured
-Git. Existing workflow actor/ref/exact-head admission remains authoritative:
+`workflow_dispatch`, the standalone `release-validation.yml` exact-main dispatch,
+and `release.yml` exact-main dispatch through its same-commit call to
+`release-validation.yml`. All use job ID `native-conformance`. The reusable
+validation job inherits the `release.yml` workflow ref and `workflow_dispatch`
+event. A clean checkout must match the supplied exact candidate SHA. The original
+caller checks clean HEAD before privilege escalation. The root helper never
+invokes caller-configured Git. Existing workflow actor/ref/exact-head admission remains authoritative:
 the environment guard prevents accidents and does not authenticate a caller.
 
 Every privileged helper phase requires the literal upstream-rootless lane and
@@ -435,8 +433,8 @@ package or compiled profile is added to the repository.
 ### Separate fixed BoxFerry reviewed-consumer mode
 
 [ADR 0038](decisions/0038-maintained-profile-for-box-consumer.md) supersedes only
-the former native-only consumer restriction. The native coordinator, three exact
-native contexts, state and cleanup receipt retain their existing semantics.
+the former native-only consumer restriction. The native coordinator and its
+state and cleanup receipt retain their existing semantics.
 The test helper also admits exactly the actual `Strukturpiloten/boxferry`
 `reviewed-docker-consumer-validation.yml@refs/heads/main` workflow, `lanes` job,
 `workflow_dispatch` at `refs/heads/main`, GitHub-hosted Ubuntu 24/Linux and

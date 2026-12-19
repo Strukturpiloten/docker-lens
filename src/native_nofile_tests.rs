@@ -3288,14 +3288,10 @@ fn case_capture_control_with_maps(
 
 fn bound_case_control_networks(run: &HealthRun) -> NofileNetworks {
     let mut networks = control_networks(run);
-    for index in 0..2 {
-        networks.owned[index].attempted = true;
-        networks.owned[index].authenticated = true;
-        networks.owned[index].id = Some(if index == 0 {
-            "b".repeat(64)
-        } else {
-            "c".repeat(64)
-        });
+    for (network, id_digit) in networks.owned.iter_mut().zip(["b", "c"]) {
+        network.attempted = true;
+        network.authenticated = true;
+        network.id = Some(id_digit.repeat(64));
     }
     networks
 }

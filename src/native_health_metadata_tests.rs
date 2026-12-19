@@ -946,7 +946,7 @@ impl std::fmt::Display for CapabilitiesFailure {
 
 impl NativeCommandCapture {
     fn require_success(self) -> Vec<u8> {
-        // Other selectors rely on the original literal panic payload.
+        kernel_wait::observe(self.status, self.error.is_empty());
         assert!(
             self.status.success() || CAPABILITIES_COMMAND.with(|scope| scope.get().is_some()),
             "original native command must complete successfully"
@@ -1572,7 +1572,7 @@ impl HealthRun {
         let url = format!("http://localhost{path}");
         command.extend(["--write-out", "\n%{http_code}", &url]);
         let _diagnostic_child = supplementary_diagnostic::child("curl_timer");
-        self.capture_process(
+        let capture = self.capture_process(
             || {
                 let mut timer = self.timer(cleanup, false);
                 timer.args(command);
@@ -1580,7 +1580,9 @@ impl HealthRun {
             },
             input.as_deref(),
             cleanup,
-        )
+        );
+        kernel_wait::arm_http_start(self, method, path, body.is_some(), cleanup);
+        capture
     }
 
     fn api_response(
@@ -2940,4 +2942,171 @@ fn health_metadata_exhausted_work_budget_preserves_authenticated_cleanup_capacit
     assert!(calls <= MAX_CALLS && bytes <= MAX_BYTES);
     assert!(!capture_room(MAX_CALLS, bytes, true));
     assert!(!capture_room(calls, MAX_BYTES, true));
+}
+
+// Selector 26's finite operation context. Other selectors have no active scope.
+mod kernel_wait {
+    use super::HealthRun;
+    use std::cell::Cell;
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Operation {
+        Absence,
+        Create,
+        BindInspect,
+        Start,
+        RunningInspect,
+        Observe,
+        StableInspect,
+    }
+
+    impl Operation {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Absence => "absence",
+                Self::Create => "create",
+                Self::BindInspect => "bind_inspect",
+                Self::Start => "start",
+                Self::RunningInspect => "running_inspect",
+                Self::Observe => "observe",
+                Self::StableInspect => "stable_inspect",
+            }
+        }
+
+        fn route(self, oracle: bool) -> &'static str {
+            match self {
+                Self::Create if oracle => "cli",
+                Self::Observe => "cli",
+                _ => "http",
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Active {
+        Idle,
+        Armed(usize, Operation),
+        HttpStart { owner: usize, slot: usize },
+        Suppressed,
+    }
+
+    thread_local! {
+        static COMMAND: Cell<Active> = const { Cell::new(Active::Idle) };
+    }
+
+    pub(super) struct Scope(bool);
+
+    impl Scope {
+        pub(super) fn enter(lane: &str, slot: usize, operation: Operation) -> Self {
+            if lane != "upstream-rootless" || slot >= 14 || matches!(operation, Operation::Start) {
+                return Self(false);
+            }
+            Self::activate(Active::Armed(slot, operation))
+        }
+
+        pub(super) fn http_start(run: &HealthRun, slot: usize) -> Self {
+            if run.lane != "upstream-rootless" || slot >= 14 {
+                return Self(false);
+            }
+            Self::activate(Active::HttpStart {
+                owner: std::ptr::from_ref(run).addr(),
+                slot,
+            })
+        }
+
+        fn activate(command: Active) -> Self {
+            COMMAND.with(|cell| {
+                let owner = matches!(cell.get(), Active::Idle);
+                cell.set(if owner { command } else { Active::Suppressed });
+                Self(owner)
+            })
+        }
+    }
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            if self.0 {
+                COMMAND.with(|cell| cell.set(Active::Idle));
+            }
+        }
+    }
+
+    // Kernel START is HTTP for both creation roles. Arm only the exact
+    // owned START result at its waited guard, never a neighboring inspect.
+    pub(super) fn arm_http_start(
+        run: &HealthRun,
+        method: &str,
+        path: &str,
+        has_body: bool,
+        cleanup: bool,
+    ) {
+        if method != "POST" || has_body || cleanup {
+            return;
+        }
+        COMMAND.with(|cell| {
+            let Active::HttpStart { owner, slot } = cell.get() else {
+                return;
+            };
+            if owner == std::ptr::from_ref(run).addr()
+                && run
+                    .ids
+                    .get(slot)
+                    .and_then(Option::as_deref)
+                    .is_some_and(|id| {
+                        path.strip_prefix("/v")
+                            .and_then(|path| path.strip_prefix(&run.api))
+                            .and_then(|path| path.strip_prefix("/containers/"))
+                            .and_then(|path| path.strip_prefix(id))
+                            == Some("/start")
+                    })
+            {
+                cell.set(Active::Armed(slot, Operation::Start));
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn armed_start() -> Option<(usize, &'static str)> {
+        COMMAND.with(|cell| match cell.get() {
+            Active::Armed(slot, Operation::Start) => {
+                Some((slot, Operation::Start.route(slot.is_multiple_of(2))))
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn observe(status: ExitStatus, stderr_empty: bool) {
+        let Some((slot, operation)) = COMMAND.with(|cell| {
+            let Active::Armed(slot, operation) = cell.get() else {
+                return None;
+            };
+            cell.set(Active::Suppressed);
+            Some((slot, operation))
+        }) else {
+            return;
+        };
+        // Refuse the timer's reserved or ambiguous exit statuses. Any signal
+        // belongs only to the waited process; it says nothing about inner work.
+        let (termination, code) = match (status.code(), status.signal()) {
+            (Some(code @ 1..=255), None) if !matches!(code, 124..=127 | 137) => ("exit", code),
+            (None, Some(signal @ 1..=64)) => ("signal", signal),
+            _ => return,
+        };
+        let oracle = slot.is_multiple_of(2);
+        let role = if oracle { "oracle" } else { "rendered" };
+        let op = operation.name();
+        let route = operation.route(oracle);
+        let stderr = if stderr_empty {
+            "empty"
+        } else {
+            "unclassified"
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "DOCKERLENS_NATIVE_KERNEL_WAIT: slot={slot} role={role} op={op} route={route} termination={termination} code={code} stderr={stderr}"
+        );
+    }
 }

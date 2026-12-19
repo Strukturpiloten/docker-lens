@@ -15,6 +15,8 @@ from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+with (ROOT / "rust-toolchain.toml").open("rb") as source:
+    TOOLCHAIN = tomllib.load(source)["toolchain"]["channel"]
 SPEC = importlib.util.spec_from_file_location("pids_worker_builder", ROOT / "scripts/build-native-pids-worker.py")
 BUILDER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILDER)
@@ -35,10 +37,14 @@ def elf(machine=62, program_types=(1,), dynamic=None):
     return data
 
 
+def compiler_metadata(host="x86_64-unknown-linux-gnu"):
+    return f"release: {TOOLCHAIN}\nhost: {host}\n".encode("ascii")
+
+
 def successful_compiler(argv, env, deadline, log, **_options):
     """Pure substitute: write inert ELF bytes without invoking any process."""
     if argv[0] == "rustc":
-        metadata = b"release: 1.98.1\nhost: x86_64-unknown-linux-gnu\n"
+        metadata = compiler_metadata()
         log.extend(metadata)
         return metadata
     destination = Path(env["CARGO_TARGET_DIR"]) / "x86_64-unknown-linux-gnu/release/examples/native-pids-worker"
@@ -406,7 +412,7 @@ class BuildReceiptTests(FakeToolBuild, unittest.TestCase):
         def unavailable_crt(argv, env, deadline, log, **_options):
             calls.append(argv)
             if argv[0] == "rustc":
-                return b"release: 1.98.1\nhost: x86_64-unknown-linux-gnu\n"
+                return compiler_metadata()
             log.extend(b"private missing static CRT diagnostic\n")
             raise BUILDER.Refused("compiler")
         with tempfile.TemporaryDirectory() as directory:
@@ -436,7 +442,7 @@ class BuildReceiptTests(FakeToolBuild, unittest.TestCase):
 
     def test_fake_compiler_static_bytes_closed_receipt(self):
         """No subprocess: fake commands emit metadata and inert ELF header bytes."""
-        compiler = b"rustc 1.98.1 (test)\nrelease: 1.98.1\nhost: x86_64-unknown-linux-gnu\n"
+        compiler = f"rustc {TOOLCHAIN} (test)\n".encode("ascii") + compiler_metadata()
         calls = []
         cargo_flags = []
         compiler_inode = None
@@ -494,6 +500,8 @@ class BuildReceiptTests(FakeToolBuild, unittest.TestCase):
                 "schema", "candidate", "toolchain", "compiler", "target", "flags", "profile", "build_tools", "binary", "size", "sha256", "elf",
                 "source_sha256", "controller_source_sha256", "cargo_lock_sha256", "cargo_manifest_sha256", "build_log_sha256", "build_log_size", "original_deadline_ns"})
             self.assertEqual(set(receipt["compiler"]), {"release", "host", "commit_hash", "commit_date", "llvm_version"})
+            self.assertEqual(receipt["toolchain"], TOOLCHAIN)
+            self.assertEqual(receipt["compiler"]["release"], TOOLCHAIN)
             self.assertEqual(receipt["profile"], {"name": "release", "opt-level": "z", "lto": "fat", "codegen-units": 1})
             self.assertEqual(receipt["flags"], "-C target-feature=+crt-static -C panic=abort -C strip=symbols -C linker-flavor=gcc -C linker-features=-lld")
             self.assertEqual(cargo_flags, [receipt["flags"]])
@@ -516,7 +524,7 @@ class BuildReceiptTests(FakeToolBuild, unittest.TestCase):
         cargo_flags = []
         def fake_command(argv, env, deadline, log, **_options):
             if argv[0] == "rustc":
-                raw = b"release: 1.98.1\nhost: aarch64-unknown-linux-gnu\n"
+                raw = compiler_metadata("aarch64-unknown-linux-gnu")
                 log.extend(raw)
                 return raw
             self.assertEqual(argv[argv.index("--target") + 1], "aarch64-unknown-linux-gnu")
@@ -532,6 +540,8 @@ class BuildReceiptTests(FakeToolBuild, unittest.TestCase):
                     patch.object(BUILDER.platform, "system", return_value="Linux"):
                 BUILDER.build(directory, "a" * 40, BUILDER.time.monotonic_ns() + 100_000_000_000)
             receipt = json.loads((Path(directory) / BUILDER.MANIFEST).read_text())
+            self.assertEqual(receipt["toolchain"], TOOLCHAIN)
+            self.assertEqual(receipt["compiler"]["release"], TOOLCHAIN)
             self.assertEqual(receipt["flags"], "-C target-feature=+crt-static -C panic=abort -C strip=symbols -C linker-flavor=gcc")
             self.assertEqual(cargo_flags, [receipt["flags"]])
             self.assertEqual(receipt["target"], "aarch64-unknown-linux-gnu")
@@ -539,7 +549,7 @@ class BuildReceiptTests(FakeToolBuild, unittest.TestCase):
     def test_failed_static_validation_never_publishes_binary_or_manifest(self):
         def fake_command(argv, env, deadline, log, **_options):
             if argv[0] == "rustc":
-                return b"release: 1.98.1\nhost: x86_64-unknown-linux-gnu\n"
+                return compiler_metadata()
             path = Path(env["CARGO_TARGET_DIR"]) / "x86_64-unknown-linux-gnu/release/examples/native-pids-worker"
             path.parent.mkdir(parents=True)
             path.write_bytes(elf(program_types=(1, 3)))

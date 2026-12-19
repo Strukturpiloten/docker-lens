@@ -285,6 +285,22 @@ class CaptureTests(unittest.TestCase):
             self.assertIn("observation=unavailable", output.getvalue())
         self.assertTrue(MODULE.admitted(HOSTED))
 
+    def test_release_caller_requires_main_dispatch_for_kernel_window(self):
+        release = HOSTED | {"GITHUB_WORKFLOW_REF":
+                            "Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main"}
+        self.assertTrue(MODULE.admitted(release))
+        for update in (
+            {"GITHUB_EVENT_NAME": "push"},
+            {"GITHUB_EVENT_NAME": "workflow_call"},
+            {"GITHUB_EVENT_NAME": "pull_request"},
+            {"GITHUB_REF": "refs/tags/main"},
+            {"GITHUB_REPOSITORY": "fork/docker-lens"},
+            {"RUNNER_ENVIRONMENT": "self-hosted"},
+            {"GITHUB_WORKFLOW_REF": release["GITHUB_WORKFLOW_REF"].replace("release", "other")},
+        ):
+            with self.subTest(update=update):
+                self.assertFalse(MODULE.admitted(release | update))
+
 
 class ClockMappingTests(unittest.TestCase):
     def invoke(self, samples):

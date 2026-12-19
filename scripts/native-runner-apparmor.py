@@ -80,6 +80,7 @@ def consumer_mode(environment):
         "Strukturpiloten/docker-lens/.github/workflows/check.yml@refs/heads/main": "push",
         "Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main": "workflow_dispatch",
         "Strukturpiloten/docker-lens/.github/workflows/release-validation.yml@refs/heads/main": "workflow_dispatch",
+        "Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main": "workflow_dispatch",
     }
     common = (all(environment.get(key) == value for key, value in expected.items())
             and not any(environment.get(key) for key in SELECTORS)

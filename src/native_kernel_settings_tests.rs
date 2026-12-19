@@ -1,5 +1,6 @@
 //! Independent kernel settings and retained diagonal controls in invocation 26.
 
+use super::super::kernel_wait::{Operation as WaitOp, Scope as WaitScope};
 use super::*;
 use crate::acquisition::{ReadRequest, RootKind, SelectionReason};
 use crate::evidence::{Capture, CapturedExchange};
@@ -207,10 +208,11 @@ fn kernel_literal_host_config(case: &str) -> Value {
 }
 
 fn create_kernel_fixture(run: &mut HealthRun, index: usize) {
-    assert!(
-        run.inspect(&run.names[index], false).0 == 404,
-        "fresh kernel fixture name"
-    );
+    let absence = {
+        let _wait = WaitScope::enter(&run.lane, index, WaitOp::Absence);
+        run.inspect(&run.names[index], false)
+    };
+    assert!(absence.0 == 404, "fresh kernel fixture name");
     let (case, nnp, forwarding) = CASES[index / 2];
     if index.is_multiple_of(2) {
         let mut args = vec![
@@ -234,11 +236,15 @@ fn create_kernel_fixture(run: &mut HealthRun, index: usize) {
             CHILD.into(),
         ]);
         run.attempted[index] = true;
-        let bytes = docker(run, &args);
+        let bytes = {
+            let _wait = WaitScope::enter(&run.lane, index, WaitOp::Create);
+            docker(run, &args)
+        };
         let id = std::str::from_utf8(&bytes)
             .ok()
             .and_then(|value| value.strip_suffix('\n'))
             .unwrap_or_else(|| panic!("canonical kernel CLI ID"));
+        let _wait = WaitScope::enter(&run.lane, index, WaitOp::BindInspect);
         bind(run, index, id);
         return;
     }
@@ -295,11 +301,15 @@ fn create_kernel_fixture(run: &mut HealthRun, index: usize) {
         "independent complete kernel literal request"
     );
     run.attempted[index] = true;
-    let (status, created) = run.api("POST", &path, Some(&request["body"]), false);
+    let (status, created) = {
+        let _wait = WaitScope::enter(&run.lane, index, WaitOp::Create);
+        run.api("POST", &path, Some(&request["body"]), false)
+    };
     assert!(
         status == 201 && (created["Warnings"].is_null() || created["Warnings"] == json!([])),
         "kernel create without warnings"
     );
+    let _wait = WaitScope::enter(&run.lane, index, WaitOp::BindInspect);
     bind(
         run,
         index,
@@ -391,9 +401,12 @@ fn fixture_sample(run: &HealthRun, index: usize, value: &Value) -> FixtureSample
     }
 }
 
-fn configured(run: &HealthRun, index: usize, image: &Value) -> FixtureSample {
+fn configured(run: &HealthRun, index: usize, image: &Value, operation: WaitOp) -> FixtureSample {
     let id = run.ids[index].as_deref().unwrap();
-    let (status, value) = run.inspect(id, false);
+    let (status, value) = {
+        let _wait = WaitScope::enter(&run.lane, index, operation);
+        run.inspect(id, false)
+    };
     assert!(status == 200, "exact kernel fixture inspect status");
     let observed = fixture_sample(run, index, &value);
     assert!(
@@ -440,20 +453,23 @@ fn receipt(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
 
 fn effect(run: &HealthRun, index: usize) -> Value {
     let id = run.ids[index].as_deref().unwrap();
-    let bytes = docker(
-        run,
-        &[
-            "exec".into(),
-            "--user".into(),
-            "0:0".into(),
-            id.into(),
-            "sh".into(),
-            "-c".into(),
-            OBSERVE.into(),
-            run.names[index].clone(),
-            CHILD.into(),
-        ],
-    );
+    let bytes = {
+        let _wait = WaitScope::enter(&run.lane, index, WaitOp::Observe);
+        docker(
+            run,
+            &[
+                "exec".into(),
+                "--user".into(),
+                "0:0".into(),
+                id.into(),
+                "sh".into(),
+                "-c".into(),
+                OBSERVE.into(),
+                run.names[index].clone(),
+                CHILD.into(),
+            ],
+        )
+    };
     let value = receipt(&bytes).unwrap_or_else(|| panic!("closed actual worker kernel receipt"));
     let spawned = value["spawned"]
         .parse::<u32>()
@@ -1064,7 +1080,7 @@ fn live_kernel_settings_match_engine() {
             for index in batch.clone() {
                 create_kernel_fixture(&mut run, index);
                 start_kernel_fixture(&run, index);
-                let state = configured(&run, index, &image);
+                let state = configured(&run, index, &image, WaitOp::RunningInspect);
                 let observed = effect(&run, index);
                 assert!(
                     nets.insert(observed["net_namespace"].as_u64().unwrap())
@@ -1072,7 +1088,7 @@ fn live_kernel_settings_match_engine() {
                     "private namespace identities distinct within the held batch and from outer"
                 );
                 assert!(
-                    configured(&run, index, &image) == state,
+                    configured(&run, index, &image, WaitOp::StableInspect) == state,
                     "stable configured kernel fields and live worker"
                 );
                 assert!(
@@ -1248,7 +1264,54 @@ fn start_kernel_fixture(run: &HealthRun, index: usize) {
         index,
         CASES[index / 2].0,
     );
+    let _wait = WaitScope::http_start(run, index);
     start(run, index);
+}
+
+#[test]
+fn kernel_wait_arms_both_start_roles_only_after_the_matching_http_capture() {
+    use super::super::kernel_wait::armed_start;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut run = super::default_effect::allowlist_fixture("upstream-rootless");
+    // An impossible proc-fd path makes curl fail without any daemon or listener.
+    run.socket = "/proc/self/fd/-1".into();
+    run.ids[0] = Some("a".repeat(64));
+    run.ids[1] = Some("b".repeat(64));
+
+    for slot in 0..2 {
+        let id = run.ids[slot].as_deref().unwrap();
+        let next_id = run.ids[1 - slot].as_deref().unwrap();
+        let _scope = WaitScope::http_start(&run, slot);
+        let calls = run.calls.get();
+
+        let inspect = catch_unwind(AssertUnwindSafe(|| run.inspect(id, false)))
+            .expect_err("neighboring inspect still fails at the waited command guard");
+        assert_eq!(
+            inspect.downcast_ref::<&str>().copied(),
+            Some("original native command must complete successfully")
+        );
+        assert_eq!(run.calls.get(), calls + 1);
+        assert_eq!(armed_start(), None);
+
+        let other_path = format!("/v1.56/containers/{next_id}/start");
+        let other = run.api_capture("POST", &other_path, None, false);
+        assert!(!other.status.success());
+        assert_eq!(armed_start(), None);
+
+        let start_path = format!("/v1.56/containers/{id}/start");
+        let capture = run.api_capture("POST", &start_path, None, false);
+        assert!(!capture.status.success());
+        assert_eq!(run.calls.get(), calls + 3);
+        assert_eq!(armed_start(), Some((slot, "http")));
+        let failed = catch_unwind(|| capture.require_success())
+            .expect_err("the armed START still fails at the waited command guard");
+        assert_eq!(
+            failed.downcast_ref::<&str>().copied(),
+            Some("original native command must complete successfully")
+        );
+        assert_eq!(armed_start(), None);
+    }
 }
 
 #[test]

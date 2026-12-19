@@ -145,8 +145,10 @@ separately selects only the reviewed CommandClear singleton on the four sealed
 profiles for candidate rehearsal; EntrypointClear remains withheld. No public
 Rust/private ABI, 26-call order, native I/O or pin changes. Old native26 is a
 semantic prerequisite. Source run40119803977/attempt1 independently qualifies
-source a36e42fb, not the later admission head. Complete and fresh exact-final-head
-four-lane26 gates/review and actual consumer gates remain required.
+source a36e42fb, not the later admission head. On the exact final commit, all
+[32 checks](verification.md) must pass in each of the four profiles.
+Complete/package checks, independent review and downstream acceptance remain
+required.
 
 The [nofile producer](native-nofile-contract.md) retains its recovered
 source/custody contract and ignored test registration. ADR 0045 now supplies the
@@ -396,10 +398,11 @@ complete false/true group and closed public projection are added; root schema
 and historical evidence remain unchanged. ADR 0018 selects authenticated source
 run `37788762974` at Debian 29/46 and upstream 30/48 for candidate rehearsal;
 ADR 0019 retains those groups and adds only the StopSignal singleton.
-Definitions or offline controls grant no native compatibility. Fresh
-authenticated exact-final-candidate twenty-six-test four-lane execution,
-independent review and the separate ADR 0012/0016/0018/0019 consumer gates remain
-required before ready/merge. No source run qualifies a changed candidate.
+Definitions or offline controls grant no native compatibility. On the exact final
+commit, all [32 checks](verification.md) must pass in each of the four profiles
+with authenticated evidence. Independent review and the separate ADR
+0012/0016/0018/0019 consumer gates remain required before ready/merge. No source
+run qualifies a changed candidate.
 
 Created named volumes retain bounded protected authored labels and render a
 `Labels` object only when nonempty. The separate `VolumeLabels` capability

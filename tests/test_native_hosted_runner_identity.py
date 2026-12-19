@@ -47,6 +47,7 @@ CALLERS = (
     ("check", "push"),
     ("native-validation", "workflow_dispatch"),
     ("release-validation", "workflow_dispatch"),
+    ("release", "workflow_dispatch"),
 )
 
 
@@ -165,7 +166,13 @@ sys.exit(status)
     def test_workflow_setup_and_actual_receipt_writer_agree(self):
         for workflow, event in CALLERS:
             with self.subTest(workflow=workflow):
-                text = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+                job_workflow = workflow
+                if workflow == "release":
+                    caller = (ROOT / ".github/workflows/release.yml").read_text()
+                    self.assertIn("  workflow_dispatch:\n", caller)
+                    self.assertIn("uses: ./.github/workflows/release-validation.yml", caller)
+                    job_workflow = "release-validation"
+                text = (ROOT / f".github/workflows/{job_workflow}.yml").read_text()
                 block = re.search(
                     r"(?ms)^  native-conformance:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", text
                 ).group(1)
@@ -206,7 +213,7 @@ sys.exit(status)
                 {"GITHUB_REPOSITORY": "fork/docker-lens"},
                 {"GITHUB_EVENT_NAME": "pull_request"},
                 {
-                    "GITHUB_WORKFLOW_REF": "Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main"
+                    "GITHUB_WORKFLOW_REF": "Strukturpiloten/docker-lens/.github/workflows/other.yml@refs/heads/main"
                 },
                 {"DOCKER_HOST": "tcp://not-a-local-fixture"},
             ):
@@ -218,6 +225,21 @@ sys.exit(status)
                     )
                     self.assertEqual(rows, [])
                     self.assertIsNone(receipt)
+
+    def test_release_caller_requires_main_dispatch_before_fixture_clients(self):
+        release = context("release")
+        for update in (
+            {"GITHUB_EVENT_NAME": "push"},
+            {"GITHUB_EVENT_NAME": "workflow_call"},
+            {"GITHUB_REF": "refs/tags/main"},
+            {"GITHUB_WORKFLOW_REF": release["GITHUB_WORKFLOW_REF"].replace("heads", "tags")},
+            {"DOCKERLENS_OUTER_ENGINE": "podman"},
+        ):
+            with self.subTest(update=update):
+                result, rows, receipt = self.setup_entrypoint(release | update)
+                self.assertEqual((result.returncode, result.stderr), (1, "hosted outer Docker setup refused\n"))
+                self.assertEqual(rows, [])
+                self.assertIsNone(receipt)
 
     def test_repo_scoped_policy_and_read_only_helpers(self):
         box = context() | {

@@ -76,7 +76,8 @@ select_apparmor_profile() {
     Strukturpiloten/docker-lens/.github/workflows/check.yml@refs/heads/main)
       [[ ${GITHUB_EVENT_NAME:-} == push ]] || return 2 ;;
     Strukturpiloten/docker-lens/.github/workflows/native-validation.yml@refs/heads/main | \
-    Strukturpiloten/docker-lens/.github/workflows/release-validation.yml@refs/heads/main)
+    Strukturpiloten/docker-lens/.github/workflows/release-validation.yml@refs/heads/main | \
+    Strukturpiloten/docker-lens/.github/workflows/release.yml@refs/heads/main)
       [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || return 2 ;;
     *) return 0 ;;
   esac

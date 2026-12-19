@@ -1,6 +1,7 @@
-"""One original selector-26 START failure; optional detail cannot erase status."""
+"""Project one original selector-26 HTTP START or waited-process failure."""
 
 import importlib.util
+import os
 import re
 import sys
 from pathlib import Path
@@ -20,53 +21,61 @@ START_SITE = "src/native_lifecycle_tests.rs:1065:5:"
 SUMMARY = re.compile(r"test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;(?: finished in [0-9.]+s)?")
 PANIC = re.compile(r"thread '" + re.escape(SELECTED) + r"'(?: \([0-9]{1,10}\))? panicked at " + re.escape(START_SITE))
 
+WAIT_PREFIX = "DOCKERLENS_NATIVE_KERNEL_WAIT"
+WAIT = re.compile(
+    WAIT_PREFIX + r": slot=(0|[1-9]|1[0-3]) role=(oracle|rendered)"
+    r" op=(absence|create|bind_inspect|start|running_inspect|observe|stable_inspect)"
+    r" route=(http|cli) termination=(exit|signal) code=([1-9][0-9]{0,2})"
+    r" stderr=(empty|unclassified)"
+)
+WAIT_GUARD = re.compile(
+    r"^[ ]*kernel_wait::observe\(self\.status, self\.error\.is_empty\(\)\);\n"
+    r"(?P<assertion>(?P<indent>[ ]*)assert!\()\n[ ]*self\.status\.success\(\) \|\| CAPABILITIES_COMMAND"
+    r"\.with\(\|scope\| scope\.get\(\)\.is_some\(\)\),\n"
+    r'[ ]*"original native command must complete successfully"\n[ ]*\);$',
+    re.MULTILINE,
+)
 
-def project(data, selected, status):
+
+def _failure(data, selected, status):
     if (selected != SELECTED or status != 101 or len(data) > 1048576
             or not data.endswith(b"\n") or any(byte in data for byte in (b"\0", b"\r", b"\v", b"\f"))):
-        return ""
+        return None
     try:
         text = data.decode("utf-8")
     except UnicodeError:
-        return ""
+        return None
     if any(separator in text for separator in ("\x85", "\u2028", "\u2029")):
-        return ""
+        return None
     lines = text.split("\n")
     if any(line.lstrip().startswith("---- ") for line in lines):
-        return ""
+        return None
     panics = [i for i, line in enumerate(lines) if re.match(r"\s*thread .*panicked at", line)]
     summaries = [i for i, line in enumerate(lines) if line.startswith("test result:")]
-    cores = [(i, CORE.fullmatch(line)) for i, line in enumerate(lines) if PREFIX + ":" in line]
-    if not panics or len(summaries) != 1 or len(cores) != 1 or cores[0][1] is None:
-        return ""
-    first, summary = panics[0], summaries[0]
-    at, core = cores[0]
-    if (not PANIC.fullmatch(lines[first]) or not SUMMARY.fullmatch(lines[summary])
-            or not at < first < summary
-            or lines[first + 1:first + 2] != ["closed health metadata equality failed"]):
-        return ""
-    slot, case, role, actual = core.groups()
-    index = int(slot)
-    if case != CASES[index // 2] or role != ("oracle" if index % 2 == 0 else "rendered") or int(actual) > 65535 or actual == "204":
-        return ""
+    if not panics or len(summaries) != 1 or not SUMMARY.fullmatch(lines[summaries[0]]):
+        return None
+    return lines, panics, summaries[0]
+
+
+def _work_layout(lines, first, summary, at, index):
     roster = [i for i, line in enumerate(lines[:summary]) if line == "failures:"]
     if len(roster) not in (1, 2) or roster[-1] <= first:
-        return ""
+        return None
     if len(roster) == 2 and any(line for line in lines[roster[0] + 1:roster[1]]):
-        return ""
+        return None
     if [line for line in lines[roster[-1] + 1:summary] if line] != ["    " + SELECTED]:
-        return ""
+        return None
     terminal = [(i, line) for i, line in enumerate(lines)
                 if line == "FAILED" or (line.startswith("test ") and line.endswith(" ... FAILED"))]
     start = f"test {SELECTED} ... DOCKERLENS_NATIVE_CHECK: kernel_settings_context"
     starts = [i for i, line in enumerate(lines) if re.match(r"test \S+ \.\.\. ", line) and not line.endswith(" ... FAILED")]
     if len(terminal) != 1 or not first < terminal[0][0] < roster[0]:
-        return ""
+        return None
     if terminal[0][1] == f"test {SELECTED} ... FAILED":
         if starts:
-            return ""
+            return None
     elif terminal[0][1] != "FAILED" or len(starts) != 1 or lines[starts[0]] != start:
-        return ""
+        return None
     context = [i for i, line in enumerate(lines) if line in ("DOCKERLENS_NATIVE_CHECK: kernel_settings_context", start)]
     running = [i for i, line in enumerate(lines) if line.startswith("running ")]
     phases = [(i, line) for i, line in enumerate(lines) if line.startswith("DOCKERLENS_NATIVE_CHECK: kernel_settings_") and line not in ("DOCKERLENS_NATIVE_CHECK: kernel_settings_context",)]
@@ -75,11 +84,33 @@ def project(data, selected, status):
             or not running[0] < context[0] < at
             or [line for i, line in phases if i < first] != ["DOCKERLENS_NATIVE_CHECK: kernel_settings_" + phase for phase in expected]
             or any(not context[0] < i < at for i, _ in phases if i < first)):
-        return ""
+        return None
     cleanup = [i for i, line in enumerate(lines) if line == "DOCKERLENS_NATIVE_CHECK: kernel_settings_cleanup"]
     if len(cleanup) != 1 or not first < cleanup[0] < terminal[0][0]:
-        return ""
+        return None
     if [line for _, line in phases] != ["DOCKERLENS_NATIVE_CHECK: kernel_settings_" + phase for phase in [*expected, "cleanup"]]:
+        return None
+    return cleanup[0]
+
+
+def project(data, selected, status):
+    if (failure := _failure(data, selected, status)) is None:
+        return ""
+    lines, panics, summary = failure
+    cores = [(i, CORE.fullmatch(line)) for i, line in enumerate(lines) if PREFIX + ":" in line]
+    if len(cores) != 1 or cores[0][1] is None:
+        return ""
+    first = panics[0]
+    at, core = cores[0]
+    if (not PANIC.fullmatch(lines[first]) or not at < first < summary
+            or lines[first + 1:first + 2] != ["closed health metadata equality failed"]):
+        return ""
+    slot, case, role, actual = core.groups()
+    index = int(slot)
+    if (case != CASES[index // 2] or role != ("oracle" if index % 2 == 0 else "rendered")
+            or int(actual) > 65535 or actual == "204"):
+        return ""
+    if _work_layout(lines, first, summary, at, index) is None:
         return ""
     # Only the optional finite detail may intervene between the core and the
     # first original guard. Its absence/corruption cannot replace that failure.
@@ -101,11 +132,51 @@ def project(data, selected, status):
     return lines[at] + f" envelope={envelope} class={category} reason={reason}"
 
 
+def project_wait(data, selected, status, lane, source):
+    if lane != "upstream-rootless" or (failure := _failure(data, selected, status)) is None:
+        return ""
+    lines, panics, summary = failure
+    guards = list(WAIT_GUARD.finditer(source))
+    if len(guards) != 1 or any(PREFIX in line for line in lines):
+        return ""
+    guard = guards[0]
+    site = f"src/native_health_metadata_tests.rs:{source.count(chr(10), 0, guard.start('assertion')) + 1}:{len(guard['indent']) + 1}:"
+    panic = re.compile(r"thread '" + re.escape(SELECTED) + r"'(?: \([0-9]{1,10}\))? panicked at " + re.escape(site))
+    first = panics[0]
+    waits = [(i, WAIT.fullmatch(line)) for i, line in enumerate(lines) if WAIT_PREFIX in line]
+    if len(waits) != 1 or waits[0][1] is None:
+        return ""
+    at, row = waits[0]
+    if (not at < first < summary or lines[at + 1:first] not in ([], [""])
+            or not panic.fullmatch(lines[first])
+            or lines[first + 1:first + 2] != ["original native command must complete successfully"]):
+        return ""
+    slot, role, operation, route, termination, code, _ = row.groups()
+    index, number = int(slot), int(code)
+    oracle = index % 2 == 0
+    # Selector 26 uses lifecycle::start for both roles. Only create is role-dependent.
+    cli = operation == "observe" or (operation == "create" and oracle)
+    if role != ("oracle" if oracle else "rendered") or route != ("cli" if cli else "http"):
+        return ""
+    if (termination == "exit" and (number > 255 or number in (124, 125, 126, 127, 137))
+            or termination == "signal" and number > 64):
+        return ""
+    cleanup = _work_layout(lines, first, summary, at, index)
+    if cleanup is None or any(other < cleanup for other in panics[1:]):
+        return ""
+    return lines[at]
+
+
 def main():
     if len(sys.argv) != 4:
         return
     try:
-        result = project(_capture.read_capture(sys.argv[1]), sys.argv[2], int(sys.argv[3]))
+        data = _capture.read_capture(sys.argv[1])
+        selected, status = sys.argv[2], int(sys.argv[3])
+        result = project(data, selected, status)
+        if not result and os.environ.get("NATIVE_LANE") == "upstream-rootless":
+            source = Path(__file__).parent.parent / "src/native_health_metadata_tests.rs"
+            result = project_wait(data, selected, status, "upstream-rootless", source.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
     if result:

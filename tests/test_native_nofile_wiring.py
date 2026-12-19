@@ -492,13 +492,15 @@ cat(){ command test "$FAIL_SITE" != transcript; }
         nofile = (ROOT / "src/native_nofile_tests.rs").read_text()
         begin = health.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum NofileObserverSite")
         definitions = health[begin:health.index("struct HealthRun {", begin)]
+        definitions += health[health.index("\nmod kernel_wait {"):]
         cases = self.cases_source(nofile)
         begin = nofile.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum NofileOperation")
         definitions += cases + nofile[begin:nofile.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum NofileCleanupRefusal", begin)]
         controls = r'''fn main() {
     use std::os::unix::process::ExitStatusExt;
     let failed = std::process::ExitStatus::from_raw(1 << 8);
-    let run = HealthRun { nofile_command_observation: Some(NofileCommandObservation::default()) };
+    let run = HealthRun { nofile_command_observation: Some(NofileCommandObservation::default()),
+                          lane: "upstream-rootless".into(), api: "1.56".into(), ids: Vec::new() };
     let diagnostics = NofileDiagnostics::default();
     for site in NofileObserverSite::ALL {
         let record = format!("DOCKERLENS_NATIVE_NOFILE_OBSERVER: site={}\n", site.name());
@@ -530,7 +532,8 @@ cat(){ command test "$FAIL_SITE" != transcript; }
         with tempfile.TemporaryDirectory(prefix="dl-nofile-observer-") as directory:
             root = Path(directory)
             (root / "observer.rs").write_text("use std::cell::Cell;\n" + definitions +
-                "struct HealthRun { nofile_command_observation: Option<NofileCommandObservation> }\n" + controls)
+                "struct HealthRun { nofile_command_observation: Option<NofileCommandObservation>, "
+                "lane: String, api: String, ids: Vec<Option<String>> }\n" + controls)
             built = subprocess.run(["rustc", "--edition=2024", str(root / "observer.rs"), "-o", str(root / "observer")],
                                    cwd=ROOT, capture_output=True, timeout=30, check=False)
             self.assertEqual(built.returncode, 0, built.stderr)
@@ -552,6 +555,7 @@ cat(){ command test "$FAIL_SITE" != transcript; }
             return source[start:end]
         begin = health.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum NofileObserverSite")
         definitions = health[begin:health.index("struct HealthRun {", begin)]
+        definitions += health[health.index("\nmod kernel_wait {"):]
         definitions += self.cases_source(nofile)
         begin = nofile.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum NofileOperation")
         definitions += self.cleanup_phase_source() + nofile[begin:nofile.index("fn number(", begin)]
@@ -590,6 +594,7 @@ struct HealthRun {
     nofile_command_observation: Option<NofileCommandObservation>,
     deadline: Instant, calls: Cell<usize>, bytes: Cell<usize>,
     run: String, lane: String, candidate: String, api: String, socket: String, outer: String,
+    ids: Vec<Option<String>>,
 }
 impl HealthRun {
     // Inert endpoint for the scope test. CLI capture below uses the real subprocess.
@@ -649,7 +654,7 @@ fn main() {
     let mut run = HealthRun { command_clear_phase: None, borrowed_owner_phase: None, nofile_command_observation: Some(NofileCommandObservation::default()),
         deadline: Instant::now() + Duration::from_secs(180), calls: Cell::new(0), bytes: Cell::new(0),
         run: "inert-run".into(), lane: "inert-lane".into(), candidate: "inert-candidate".into(),
-        api: "inert-api".into(), socket: "inert-socket".into(), outer: "inert-outer".into() };
+        api: "inert-api".into(), socket: "inert-socket".into(), outer: "inert-outer".into(), ids: Vec::new() };
     check_network_scope(&run);
     let diagnostics = NofileDiagnostics::default();
     let operation = if std::env::var("OPERATION").unwrap() == "observe" {

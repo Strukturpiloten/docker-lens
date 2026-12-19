@@ -13,7 +13,33 @@ status_tail_fields() {
     else
       printf '\n1\n'
     fi
-  } | LC_ALL=C awk -v rows="$1" -v limit="$tail_limit" -v identity_label="$status_identity_label" '
+  } | LC_ALL=C awk -v rows="$1" -v limit="$tail_limit" \
+      -v identity_label="$status_identity_label" -v scope_pid="${5-}" '
+    # Only the existing complete tail is inspected. A namespace row is
+    # optional, but a second or noncanonical label makes the depth unavailable.
+    function namespace_row(line,    label,fields,n,i) {
+      if (line !~ /^[[:space:]]*NS(tgid|pid)(:|[[:space:]]|$)/) return
+      if (!match(line,/^NS(tgid|pid):/)) {
+        ns_bad=1; return
+      }
+      label=substr(line,1,RLENGTH)
+      if (++ns_seen[label]!=1) {
+        ns_bad=1; return
+      }
+      line=substr(line,RLENGTH+1)
+      if (line !~ /^(\t[1-9][0-9]*)+$/) {
+        ns_bad=1; return
+      }
+      n=split(substr(line,2), fields, "\t")
+      if (!n || n>33 || "p" fields[1]!="p" scope_pid) {
+        ns_bad=1; return
+      }
+      for (i=1;i<=n;i++)
+        if (length(fields[i])>10 || (length(fields[i])==10 && "p" fields[i]>"p2147483647")) {
+          ns_bad=1; return
+        }
+      ns_values[label]=line; depth=n
+    }
     NR > 2 {
       rows++
       bytes += length(older) + 1
@@ -21,12 +47,16 @@ status_tail_fields() {
       if (older ~ /^[ \t]*(State|Uid):([ \t]|$)/) fields = 1
       if (older ~ identity_label) identity = 1
       if (index(older, sprintf("%c", 0))) invalid = 1
+      if (scope_pid != "") namespace_row(older)
     }
     { older = last; last = $0 }
     END {
       if (NR < 2 || last != "0" || older != "" || invalid ||
           rows > 96 || bytes > limit) exit 1
-      print (name ? "name" : fields ? "other" : "none") ":" (identity ? 1 : 0)
+      prefix=(name ? "name" : fields ? "other" : "none") ":" (identity ? 1 : 0)
+      if (scope_pid == "") print prefix
+      else print prefix ":" (!ns_bad && ns_seen["NStgid:"] == 1 && ns_seen["NSpid:"] == 1 &&
+                            ns_values["NStgid:"] == ns_values["NSpid:"] ? depth : "-")
     }'
 }
 
@@ -87,6 +117,19 @@ EOF
   [ "$complete_line" = 1 ]
 }
 
+# The supplemental UID must come from a complete kernel-formatted Uid row.
+# Leave the legacy second-field parsing unchanged even when this check refuses.
+port_status_effective() {
+  case "$rest" in *"$status_tab"*) ;; *) return 1 ;; esac
+  saved_uid=${rest%%"$status_tab"*}
+  fs_uid=${rest#*"$status_tab"}
+  [ "$status_row" = "Uid:$status_tab$first$status_tab$second$status_tab$saved_uid$status_tab$fs_uid" ] || return 1
+  for component_uid in "$first" "$second" "$saved_uid" "$fs_uid"; do
+    case "$component_uid" in ''|*[!0123456789]*) return 1 ;; esac
+    [ "${#component_uid}" -le 10 ] && [ "$component_uid" -le 4294967295 ] 2>/dev/null || return 1
+  done
+}
+
 # Sample only the current numbered guest-proc entry. Return a closed name/state
 # category and numeric keys to the caller's private shell, never the raw record.
 port_stat_sample() {
@@ -127,8 +170,10 @@ port_stat_sample() {
 # Comparing only the admitted records avoids a second process discovery scan.
 port_identity_summary() {
   relation=unavailable; lifetime=stable; coherent=1; observed_change=0
-  pairs=
+  pairs=; aggregate=
   for sample in $samples; do
+    depth=${sample##*:}; sample=${sample%:*}
+    sampled_uid=${sample##*:}; sample=${sample%:*}
     pid=${sample%%:*}; initial=${sample#*:}
     current=$(port_stat_sample "$proc_root/$pid/stat" "$pid") || {
       lifetime=unavailable; coherent=0; continue
@@ -139,16 +184,27 @@ port_identity_summary() {
     elif [ "$current" != "$initial" ]; then
       coherent=0
     else
-      pairs="$pairs $pid:$initial"
+      pairs="$pairs $pid:$initial:$sampled_uid:$depth"
     fi
   done
   if [ "$observed_change" = 1 ]; then lifetime=changed; fi
   if [ "$coherent" = 1 ]; then
-    relation=$(printf '%s\n' "$pairs" | LC_ALL=C awk '
+    aggregate=$(printf '%s\n' "$pairs" | LC_ALL=C awk -v counted="$counted_observe" '
       { for (i = 1; i <= NF; i++) {
           split($i, pair, ":")
           parent["p" pair[1]] = "p" pair[2]
           start["p" pair[1]] = pair[3]
+          if (!counted) continue
+          # This is the UID of this status sample, independent of the last
+          # value retained in primary output. Normalize the u32 for equality.
+          if (pair[5]=="-") unknown_uid=1
+          uid=pair[5]+0
+          if (i==1) first_uid=uid
+          if (uid!=first_uid) mixed_uid=1
+          if (uid==1000) expected_uid=1
+          if (i==1) first_depth=pair[6]
+          if (pair[6]=="-") unknown_depth=1
+          else if (pair[6]!=first_depth) mixed_depth=1
         }
       }
       END {
@@ -164,16 +220,30 @@ port_identity_summary() {
             direct = 1
           }
         }
-        print direct ? "direct" : "none"
-      }') || relation=unavailable
+        uids=mixed_uid ? (expected_uid ? "mf" : "mo") : (expected_uid ? "fo" : "so")
+        depths=unknown_depth ? "na" : mixed_depth ? "mx" : first_depth==1 ? "bo" : "un"
+        rel=direct ? "direct" : "none"
+        print rel (!counted || unknown_uid ? "" : ":" uids "-" depths)
+      }') || aggregate=
+    if [ -n "$aggregate" ]; then relation=${aggregate%%:*}; fi
   fi
-  printf 'P2 complete=many incomplete=0 race=0 relation=%s lifetime=%s peer=unavailable\n' "$relation" "$lifetime"
+  # P3 replaces the 16-byte peer=unavailable field with a 16-byte
+  # counted field, including six literal dots. The caller restores P2.
+  case "$aggregate" in
+    *:*)
+      printf 'P3 complete=many incomplete=0 race=0 relation=%s lifetime=stable set1=%s......\n' \
+        "$relation" "${aggregate#*:}" ;;
+    *)
+      printf 'P2 complete=many incomplete=0 race=0 relation=%s lifetime=%s peer=unavailable\n' \
+        "$relation" "$lifetime" ;;
+  esac
 }
 
 count=0; effective=
-observe=0; identity_observe=0; reserve=0
+observe=0; identity_observe=0; counted_observe=0; reserve=0
 case "${1-}" in
-  port-observe-v2)
+  port-observe-v2|port-observe-v3)
+    if [ "$1" = port-observe-v3 ]; then counted_observe=1; fi
     identity_observe=1
     status_lf='
 '
@@ -206,7 +276,7 @@ for status in /proc/[0-9]*/status; do
     path_pid=${proc_dir##*/}
     initial=$(port_stat_sample "$proc_dir/stat" "$path_pid") || initial=
     status_pid= status_tgid= status_ppid= identity_fields=0
-    tail_identity=0
+    tail_identity=0; prefix_scope=0; sample_depth=-; sample_uid=-
   fi
   {
     if [ "$observe" = 1 ] && [ "$identity_observe" = 1 ]; then
@@ -245,6 +315,8 @@ for status in /proc/[0-9]*/status; do
         else
           if [ "$identity_observe" = 1 ]; then
             case "$key" in
+              NSpid|NStgid|NSpid:*|NStgid:*) prefix_scope=1 ;;
+              Uid:) if [ "$counted_observe" = 1 ] && port_status_effective; then sample_uid=$second; fi ;;
               Pid:|Tgid:|PPid:)
                 case "$key" in
                   Pid:) status_pid=$first ;;
@@ -289,9 +361,17 @@ for status in /proc/[0-9]*/status; do
           prefix_fields=$((snapshot_bytes - ${#status_buffer}))
         fi
         if [ "$prefix_fields" -le "$((16384 - reserve))" ]; then
-          tail=$(status_tail_fields "$rows" "$prefix_fields" "$reserve" "$status_buffer" 2>/dev/null) || observe=0
-          tail_fields=${tail%:*}
-          tail_identity=${tail##*:}
+          if [ "$counted_observe" = 1 ] && [ "$prefix_scope" = 0 ]; then
+            tail=$(status_tail_fields "$rows" "$prefix_fields" "$reserve" "$status_buffer" "$path_pid" 2>/dev/null) || observe=0
+            tail_fields=${tail%%:*}
+            tail_data=${tail#*:}
+            tail_identity=${tail_data%%:*}
+            sample_depth=${tail_data#*:}
+          else
+            tail=$(status_tail_fields "$rows" "$prefix_fields" "$reserve" "$status_buffer" 2>/dev/null) || observe=0
+            tail_fields=${tail%:*}
+            tail_identity=${tail##*:}
+          fi
         else
           observe=0
         fi
@@ -331,7 +411,7 @@ for status in /proc/[0-9]*/status; do
                  [ "$tail_identity" = 0 ] && [ "$status_pid" = "$path_pid" ] &&
                  [ "$status_tgid" = "$path_pid" ] && [ "$status_ppid" = "${initial%%:*}" ] &&
                  [ "${initial##*:}" = matching ]; then
-                samples="$samples $path_pid:$initial"
+                samples="$samples $path_pid:$initial:$sample_uid:$sample_depth"
                 sampled=$((sampled + 1))
               fi
           elif [ "$other_name" = 1 ]; then

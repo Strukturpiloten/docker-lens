@@ -1541,6 +1541,13 @@ if [[ $target == native_port ]]; then
         if (eligible && NR == first_panic+1 && length($0) <= 192)
           detail=$0
       }
+      /DOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG/ {
+        counted_seen++
+        if (eligible && NR == first_panic+2 && length($0) <= 128) {
+          counted=$0
+          counted_line=NR
+        }
+      }
       /^[[:space:]]*thread .* panicked at/ && !first_panic {
         first_panic=NR
         eligible=(!cleaned && $0 ~ panic_header && phase == "DOCKERLENS_NATIVE_CHECK: port_outer_identity")
@@ -1553,11 +1560,15 @@ if [[ $target == native_port ]]; then
         if (invalid || runs != 1 || tests != 1 || headings != 2 || summaries != 1 ||
             seen != 1 || detail == "" || !(running < failed && failed < heading[1] &&
               heading[1] < heading[2] && heading[2] < roster && roster < summary)) exit
-        if ((!capture && running < phase_line && first_panic+1 < failed) ||
-            (capture && heading[1] < capture && capture < phase_line && first_panic+1 < heading[2]))
+        limit = capture ? heading[2] : failed
+        if ((!capture && running < phase_line && first_panic+1 < limit) ||
+            (capture && heading[1] < capture && capture < phase_line && first_panic+1 < limit)) {
           print location "\n" detail
+          if (counted_seen == 1 && counted != "" && counted_line < limit)
+            print counted
+        }
       }
-    ' <<<"$result" | python3 -I "$script_dir/native-port-daemon-uid-site.py" 2>/dev/null) || port_daemon_uid=
+    ' <<<"$result" | python3 -I "$script_dir/native-port-daemon-uid-site.py" --counted-set 2>/dev/null) || port_daemon_uid=
   fi
 fi
 native_last_marker reason_marker 'DOCKERLENS_NATIVE_CHECK: target_start_reason_' '^DOCKERLENS_NATIVE_CHECK: target_start_reason_(operation_not_permitted|permission_denied|invalid_argument|read_only_filesystem|not_found|timeout|unclassified)$'
@@ -1913,6 +1924,14 @@ if ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-
   exit 1
 fi
 if [[ -n $capture_directory ]] && ! remove_native_capture; then exit 1; fi
+if [[ $target == native_port && $test_name == live_port_publications_match_engine &&
+      ${NATIVE_LANE:-} == debian11-rootless && ${NATIVE_DAEMON_MODE:-} == rootless ]]; then
+  listener_marker='DOCKERLENS_NATIVE_CHECK: port_serving_listener_verified'
+  LC_ALL=C awk -v marker="$listener_marker" -v prefix="test $selected ... " '
+    $0 == marker || $0 == prefix marker { count++ }
+    END { if (count == 1) print marker }
+  ' <<<"$result"
+fi
 echo "required native test passed: $target::$test_name"
 }
 

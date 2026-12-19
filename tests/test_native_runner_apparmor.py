@@ -428,13 +428,16 @@ class AdmissionTests(unittest.TestCase):
         self.assertTrue(APP.admitted(HOSTED))
         self.assertFalse(APP.admitted(HOSTED | {"ImageOS": "ubuntu24"}))
         for workflow, event in (("check", "push"), ("native-validation", "workflow_dispatch"),
-                                ("release-validation", "workflow_dispatch")):
+                                ("release-validation", "workflow_dispatch"), ("release", "workflow_dispatch")):
             context = HOSTED | {"GITHUB_WORKFLOW_REF": f"Strukturpiloten/docker-lens/.github/workflows/{workflow}.yml@refs/heads/main",
                                 "GITHUB_EVENT_NAME": event}
             self.assertTrue(APP.admitted(context))
             for forbidden in ("pull_request", "pull_request_target", "workflow_call", "schedule",
                               "workflow_dispatch" if event == "push" else "push"):
                 self.assertFalse(APP.admitted(context | {"GITHUB_EVENT_NAME": forbidden}))
+            self.assertFalse(APP.admitted(context | {"GITHUB_WORKFLOW_REF":
+                                                      context["GITHUB_WORKFLOW_REF"].replace("heads", "tags")}))
+            self.assertFalse(APP.admitted(context | {"GITHUB_JOB": "inventory"}))
         for key in HOSTED:
             with self.subTest(key=key):
                 self.assertFalse(APP.admitted(HOSTED | {key: "wrong"}))
@@ -502,14 +505,18 @@ class AdmissionTests(unittest.TestCase):
                             {"RUNNER_ENVIRONMENT": "self-hosted"}, {"DOCKER_HOST": "tcp://remote"}):
                 self.assertEqual(invoke(changes=changes).returncode, 2)
             self.assertEqual(invoke(engine="podman").returncode, 2)
-            for workflow, event in (("check", "push"), ("release-validation", "workflow_dispatch")):
+            for workflow, event in (("check", "push"), ("release-validation", "workflow_dispatch"),
+                                    ("release", "workflow_dispatch")):
                 changes = {"GITHUB_WORKFLOW_REF": f"Strukturpiloten/docker-lens/.github/workflows/{workflow}.yml@refs/heads/main",
                            "GITHUB_EVENT_NAME": event}
-                self.assertEqual(invoke(changes=changes).stdout, b"github_runner_userns_v1")
+                result = invoke(changes=changes)
+                self.assertEqual((result.returncode, result.stdout), (0, b"github_runner_userns_v1"))
                 for wrong in ({"GITHUB_REF": "refs/pull/128/merge"}, {"GITHUB_JOB": "candidate"},
                               {"GITHUB_REPOSITORY": "fork/docker-lens"}, {"MOCK_HEAD": "e" * 40},
                               {"MOCK_DIRTY": " M source"}, {"DOCKERLENS_NATIVE_CANDIDATE_SHA": ""},
-                              {"GITHUB_EVENT_NAME": "pull_request"}, {"RUNNER_ENVIRONMENT": "self-hosted"}):
+                              {"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_EVENT_NAME": "workflow_call"},
+                              {"GITHUB_EVENT_NAME": "push" if event == "workflow_dispatch" else "workflow_dispatch"},
+                              {"RUNNER_ENVIRONMENT": "self-hosted"}):
                     self.assertEqual(invoke(changes=changes | wrong).returncode, 2)
 
 

@@ -37,8 +37,8 @@
   `IntentError::DuplicateContainerSetting`. Use a distinct hostname for each
   such mapping.
 - Rust 1.98.1 is the minimum, up from 1.85.0. The exact `serde_json`
-  requirement changes from `=1.0.149` to `=1.0.154`. If your manifest excludes
-  1.0.154, update its constraint and regenerate the lockfile.
+  requirement changes from `=1.0.149` to `=1.0.157`. If your manifest excludes
+  1.0.157, update its constraint and regenerate the lockfile.
 
 ### Migrating Rust consumers from 0.1.0
 
