@@ -12,6 +12,31 @@ qualification. Fresh exact-candidate four-lane execution and independent review
 remain necessary. Host capture is deferred; this source uses only the existing
 disposable native harness, never an ambient daemon or host setting.
 
+## Scoped failure-only observation
+
+The approved hosted test diagnostic applies only when the rendered
+`one_mib_plus_byte` slot 7 START returns HTTP 500 with reason `unknown` in the
+exact Debian 11 rootless fixture and bound lane, mode, Engine and API context.
+It can print closed labels in the job log from that original response. The
+response itself stays private. The original 204 assertion and first failure
+remain authoritative.
+
+When inner cleanup is unverified, a separate label can identify its first
+refused check and, for a name lookup, a failure band if available. This label
+does not prove whether resources are finally absent. A missing or malformed
+optional label does not discard an independently valid one. If the test result
+or its association with the original failure is incomplete or contradictory,
+neither label is reported.
+
+These labels describe observed response wording and cleanup checks. They do not
+establish the failing operation, a task-limit cause or native compatibility. The
+retained failure evidence did not identify the cause. The
+[experiment decision](https://github.com/Strukturpiloten/docker-lens/issues/354#issuecomment-7892677693)
+and [qualification decision](https://github.com/Strukturpiloten/docker-lens/issues/31#issuecomment-7892678188)
+keep fresh native qualification pending. The diagnostic adds no requests, task
+sampling or retry, and does not change the eight simultaneous canaries, proof,
+limits or cleanup ownership.
+
 ## Original six borrowed-image controls
 
 Three ordered cases each have independent CLI and literal-rendered roles:

@@ -213,24 +213,24 @@ fn start_reason(body: &[u8]) -> &'static str {
     category(phrase).unwrap_or("unknown")
 }
 
-fn start_shm(run: &HealthRun, index: usize) {
+fn start_shm(run: &HealthRun, index: usize, diagnostic: &mut ShmObservation<'_>) {
     let id = run.ids[index].as_deref().unwrap();
     let path = format!("/v{}/containers/{id}/start", run.api);
-    let mut reason = "unknown";
-    let (status, _) = run.api_with_error_body("POST", &path, None, false, |body| {
-        reason = start_reason(body);
-    });
+    let mut observation = ("unknown", None);
+    let read = diagnostic.observe(run, index, &mut observation);
+    let (status, _) = run.api_with_error_body("POST", &path, None, false, read);
     if (100..=599).contains(&status) && status != 204 {
         let case = CASES[index / 2].0;
-        let role = if index.is_multiple_of(2) {
-            "oracle"
-        } else {
-            "rendered"
-        };
-        eprintln!(
+        let role = ["oracle", "rendered"][index % 2];
+        let reason = diagnostic.start_result(status, observation);
+        diagnostic.start_row(format_args!(
             "DOCKERLENS_NATIVE_SHM_START: case={case} role={role} status={status} reason={reason}"
-        );
+        ));
     }
+    assert_shm_started(status);
+}
+
+fn assert_shm_started(status: u16) {
     assert!(status == 204, "shm START requires HTTP 204");
 }
 
@@ -585,6 +585,11 @@ fn live_shm_size_effects_match_engine() {
     run.attempted = vec![false; OWNER_SLOTS];
     run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
     let owner = BoundOuterCleanupOwner::bind(&run);
+    run.cleanup_delegated = true;
+    let mut diagnostic = ShmObservation {
+        owner: &owner,
+        selected: false,
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_context");
         let outer = owner.snapshot.clone();
@@ -616,7 +621,7 @@ fn live_shm_size_effects_match_engine() {
         let mut configured_sizes = Vec::new();
         for index in 0..OWNER_SLOTS {
             create_shm(&mut run, index);
-            start_shm(&run, index);
+            start_shm(&run, index, &mut diagnostic);
             let configured = configured_shm(&run, index, &image);
             let observed = seed_shm(&run, index);
             assert!(
@@ -667,11 +672,22 @@ fn live_shm_size_effects_match_engine() {
     let before_bytes = run.bytes.get();
     let cleanup_started = Instant::now();
     run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(cleanup_started));
-    eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_cleanup");
-    let disposition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(&mut run)))
-        .unwrap_or(CleanupDisposition::OuterTeardownRequired);
+    let (marker, disposition, phase, lookup_failure) = finish_shm_cleanup(
+        &mut run,
+        diagnostic.selected,
+        || eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_cleanup"),
+        cleanup_with_phase,
+    );
     let cleanup_elapsed = cleanup_started.elapsed();
     terminal_cleanup(&mut run, &owner, disposition);
+    if let Some(phase) = phase {
+        let row = ShmCleanupRow {
+            phase,
+            lookup_failure,
+        };
+        emit_shm_row(format_args!("{row}"), true);
+    }
+    let result = first_shm_failure(result, marker);
     let (outer, daemon_uid, image, cases, acquisition) =
         require_verified_result(result, disposition);
     let (cleanup_calls, cleanup_bytes) =
@@ -739,5 +755,1007 @@ fn shm_measurement_refuses_partial_malformed_and_overflowing_effects() {
         b"9223372036854775808 4096 2251799813685248 ipc:[1234]\n",
     ] {
         assert!(measurement(bytes).is_none());
+    }
+}
+
+// These are the existing harness images, matched only to select this diagnostic.
+const SHM_DIAGNOSTIC_OUTER: &str = "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4";
+const SHM_DIAGNOSTIC_FIXTURE: &str = "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e";
+
+fn shm_diagnostic_profile(
+    lane: &str,
+    mode: DaemonMode,
+    api: &str,
+    engine: &str,
+    outer_image: Option<&str>,
+    fixture: &str,
+    package: Option<&str>,
+) -> bool {
+    lane == "debian11-rootless"
+        && mode == DaemonMode::Rootless
+        && api == "1.41"
+        && matches!(engine, "20.10.5" | "20.10.5+dfsg1")
+        && outer_image == Some(SHM_DIAGNOSTIC_OUTER)
+        && fixture == SHM_DIAGNOSTIC_FIXTURE
+        && package == Some("20.10.5+dfsg1-1+deb11u2")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ShmStartDetail {
+    envelope: &'static str,
+    report: &'static str,
+}
+
+impl std::fmt::Display for ShmStartDetail {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope={} report={}",
+            self.envelope, self.report
+        )
+    }
+}
+
+struct ShmObservation<'a> {
+    owner: &'a BoundOuterCleanupOwner,
+    selected: bool,
+}
+
+impl ShmObservation<'_> {
+    fn observe<'a>(
+        &'a self,
+        run: &'a HealthRun,
+        index: usize,
+        observation: &'a mut (&'static str, Option<ShmStartDetail>),
+    ) -> impl FnOnce(&[u8]) + 'a {
+        move |body| {
+            let reason = start_reason(body);
+            observation.0 = reason;
+            if reason == "unknown"
+                && index == 7
+                && run.attempted[index]
+                && run.ids[index].as_deref().is_some_and(identifier)
+                && shm_diagnostic_profile(
+                    &run.lane,
+                    run.mode,
+                    &run.api,
+                    &run.engine,
+                    self.owner.snapshot["image"].as_str(),
+                    &run.base,
+                    std::env::var("NATIVE_DOCKER_PACKAGE").ok().as_deref(),
+                )
+            {
+                observation.1 = Some(shm_start_detail(body));
+            }
+        }
+    }
+
+    fn start_result(
+        &mut self,
+        status: u16,
+        (reason, detail): (&'static str, Option<ShmStartDetail>),
+    ) -> &'static str {
+        if let (500, "unknown", Some(detail)) = (status, reason, detail) {
+            self.selected = true;
+            emit_shm_row(format_args!("{detail}"), true);
+        }
+        reason
+    }
+
+    fn start_row(&self, row: std::fmt::Arguments<'_>) {
+        emit_shm_row(row, self.selected);
+    }
+}
+
+fn emit_shm_row(row: std::fmt::Arguments<'_>, preserve_failure: bool) {
+    // Match libtest's existing direct layout without an environment change.
+    // Buffered printing writes to libtest memory. Direct printing is fallible
+    // and cannot generate a panic ahead of the stock START or replace it later.
+    if preserve_failure
+        && (std::env::var("RUST_TEST_NOCAPTURE").is_ok_and(|value| value != "0")
+            || std::env::args_os().any(|arg| arg == "--no-capture" || arg == "--nocapture"))
+    {
+        write_shm_direct(std::io::stderr().lock(), row);
+    } else {
+        eprintln!("{row}");
+    }
+}
+
+fn write_shm_direct(output: impl std::io::Write, row: std::fmt::Arguments<'_>) {
+    let _ = write_shm_optional(output, row);
+}
+
+fn write_shm_optional(
+    mut output: impl std::io::Write,
+    row: std::fmt::Arguments<'_>,
+) -> std::io::Result<()> {
+    writeln!(output, "{row}")
+}
+
+fn shm_start_detail(body: &[u8]) -> ShmStartDetail {
+    let unavailable = |envelope| ShmStartDetail {
+        envelope,
+        report: "unrecognised",
+    };
+    if body.len() > 8192 {
+        return unavailable("oversized");
+    }
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return unavailable("empty");
+    }
+    let Ok(payload) = pids::unique_json(body) else {
+        return unavailable(if serde_json::from_slice::<Value>(body).is_ok() {
+            "invalid_shape"
+        } else {
+            "invalid_json"
+        });
+    };
+    let Some(message) = payload
+        .as_object()
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.get("message"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty() && text.bytes().all(|b| matches!(b, b' '..=b'~')))
+    else {
+        return unavailable("invalid_shape");
+    };
+    ShmStartDetail {
+        envelope: "message",
+        report: shm_legacy_report(message).unwrap_or("unrecognised"),
+    }
+}
+
+fn shm_legacy_report(message: &str) -> Option<&'static str> {
+    let message = message.strip_suffix(": unknown").unwrap_or(message);
+    let (creating, inner) = if let Some(inner) = message.strip_prefix("OCI runtime create failed: ")
+    {
+        (true, inner)
+    } else if let Some(inner) = message.strip_prefix("OCI runtime start failed: ") {
+        (false, inner)
+    } else {
+        return shm_standalone_report(message);
+    };
+    if !shm_clean_oci_leaf(inner)
+        || shm_standalone_report(inner).is_some()
+        || matches!(
+            inner,
+            "cannot start a running process"
+                | "cannot start a paused process"
+                | "cannot start a stopped process"
+                | "cannot start a deleted process"
+        )
+    {
+        return None;
+    }
+    let start_state = [
+        "cannot start a container",
+        "cannot start an already running container",
+        "container process is already dead",
+    ]
+    .iter()
+    .any(|prefix| inner.starts_with(prefix));
+    match (creating, shm_legacy_frame(inner)) {
+        (true, Some(("container_linux.go", "starting container process", cause))) => {
+            shm_init_report(cause)
+        }
+        (true, Some(("container_linux.go", "creating new parent process", _))) => {
+            Some("oci_create")
+        }
+        (false, Some(("container_linux.go", "open exec fifo for reading", _))) => Some("oci_start"),
+        (_, Some(_)) => None,
+        (_, None) if inner.starts_with("mounting ") || shm_looks_like_frame(inner) => None,
+        (true, None) if !start_state => Some("oci_create"),
+        (false, None) => Some("oci_start"),
+        _ => None,
+    }
+}
+
+fn shm_standalone_report(text: &str) -> Option<&'static str> {
+    let named = |prefix| {
+        text.strip_prefix(prefix)
+            .is_some_and(|tail| !tail.is_empty())
+    };
+    if !shm_clean_leaf(text) {
+        return None;
+    }
+    if named("Updating join info failed: ") {
+        return Some("setup_network");
+    }
+    // The remaining standalone reports come from the containerd shim.
+    if !shm_status_coherent(text) {
+        return None;
+    }
+    if text
+        .strip_prefix("failed to mount rootfs component &{")
+        .and_then(|fields| fields.split_once("}: "))
+        .is_some_and(|(fields, cause)| !fields.is_empty() && !cause.is_empty())
+    {
+        Some("mount_other")
+    } else if [
+        "open shim log pipe: ",
+        "failed to start io pipe copy: ",
+        "failed to retrieve OCI runtime container pid: ",
+    ]
+    .into_iter()
+    .any(named)
+    {
+        // The PID-file read here follows runc Create, unlike the init socket.
+        Some("setup_shim")
+    } else {
+        None
+    }
+}
+
+fn shm_init_report(text: &str) -> Option<&'static str> {
+    let Some((file, operation, cause)) = shm_legacy_frame(text) else {
+        return (!shm_looks_like_frame(text)).then_some("oci_create");
+    };
+    if file != "process_linux.go" {
+        return None;
+    }
+    match (operation, shm_legacy_frame(cause)) {
+        ("container init", Some(("rootfs_linux.go", operation, _))) => {
+            let mount = operation
+                .strip_prefix("mounting ")
+                .and_then(|fields| fields.split_once(" to rootfs at "));
+            Some(match mount {
+                Some(("\"shm\"", "\"/dev/shm\"")) => "mount_shm",
+                Some((source, destination))
+                    if shm_mount_field(source) && shm_mount_field(destination) =>
+                {
+                    "mount_other"
+                }
+                _ => "oci_create",
+            })
+        }
+        // The private fixture has NEWNS, so rc93 sets cgroups in procHooks.
+        (
+            "container init",
+            Some(("process_linux.go", "setting cgroup config for procHooks process", _)),
+        ) => Some("setup_cgroup"),
+        (_, Some(_)) => None,
+        (_, None) if shm_looks_like_frame(cause) => None,
+        ("starting init process command", None) => Some("init_spawn"),
+        ("getting the final child's pid from pipe", None) => Some(match cause {
+            "EOF" | "unexpected EOF" => "final_pid_eof",
+            "read init-p: connection reset by peer" => "final_pid_reset",
+            _ => "final_pid_read",
+        }),
+        ("applying cgroup configuration for process", None) => Some("setup_cgroup"),
+        (
+            "setting cgroup config for ready process"
+            | "setting cgroup config for procHooks process",
+            None,
+        ) => None,
+        ("creating network interfaces", None) => Some("setup_network"),
+        (_, None) => Some("oci_create"),
+    }
+}
+
+fn shm_mount_field(field: &str) -> bool {
+    field
+        .strip_prefix('"')
+        .and_then(|field| field.strip_suffix('"'))
+        .is_some_and(|field| !field.is_empty() && !field.contains(['"', '\\']))
+}
+
+fn shm_looks_like_frame(text: &str) -> bool {
+    text.split_once(':')
+        .is_some_and(|(path, _)| path.ends_with(".go"))
+}
+
+fn shm_legacy_frame(message: &str) -> Option<(&str, &str, &str)> {
+    let (path, rest) = message.split_once(':')?;
+    let (line, rest) = rest.split_once(": ")?;
+    let (operation, cause) = rest.split_once(" caused: ")?;
+    let file = path.rsplit('/').next()?;
+    (path.len() <= 512
+        && file.ends_with(".go")
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+~".contains(&b))
+        && (1..=6).contains(&line.len())
+        && !line.starts_with('0')
+        && line.bytes().all(|b| b.is_ascii_digit())
+        && !operation.is_empty()
+        && !cause.is_empty())
+    .then_some((file, operation, cause))
+}
+
+fn shm_clean_oci_leaf(text: &str) -> bool {
+    shm_clean_leaf(text) && shm_status_coherent(text)
+}
+
+fn shm_status_coherent(text: &str) -> bool {
+    // At HTTP 500, refuse the containerd reports the pinned daemon maps to 400.
+    let lower = text.to_ascii_lowercase();
+    let command_missing = lower.contains(SHM_COMMAND[0])
+        && [
+            "executable file not found",
+            "no such file or directory",
+            "system cannot find the file specified",
+            "failed to run runc create/exec call",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase));
+    !command_missing && !lower.contains("permission denied") && !lower.contains("not a directory")
+}
+
+fn shm_clean_leaf(text: &str) -> bool {
+    // Check named phase tokens only at delimiters outside quoted fields.
+    let mut at_boundary = true;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut terminals = 0;
+    for (offset, byte) in text.bytes().enumerate() {
+        if at_boundary && !quoted {
+            let part = &text[offset..];
+            if [
+                "OCI runtime create failed:",
+                "OCI runtime start failed:",
+                "failed to create task for container:",
+                "failed to create shim task:",
+                "runc create failed:",
+                "runc start failed:",
+                "rpc error: code = ",
+                "unable to spawn stage-",
+                "can't get final child's PID from pipe",
+                "nsenter:",
+            ]
+            .iter()
+            .any(|prefix| part.starts_with(prefix))
+                || part == "unknown"
+            {
+                return false;
+            }
+            let term = part.split_once(": ").map_or(part, |(term, _)| term);
+            terminals += usize::from(matches!(
+                term,
+                "resource temporarily unavailable"
+                    | "EAGAIN"
+                    | "operation not permitted"
+                    | "permission denied"
+                    | "invalid argument"
+                    | "no such file or directory"
+                    | "no space left on device"
+                    | "EOF"
+                    | "unexpected EOF"
+                    | "connection reset by peer"
+            ));
+        }
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' && quoted {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        }
+        at_boundary = !quoted && byte == b' ' && text[..offset].ends_with(':');
+    }
+    !text.is_empty() && !quoted && terminals <= 1
+}
+
+struct ShmCleanupRow {
+    phase: CleanupPhase,
+    lookup_failure: Option<NofileLookupFailure>,
+}
+
+impl std::fmt::Display for ShmCleanupRow {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL: phase={}",
+            self.phase.name()
+        )?;
+        if self.phase == CleanupPhase::LookupName
+            && let Some(
+                band @ (NofileLookupFailure::StdoutLimit
+                | NofileLookupFailure::StderrLimit
+                | NofileLookupFailure::BothLimits
+                | NofileLookupFailure::Process
+                | NofileLookupFailure::HttpFrame
+                | NofileLookupFailure::HttpStatus
+                | NofileLookupFailure::Json),
+            ) = self.lookup_failure
+        {
+            write!(out, " lookup_failure={}", band.name())?;
+        }
+        Ok(())
+    }
+}
+
+fn finish_shm_cleanup(
+    run: &mut HealthRun,
+    selected: bool,
+    marker: impl FnOnce(),
+    cleanup: impl FnOnce(&mut HealthRun) -> (CleanupDisposition, Option<CleanupPhase>),
+) -> (
+    std::thread::Result<()>,
+    CleanupDisposition,
+    Option<CleanupPhase>,
+    Option<NofileLookupFailure>,
+) {
+    // The owner is already bound. Contain a failed stock marker write so the
+    // original cleanup still runs once and its disposition governs the handoff.
+    let marker = std::panic::catch_unwind(std::panic::AssertUnwindSafe(marker));
+    let original = if selected {
+        run.nofile_command_observation
+            .replace(NofileCommandObservation::default())
+    } else {
+        None
+    };
+    let (disposition, phase) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cleanup(run)))
+            .unwrap_or((CleanupDisposition::OuterTeardownRequired, None));
+    if !selected {
+        return (marker, disposition, None, None);
+    }
+    let observation = std::mem::replace(&mut run.nofile_command_observation, original);
+    if disposition != CleanupDisposition::OuterTeardownRequired {
+        return (marker, disposition, None, None);
+    }
+    let lookup_failure = if phase == Some(CleanupPhase::LookupName) {
+        observation.and_then(|observation| observation.first_lookup_failure.get())
+    } else {
+        None
+    };
+    (marker, disposition, phase, lookup_failure)
+}
+
+fn first_shm_failure<T>(
+    work: std::thread::Result<T>,
+    marker: std::thread::Result<()>,
+) -> std::thread::Result<T> {
+    work.and_then(|value| marker.map(|()| value))
+}
+
+#[test]
+fn shm_private_start_detail_distinguishes_legacy_reports() {
+    let parent =
+        "/build/runc/libcontainer/container_linux.go:377: starting container process caused: ";
+    let frame = |line: u32, operation: &str, cause: &str| {
+        format!("{parent}process_linux.go:{line}: {operation} caused: {cause}")
+    };
+    let create = |inner: &str| format!("OCI runtime create failed: {inner}: unknown");
+    let start = |inner: &str| format!("OCI runtime start failed: {inner}: unknown");
+    let pid = |cause| frame(352, "getting the final child's pid from pipe", cause);
+    let spawn = frame(
+        320,
+        "starting init process command",
+        "fork/exec /proc/self/exe: resource temporarily unavailable",
+    );
+    let mount = |target: &str| {
+        frame(
+            495,
+            "container init",
+            &format!(
+                "rootfs_linux.go:76: mounting \"shm\" to rootfs at \"{target}\" caused: mount through procfd: operation not permitted"
+            ),
+        )
+    };
+    let body = |message: &str| serde_json::to_vec(&json!({"message":message})).unwrap();
+    let cases = [
+        (create(&spawn), "init_spawn"),
+        (create(&frame(320, "starting init process command", "unfamiliar")), "init_spawn"),
+        (create(&pid("EOF")), "final_pid_eof"),
+        (create(&pid("unexpected EOF")), "final_pid_eof"),
+        (create(&pid("read init-p: connection reset by peer")), "final_pid_reset"),
+        (create(&pid("unfamiliar")), "final_pid_read"),
+        (create(&mount("/dev/shm")), "mount_shm"),
+        (create(&mount("/dev/shm-other")), "mount_other"),
+        (create(&mount("/network OCI runtime start failed: pids.max")), "mount_other"),
+        (create(&frame(340, "applying cgroup configuration for process", "unfamiliar")), "setup_cgroup"),
+        (create(&frame(377, "creating network interfaces", "unfamiliar")), "setup_network"),
+        ("mounting shm tmpfs: operation not permitted".into(), "unrecognised"),
+        ("Updating join info failed: unfamiliar".into(), "setup_network"),
+        ("open shim log pipe: unfamiliar".into(), "setup_shim"),
+        ("open shim log pipe: permission denied".into(), "unrecognised"),
+        ("mounting shm tmpfs: permission denied".into(), "unrecognised"),
+        ("Updating join info failed: not a directory".into(), "setup_network"),
+        (
+            "failed to mount rootfs component &{bind /fixture [rbind]}: not a directory".into(),
+            "unrecognised",
+        ),
+        ("failed to retrieve OCI runtime container pid: EOF: unknown".into(), "setup_shim"),
+        ("failed to mount rootfs component &{bind /fixture [rbind]}: operation not permitted: unknown".into(), "mount_other"),
+        (start("container_linux.go:338: open exec fifo for reading caused: unfamiliar"), "oci_start"),
+        (start("cannot start a container that has stopped"), "oci_start"),
+        (create("unable to retrieve OCI runtime error (open /path/to/log: no such file or directory): runc did not terminate successfully: exit status 1"), "oci_create"),
+        (create("resource temporarily unavailable"), "oci_create"),
+        (create("unrecognised report about a mount"), "oci_create"),
+        (start(&spawn), "unrecognised"),
+        (start(&pid("EOF")), "unrecognised"),
+        (start(&mount("/dev/shm")), "unrecognised"),
+        (create("container_linux.go:338: open exec fifo for reading caused: unfamiliar"), "unrecognised"),
+        (create("cannot start a container that has stopped"), "unrecognised"),
+        (create("failed to mount rootfs component &{bind /fixture [rbind]}: operation not permitted"), "unrecognised"),
+        (create("mounting shm tmpfs: operation not permitted"), "unrecognised"),
+        (create(&mount("/dev/shm").replace("operation not permitted", "permission denied")), "unrecognised"),
+        (create(&mount("/dev/shm").replace("operation not permitted", "not a directory")), "unrecognised"),
+        (create(&spawn.replace("process_linux.go", "rootfs_linux.go")), "unrecognised"),
+        (create(&format!("{parent}{}", pid("EOF"))), "unrecognised"),
+        (create("process_linux.go:352: getting the final child's pid from pipe caused: EOF"), "unrecognised"),
+        (create("rpc error: code = Unavailable desc = OCI runtime start failed: arbitrary text"), "unrecognised"),
+        (create("OCI runtime create failed: twice"), "unrecognised"),
+        (create("runc create failed: unable to spawn stage-2: Resource temporarily unavailable"), "unrecognised"),
+        (create("unfamiliar: unknown"), "unrecognised"),
+        (create(&pid("EOF: connection reset by peer")), "unrecognised"),
+        ("failed to create task for container: failed to create shim task: OCI runtime start failed: arbitrary text".into(), "unrecognised"),
+        ("read init-p: EOF".into(), "unrecognised"),
+        ("nsexec: unable to fork: child_func: Resource temporarily unavailable".into(), "unrecognised"),
+        ("the mount path contained fork and cgroup".into(), "unrecognised"),
+    ];
+    for (message, report) in cases {
+        let detail = shm_start_detail(&body(&message));
+        assert_eq!(detail.envelope, "message");
+        assert_eq!(detail.report, report);
+        let line = detail.to_string();
+        assert!(line.len() <= 128 && !line.contains("/build/"));
+    }
+
+    for (line, operation, report) in [
+        (
+            402,
+            "setting cgroup config for ready process",
+            "unrecognised",
+        ),
+        (
+            458,
+            "setting cgroup config for procHooks process",
+            "setup_cgroup",
+        ),
+    ] {
+        let nested = frame(
+            495,
+            "container init",
+            &format!("process_linux.go:{line}: {operation} caused: unfamiliar"),
+        );
+        assert_eq!(shm_start_detail(&body(&create(&nested))).report, report);
+        assert_eq!(
+            shm_start_detail(&body(&start(&nested))).report,
+            "unrecognised"
+        );
+        let direct = frame(line, operation, "unfamiliar");
+        assert_eq!(
+            shm_start_detail(&body(&create(&direct))).report,
+            "unrecognised"
+        );
+    }
+    let apply = frame(
+        340,
+        "applying cgroup configuration for process",
+        "unfamiliar",
+    );
+    assert_eq!(
+        shm_start_detail(&body(&start(&apply))).report,
+        "unrecognised"
+    );
+    let wrong_apply = frame(
+        495,
+        "container init",
+        "process_linux.go:340: applying cgroup configuration for process caused: unfamiliar",
+    );
+    assert_eq!(
+        shm_start_detail(&body(&create(&wrong_apply))).report,
+        "unrecognised"
+    );
+
+    for state in ["running", "paused", "stopped", "deleted"] {
+        let state = format!("cannot start a {state} process");
+        for message in [&state, &create(&state), &start(&state)] {
+            assert_eq!(shm_start_detail(&body(message)).report, "unrecognised");
+        }
+    }
+    for reason in [
+        "executable file not found",
+        "no such file or directory",
+        "system cannot find the file specified",
+        "failed to run runc create/exec call",
+    ] {
+        let message = format!("exec sleep: {reason}");
+        for report in [
+            create(&message),
+            start(&message),
+            format!("open shim log pipe: {message}"),
+        ] {
+            assert_eq!(shm_start_detail(&body(&report)).report, "unrecognised");
+        }
+        let daemon = format!("Updating join info failed: {message}");
+        assert_eq!(shm_start_detail(&body(&daemon)).report, "setup_network");
+    }
+    assert_eq!(
+        shm_start_detail(&body(
+            "failed to retrieve OCI runtime container pid: open shim-id: no such file or directory"
+        ))
+        .report,
+        "setup_shim"
+    );
+
+    // The most specific launch classification can already have a stock reason.
+    // The path selected for extra output remains exactly 500 with stock unknown.
+    assert_eq!(start_reason(&body(&create(&spawn))), "resource_unavailable");
+    assert_eq!(start_reason(&body(&create(&pid("EOF")))), "unknown");
+    assert_eq!(
+        start_reason(&body(&create(&mount("/dev/shm")))),
+        "operation_not_permitted"
+    );
+}
+
+#[test]
+fn shm_private_start_detail_preserves_envelope_and_scope_bounds() {
+    for (body, envelope) in [
+        (&b" \n\t"[..], "empty"),
+        (&br#"{"message":"x"}{}"#[..], "invalid_json"),
+        (&br#"{"message":"x","message":"y"}"#[..], "invalid_shape"),
+        (&br#"{"message":"x","extra":0}"#[..], "invalid_shape"),
+        (&br#"{"message":false}"#[..], "invalid_shape"),
+        (&br#"{"message":"x\ny"}"#[..], "invalid_shape"),
+        (&br#"{"message":"\u00e9"}"#[..], "invalid_shape"),
+        (&br#"{"message":" "}"#[..], "invalid_shape"),
+    ] {
+        assert_eq!(
+            shm_start_detail(body),
+            ShmStartDetail {
+                envelope,
+                report: "unrecognised"
+            }
+        );
+    }
+    let mut at_limit = br#"{"message":"opaque"}"#.to_vec();
+    at_limit.resize(8192, b' ');
+    assert_eq!(shm_start_detail(&at_limit).envelope, "message");
+    at_limit.push(b' ');
+    assert_eq!(shm_start_detail(&at_limit).envelope, "oversized");
+
+    let pkg = Some("20.10.5+dfsg1-1+deb11u2");
+    let outer = Some(SHM_DIAGNOSTIC_OUTER);
+    let base = SHM_DIAGNOSTIC_FIXTURE;
+    let lane = "debian11-rootless";
+    let mode = DaemonMode::Rootless;
+    for engine in ["20.10.5", "20.10.5+dfsg1"] {
+        assert!(shm_diagnostic_profile(
+            lane, mode, "1.41", engine, outer, base, pkg
+        ));
+    }
+    let wrong_tag = SHM_DIAGNOSTIC_OUTER.replace("v1.0.0@", "v1.0.1@");
+    let wrong_digest = format!("{}0", SHM_DIAGNOSTIC_OUTER.strip_suffix('4').unwrap());
+    for (lane, mode, api, engine, outer, base, pkg) in [
+        (
+            "upstream-rootless",
+            mode,
+            "1.41",
+            "20.10.5",
+            outer,
+            base,
+            pkg,
+        ),
+        (
+            lane,
+            DaemonMode::Rootful,
+            "1.41",
+            "20.10.5",
+            outer,
+            base,
+            pkg,
+        ),
+        (lane, mode, "1.40", "20.10.5", outer, base, pkg),
+        (lane, mode, "1.41", "20.10.50", outer, base, pkg),
+        (
+            lane,
+            mode,
+            "1.41",
+            "20.10.5",
+            Some(wrong_tag.as_str()),
+            base,
+            pkg,
+        ),
+        (
+            lane,
+            mode,
+            "1.41",
+            "20.10.5",
+            Some(wrong_digest.as_str()),
+            base,
+            pkg,
+        ),
+        (lane, mode, "1.41", "20.10.5", outer, "busybox:1.37.0", pkg),
+        (lane, mode, "1.41", "20.10.5", outer, base, None),
+        (
+            lane,
+            mode,
+            "1.41",
+            "20.10.5",
+            outer,
+            base,
+            Some("20.10.5+dfsg1-1+deb11u4"),
+        ),
+    ] {
+        assert!(!shm_diagnostic_profile(
+            lane, mode, api, engine, outer, base, pkg
+        ));
+    }
+
+    let owner = BoundOuterCleanupOwner {
+        snapshot: json!({"image":SHM_DIAGNOSTIC_OUTER}),
+    };
+    let mut observation = ShmObservation {
+        owner: &owner,
+        selected: false,
+    };
+    let detail = Some(shm_start_detail(b"{}"));
+    for (status, reason, detail) in [
+        (204, "unknown", detail),
+        (400, "unknown", detail),
+        (500, "resource_unavailable", detail),
+        (500, "unknown", None),
+    ] {
+        assert_eq!(observation.start_result(status, (reason, detail)), reason);
+        assert!(!observation.selected);
+    }
+    let mut run = super::default_effect::allowlist_fixture(lane);
+    run.attempted = vec![true; OWNER_SLOTS];
+    run.ids = vec![None; OWNER_SLOTS];
+    for index in [6, 7] {
+        let mut result = ("unknown", None);
+        observation.observe(&run, index, &mut result)(br#"{"message":"open shim log pipe: EOF"}"#);
+        assert_eq!(result, ("unknown", None));
+    }
+    assert_eq!(
+        observation.start_result(500, ("unknown", detail)),
+        "unknown"
+    );
+    assert!(observation.selected);
+}
+
+#[test]
+fn shm_private_cleanup_preserves_first_failure_with_marker_and_writer_errors() {
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let status = 500;
+    let exhausted = std::panic::catch_unwind(|| {
+        let detail = shm_start_detail(br#"{"message":"opaque"}"#);
+        write_shm_direct(Closed, format_args!("{detail}"));
+        write_shm_direct(Closed, format_args!("DOCKERLENS_NATIVE_SHM_START: case=one_mib_plus_byte role=rendered status={status} reason=unknown"));
+        assert_shm_started(status);
+    })
+    .unwrap_err();
+    assert_eq!(
+        exhausted.downcast_ref::<&str>().copied(),
+        Some("shm START requires HTTP 204")
+    );
+
+    let owner = BoundOuterCleanupOwner {
+        snapshot: json!({}),
+    };
+    for (marker_fails, phase, cleanup_unwinds) in [
+        (false, Some(CleanupPhase::LookupName), false),
+        (true, Some(CleanupPhase::IdOwnership), false),
+        (true, None, true),
+    ] {
+        let mut run = super::default_effect::allowlist_fixture("debian11-rootless");
+        run.cleaned = false;
+        run.cleanup_delegated = true;
+        run.nofile_command_observation = Some(NofileCommandObservation::default());
+        run.nofile_command_observation
+            .as_ref()
+            .unwrap()
+            .first_lookup_failure
+            .set(Some(NofileLookupFailure::Process));
+        let original = std::panic::catch_unwind(|| {
+            assert_shm_started(500);
+            7
+        });
+        let calls = Cell::new(0);
+        let (marker, disposition, found, lookup) = finish_shm_cleanup(
+            &mut run,
+            true,
+            || {
+                if marker_fails {
+                    write_shm_optional(Closed, format_args!("test cleanup marker")).unwrap();
+                }
+            },
+            |run| {
+                calls.set(calls.get() + 1);
+                assert!(!run.owns_drop_cleanup());
+                let observer = run.nofile_command_observation.as_ref().unwrap();
+                assert_eq!(observer.first_lookup_failure.get(), None);
+                if cleanup_unwinds {
+                    panic!("test cleanup panic");
+                }
+                // A band must never annotate a different first phase.
+                observer
+                    .first_lookup_failure
+                    .set(Some(NofileLookupFailure::StdoutLimit));
+                (CleanupDisposition::OuterTeardownRequired, phase)
+            },
+        );
+        assert_eq!(calls.get(), 1);
+        assert!(disposition == CleanupDisposition::OuterTeardownRequired);
+        assert_eq!(found, phase);
+        assert_eq!(
+            lookup,
+            if phase == Some(CleanupPhase::LookupName) {
+                Some(NofileLookupFailure::StdoutLimit)
+            } else {
+                None
+            }
+        );
+        assert_eq!(
+            run.nofile_command_observation
+                .as_ref()
+                .unwrap()
+                .first_lookup_failure
+                .get(),
+            Some(NofileLookupFailure::Process)
+        );
+        terminal_cleanup(&mut run, &owner, disposition);
+        if let Some(phase) = found {
+            let row = ShmCleanupRow {
+                phase,
+                lookup_failure: lookup,
+            };
+            assert!(write_shm_optional(Closed, format_args!("{row}")).is_err());
+            // With --show-output or --no-capture this exercises the actual
+            // libtest buffered or direct writer using just synthetic custody.
+            emit_shm_row(format_args!("{row}"), true);
+        }
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            require_verified_result(first_shm_failure(original, marker), disposition)
+        }))
+        .unwrap_err();
+        assert_eq!(
+            first.downcast_ref::<&str>().copied(),
+            Some("shm START requires HTTP 204")
+        );
+        assert!(run.cleaned && !run.owns_drop_cleanup());
+    }
+
+    // The real cleanup planner has nothing to issue for this unattempted ledger.
+    let mut run = super::default_effect::allowlist_fixture("debian11-rootless");
+    run.cleaned = false;
+    run.cleanup_delegated = true;
+    let (marker, disposition, phase, lookup) =
+        finish_shm_cleanup(&mut run, true, || {}, cleanup_with_phase);
+    assert!(phase.is_none() && lookup.is_none() && run.nofile_command_observation.is_none());
+    terminal_cleanup(&mut run, &owner, disposition);
+    assert_eq!(
+        require_verified_result(first_shm_failure(Ok(7), marker), disposition),
+        7
+    );
+
+    // A real name lookup that exhausts admission before capture latches the
+    // phase but cannot supply a concrete band or issue a command.
+    run.attempted[0] = true;
+    run.calls.set(MAX_CALLS);
+    let (marker, disposition, phase, lookup) =
+        finish_shm_cleanup(&mut run, true, || {}, cleanup_with_phase);
+    assert!(marker.is_ok() && disposition == CleanupDisposition::OuterTeardownRequired);
+    assert_eq!(phase, Some(CleanupPhase::LookupName));
+    assert_eq!(lookup, Some(NofileLookupFailure::BeforeCapture));
+    assert_eq!(run.calls.get(), MAX_CALLS);
+    assert_eq!(
+        ShmCleanupRow {
+            phase: phase.unwrap(),
+            lookup_failure: lookup
+        }
+        .to_string(),
+        "DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL: phase=lookup_name"
+    );
+    run.attempted[0] = false;
+
+    for verify_absent in [true, false] {
+        let mut run = super::default_effect::allowlist_fixture("debian11-rootless");
+        run.cleaned = false;
+        run.cleanup_delegated = true;
+        let calls = Cell::new(0);
+        let (marker, disposition, phase, lookup) = finish_shm_cleanup(
+            &mut run,
+            false,
+            || panic!("original cleanup marker failure"),
+            |run| {
+                calls.set(calls.get() + 1);
+                if verify_absent {
+                    cleanup_with_phase(run)
+                } else {
+                    panic!("later cleanup failure");
+                }
+            },
+        );
+        assert_eq!(calls.get(), 1);
+        assert!(phase.is_none() && lookup.is_none());
+        assert_eq!(
+            disposition == CleanupDisposition::VerifiedAbsent,
+            verify_absent
+        );
+        terminal_cleanup(&mut run, &owner, disposition);
+        let advanced = Cell::new(false);
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            require_verified_result(first_shm_failure(Ok(7), marker), disposition);
+            advanced.set(true);
+        }))
+        .unwrap_err();
+        assert_eq!(
+            failure.downcast_ref::<&str>().copied(),
+            Some("original cleanup marker failure")
+        );
+        assert!(!advanced.get() && run.cleaned && !run.owns_drop_cleanup());
+    }
+
+    let (_, disposition, phase, lookup) = finish_shm_cleanup(
+        &mut run,
+        false,
+        || {},
+        |run| {
+            assert!(run.nofile_command_observation.is_none());
+            (
+                CleanupDisposition::OuterTeardownRequired,
+                Some(CleanupPhase::LookupName),
+            )
+        },
+    );
+    assert!(disposition == CleanupDisposition::OuterTeardownRequired);
+    assert!(phase.is_none() && lookup.is_none());
+}
+
+#[test]
+fn shm_private_cleanup_row_allows_only_the_first_lookup_band() {
+    let phases = [
+        CleanupPhase::LookupName,
+        CleanupPhase::NameOwnership,
+        CleanupPhase::IdOwnership,
+        CleanupPhase::Delete,
+        CleanupPhase::PostDeleteIdAbsence,
+        CleanupPhase::PostDeleteNameAbsence,
+        CleanupPhase::ReadbackIdAbsence,
+        CleanupPhase::ReadbackNameAbsence,
+    ];
+    let bands = [
+        (NofileLookupFailure::StdoutLimit, true),
+        (NofileLookupFailure::StderrLimit, true),
+        (NofileLookupFailure::BothLimits, true),
+        (NofileLookupFailure::Process, true),
+        (NofileLookupFailure::HttpFrame, true),
+        (NofileLookupFailure::HttpStatus, true),
+        (NofileLookupFailure::Json, true),
+        (NofileLookupFailure::BeforeCapture, false),
+        (NofileLookupFailure::CaptureIncomplete, false),
+    ];
+    for phase in phases {
+        let prefix = format!(
+            "DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL: phase={}",
+            phase.name()
+        );
+        assert_eq!(
+            ShmCleanupRow {
+                phase,
+                lookup_failure: None
+            }
+            .to_string(),
+            prefix
+        );
+        for (band, allowed) in bands {
+            let row = ShmCleanupRow {
+                phase,
+                lookup_failure: Some(band),
+            };
+            let mut output = Vec::new();
+            write_shm_optional(&mut output, format_args!("{row}")).unwrap();
+            let expected = if phase == CleanupPhase::LookupName && allowed {
+                format!("{prefix} lookup_failure={}\n", band.name())
+            } else {
+                format!("{prefix}\n")
+            };
+            assert_eq!(output, expected.as_bytes());
+            assert!(output.len() <= 129);
+        }
     }
 }

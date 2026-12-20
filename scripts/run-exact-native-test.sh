@@ -196,6 +196,141 @@ except (OSError, ValueError):
 ' "$1" 2>/dev/null
 }
 
+project_shm_refusal() {
+  local guard
+  # This is the existing Debian rootless fixture identity, used only to scope
+  # projection. The harness still owns runtime selection and admission.
+  local outer='ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4'
+  local fixture='docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e'
+  local start='DOCKERLENS_NATIVE_SHM_START: case=one_mib_plus_byte role=rendered status=500 reason=unknown'
+  [[ ${NATIVE_LANE:-} == debian11-rootless && ${NATIVE_DAEMON_MODE:-} == rootless &&
+    ${NATIVE_API_VERSION:-} == 1.41 && ( ${NATIVE_ENGINE_VERSION:-} == 20.10.5 || ${NATIVE_ENGINE_VERSION:-} == 20.10.5+dfsg1 ) &&
+    ${NATIVE_OUTER_IMAGE:-} == "$outer" && ${NATIVE_FIXTURE_IMAGE:-} == "$fixture" &&
+    ${NATIVE_DOCKER_PACKAGE:-} == 20.10.5+dfsg1-1+deb11u2 &&
+    ${NATIVE_LIFECYCLE_CLEANUP_OWNER:-} == native_conformance_outer_v1 &&
+    $shm_start == "$start" ]] || return 0
+  guard=$(LC_ALL=C awk '
+    /^    assert!\(status == 204, "shm START requires HTTP 204"\);$/ { hits++; line=NR }
+    END { if (hits == 1) print line }
+  ' "$script_dir/../src/native_shm_size_tests.rs" 2>/dev/null) || return 0
+  [[ -n $guard && $panic_site == "DOCKERLENS_NATIVE_PANIC: source=native_shm_size_tests line=$guard column=5" ]] || return 0
+  LC_ALL=C awk -v selected="$selected" -v start="$start" -v guard="$guard" '
+    BEGIN {
+      state="preamble"
+      prefix="test " selected " ... "
+      context="DOCKERLENS_NATIVE_CHECK: shm_size_context"
+      uncertain="DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified"
+      handoff="DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_v1 scope=outer_container_and_data_volume state=required"
+      start_family="DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL"
+      cleanup_family="DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL"
+      footer=": test failed, to rerun pass `--lib`"
+      escape=sprintf("%c", 27)
+      panic="^thread \047" selected "\047( \\([0-9]{1,10}\\))? panicked at src/native_shm_size_tests\\.rs:" guard ":5:$"
+    }
+    function refuse() { invalid=1; exit }
+    index($0, start_family) {
+      start_seen++
+      if (state == "body" && seed && !started && length($0) <= 128 &&
+          ($0 ~ /^DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=(oversized|empty|invalid_json|invalid_shape) report=unrecognised$/ ||
+           $0 ~ /^DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=message report=(unrecognised|init_spawn|final_pid_eof|final_pid_reset|final_pid_read|mount_shm|mount_other|setup_cgroup|setup_network|setup_shim|oci_start|oci_create)$/)) {
+        start_detail=$0; start_detail_line=NR
+      }
+      if (index($0, start_family) == 1) next
+    }
+    index($0, cleanup_family) {
+      cleanup_seen++
+      if (state == "body" && cleanup && length($0) <= 128 &&
+          (mode == "captured" || NR == handed + 1) &&
+          ($0 ~ /^DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL: phase=(lookup_name|name_ownership|id_ownership|delete|post_delete_id_absence|post_delete_name_absence|readback_id_absence|readback_name_absence)$/ ||
+           $0 ~ /^DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL: phase=lookup_name lookup_failure=(stdout_limit|stderr_limit|both_limits|process|http_frame|http_status|json)$/)) {
+        cleanup_detail=$0; cleanup_detail_line=NR
+      }
+      if (index($0, cleanup_family) == 1) next
+    }
+    /lifecycle_cleanup_unverified|DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP/ {
+      if (state != "open" && state != "body") refuse()
+      if (state != "open" && (mode != "direct" || !cleanup)) custody_invalid=1
+      if ($0 == uncertain && !unverified && !handed) unverified=NR
+      else if ($0 == handoff && unverified == NR - 1 && !handed) handed=NR
+      else custody_invalid=1
+      next
+    }
+    state == "preamble" {
+      if ($0 == "running 1 test") state="open"
+      else if ($0 ~ /^[[:space:]]*(running |test |failures:|----|FAILED$|thread .* panicked at )/ ||
+               index($0, "DOCKERLENS_NATIVE_CHECK: shm_size_")) refuse()
+      next
+    }
+    $0 == "" { if (state == "body") blank=NR; next }
+    state == "open" {
+      if ($0 == prefix "FAILED") { mode="captured"; state="capture_heading"; next }
+      if ($0 != prefix && $0 != prefix context) refuse()
+      mode="direct"; state="body"
+      if (unverified) custody_invalid=1
+      if ($0 == prefix) next
+      $0=context
+    }
+    state == "capture_heading" {
+      if ($0 != "failures:") refuse()
+      state="capture_test"; next
+    }
+    state == "capture_test" {
+      if ($0 != "---- " selected " stdout ----") refuse()
+      state="body"; next
+    }
+    state == "body" {
+      if (mode == "captured" && $0 == "failures:") { state="roster"; next }
+      if (mode == "direct" && $0 == "FAILED") { state="direct_heading"; next }
+      if ($0 == context && !in_context && !seed) { in_context=1; next }
+      if ($0 == "DOCKERLENS_NATIVE_CHECK: shm_size_seed" && in_context && !seed) { seed=NR; next }
+      if ($0 == start && seed && !started) { started=NR; next }
+      if ($0 == "DOCKERLENS_NATIVE_CHECK: shm_size_cleanup" && asserted && !cleanup) { cleanup=NR; next }
+      if ($0 ~ /^[[:space:]]*thread .* panicked at /) {
+        if (!primary && started && (NR == started + 1 || (NR == started + 2 && blank == NR - 1)) && $0 ~ panic)
+          primary=NR
+        else if (!cleanup || handed > cleanup ||
+                 $0 !~ ("^thread \047" selected "\047( \\([0-9]{1,10}\\))? panicked at ")) refuse()
+        else cleanup_panic=NR
+        next
+      }
+      if (primary && NR == primary + 1 && $0 == "shm START requires HTTP 204") { asserted=1; next }
+      if ($0 ~ /^[[:space:]]*(running |test |failures:|----|FAILED$)/ ||
+          index($0, "DOCKERLENS_NATIVE_CHECK: shm_size_") || index($0, "DOCKERLENS_NATIVE_SHM_START")) refuse()
+      next
+    }
+    state == "direct_heading" {
+      if ($0 != "failures:") refuse()
+      state="direct_roster"; next
+    }
+    state == "direct_roster" {
+      # Uncaptured libtest can print an empty failure-output section.
+      state="roster"
+      if ($0 == "failures:") next
+    }
+    state == "roster" {
+      if ($0 != "    " selected) refuse()
+      state="summary"; next
+    }
+    state == "summary" {
+      if ($0 !~ /^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;( finished in [0-9]+(\.[0-9]+)?s)?$/) refuse()
+      state="footer"; next
+    }
+    state == "footer" {
+      if ($0 != "error" footer && $0 != escape "[1m" escape "[91merror" escape "[0m" footer) refuse()
+      state="done"; next
+    }
+    { refuse() }
+    END {
+      if (invalid || !cleanup || state != "done") exit
+      if (start_seen == 1 && start_detail != "" && start_detail_line + 1 == started) print start_detail
+      # A phase row ahead of a caught cleanup panic has no cleanup attribution.
+      # The selected START remains bound to the original panic.
+      if (cleanup_seen == 1 && cleanup_detail != "" && cleanup_detail_line > cleanup_panic &&
+          handed && !custody_invalid) print cleanup_detail
+    }
+  ' <<<"$result" >&2 || true
+}
+
 run_exact_native_test() {
 prepare_exact_native_test "$@"
 local capture_shell_stderr=2
@@ -2013,6 +2148,9 @@ if (( run_status != 0 )); then
   if [[ -n $panic_site ]]; then echo "$panic_site" >&2; fi
   if [[ -n $summary ]]; then
     echo "$summary" >&2
+  fi
+  if (( exact_shm_size && !raw_capture_invalid && !foreign_family && original_run_status == 101 )); then
+    project_shm_refusal
   fi
   exit 1
 fi

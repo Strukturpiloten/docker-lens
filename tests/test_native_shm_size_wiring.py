@@ -19,6 +19,31 @@ TEST = "live_shm_size_effects_match_engine"
 SELECTED = f"native_health_metadata_tests::lifecycle::shm_size::{TEST}"
 SUCCESS = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;"
 FAILED = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 100 filtered out;"
+FAILURE_PROFILE = {
+    "NATIVE_LANE": "debian11-rootless",
+    "NATIVE_DAEMON_MODE": "rootless",
+    "NATIVE_API_VERSION": "1.41",
+    "NATIVE_ENGINE_VERSION": "20.10.5",
+    "NATIVE_OUTER_IMAGE": (
+        "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@"
+        "sha256:465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4"
+    ),
+    "NATIVE_FIXTURE_IMAGE": (
+        "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
+    ),
+    "NATIVE_DOCKER_PACKAGE": "20.10.5+dfsg1-1+deb11u2",
+    "NATIVE_LIFECYCLE_CLEANUP_OWNER": "native_conformance_outer_v1",
+}
+CONTEXT = "DOCKERLENS_NATIVE_CHECK: shm_size_context"
+SEED = "DOCKERLENS_NATIVE_CHECK: shm_size_seed"
+START = "DOCKERLENS_NATIVE_SHM_START: case=one_mib_plus_byte role=rendered status=500 reason=unknown"
+START_DETAIL = "DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL:"
+CLEANUP = "DOCKERLENS_NATIVE_CHECK: shm_size_cleanup"
+CLEANUP_DETAIL = "DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL:"
+UNVERIFIED = "DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified"
+HANDOFF = ("DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_v1 "
+           "scope=outer_container_and_data_volume state=required")
+CARGO_FOOTER = ": test failed, to rerun pass `--lib`"
 ORIGINAL_CALLS = [
     ("native_capture", "live_engine_capture_decodes"),
     ("acquisition", "live_read_only_acquisition_matches_oracle"),
@@ -47,7 +72,7 @@ ORIGINAL_CALLS = [
 
 
 class ShmSizeWiringTests(unittest.TestCase):
-    def wrapper(self, output=SUCCESS, status=0, listing=None, *, padding=0):
+    def wrapper(self, output=SUCCESS, status=0, listing=None, *, padding=0, preamble_bytes=0, environment=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             cargo, trace = root / "cargo", root / "trace"
@@ -61,6 +86,9 @@ with open(os.environ["TRACE"], "a") as stream:
 if "--list" in sys.argv:
     print(os.environ["LISTING"])
 else:
+    preamble = int(os.environ["PREAMBLE_BYTES"])
+    if preamble:
+        sys.stdout.buffer.write(b"P" * (preamble - 1) + b"\\n")
     sys.stdout.buffer.write(os.environ["OUTPUT"].replace("<NUL>", chr(0)).encode() + b"\\n")
     sys.stdout.buffer.write(b" " * int(os.environ["PADDING"]))
     sys.exit(int(os.environ["STATUS"]))
@@ -69,7 +97,9 @@ else:
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", TRACE=str(trace),
                        LISTING=f"{SELECTED}: test" if listing is None else listing,
                        OUTPUT=output, STATUS=str(status), NATIVE_LIFECYCLE_CLEANUP_OWNER="native_conformance_outer_v1",
-                       PADDING=str(padding))
+                       PADDING=str(padding), PREAMBLE_BYTES=str(preamble_bytes))
+            if environment is not None:
+                env.update(environment)
             began = int(time.time())
             result = subprocess.run([str(ROOT / "scripts/run-exact-native-test.sh"), TARGET, TEST],
                                     env=env, capture_output=True, text=True, timeout=10, check=False)
@@ -169,6 +199,246 @@ else:
     def source(self):
         return re.sub(r"\s+", " ", (ROOT / "src/native_shm_size_tests.rs").read_text())
 
+    def start_panic(self):
+        source = (ROOT / "src/native_shm_size_tests.rs").read_text().splitlines()
+        line = source.index('    assert!(status == 204, "shm START requires HTTP 204");') + 1
+        return f"thread '{SELECTED}' (456) panicked at src/native_shm_size_tests.rs:{line}:5:"
+
+    def failure_frame(self, layout, *, start_detail="", cleanup_detail="", cleanup_failed=True,
+                      secondary_panic=False):
+        stages = [SEED]
+        if start_detail:
+            stages.append(start_detail)
+        stages.extend((START, "", self.start_panic(), "shm START requires HTTP 204",
+                       "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace", CLEANUP))
+        if secondary_panic:
+            stages.extend((f"thread '{SELECTED}' (456) panicked at src/native_lifecycle_tests.rs:123:4:",
+                           "PRIVATE_SHM_CANARY"))
+        custody = [UNVERIFIED, HANDOFF] if cleanup_failed else []
+        detail = [cleanup_detail] if cleanup_detail else []
+        if layout == "captured":
+            body = [*custody, f"test {SELECTED} ... FAILED", "", "failures:",
+                    f"---- {SELECTED} stdout ----", CONTEXT, *stages, *detail]
+            footer = "error" + CARGO_FOOTER
+        else:
+            body = [f"test {SELECTED} ... {CONTEXT}", *stages, *custody, *detail, "FAILED"]
+            footer = "\x1b[1m\x1b[91merror\x1b[0m" + CARGO_FOOTER
+        return "\n".join(("warning: PRIVATE_SHM_CANARY", "", "running 1 test", *body, "", "failures:",
+                          f"    {SELECTED}", "", FAILED + " finished in 0.10s", "", footer))
+
+    def assert_shm_projection(self, output, expected=(), *, environment=None, status=101, preamble_bytes=0):
+        # With the exact same transcript but profile out of scope, the result
+        # is exclusively the stock projection. No source file or stub changes.
+        stock, stock_calls, _, _ = self.wrapper(
+            output, status, preamble_bytes=preamble_bytes,
+            environment={**FAILURE_PROFILE, "NATIVE_LANE": "debian11-rootful"},
+        )
+        observed, calls, _, _ = self.wrapper(
+            output, status, preamble_bytes=preamble_bytes,
+            environment=FAILURE_PROFILE if environment is None else environment,
+        )
+        self.assertEqual(observed.returncode, stock.returncode)
+        self.assertEqual(observed.stdout, stock.stdout)
+        self.assertEqual(observed.stderr, stock.stderr + "".join(line + "\n" for line in expected))
+        self.assertEqual([call["args"] for call in calls], [call["args"] for call in stock_calls])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("PRIVATE_SHM_CANARY", observed.stdout + observed.stderr)
+        return observed
+
+    def test_selected_shm_refusal_projects_independent_rows_in_both_libtest_layouts(self):
+        detail = START_DETAIL + " envelope=message report=final_pid_eof"
+        cleanup = CLEANUP_DETAIL + " phase=lookup_name lookup_failure=stdout_limit"
+        for layout in ("captured", "direct"):
+            for start_row, cleanup_row, failed, secondary in (
+                (detail, cleanup, True, False),
+                (detail, cleanup, True, True),
+                (detail, "", False, False),
+                ("", cleanup, True, False),
+                (detail, "", True, False),
+            ):
+                with self.subTest(layout=layout, start=bool(start_row), cleanup=bool(cleanup_row),
+                                  failed=failed, secondary=secondary):
+                    output = self.failure_frame(layout, start_detail=start_row, cleanup_detail=cleanup_row,
+                                                cleanup_failed=failed, secondary_panic=secondary)
+                    result = self.assert_shm_projection(output, tuple(row for row in (start_row, cleanup_row) if row))
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(START, result.stderr.splitlines())
+                    line = self.start_panic().rsplit(":", 3)[1]
+                    self.assertIn(f"DOCKERLENS_NATIVE_PANIC: source=native_shm_size_tests line={line} column=5",
+                                  result.stderr.splitlines())
+                    if failed:
+                        self.assertIn(UNVERIFIED, result.stderr.splitlines())
+                        self.assertIn(HANDOFF, result.stderr.splitlines())
+
+    def test_direct_shm_empty_failure_output_section_keeps_exact_failed_roster(self):
+        detail = START_DETAIL + " envelope=message report=final_pid_eof"
+        cleanup = CLEANUP_DETAIL + " phase=lookup_name lookup_failure=process"
+        roster = f"failures:\n    {SELECTED}"
+        duplicate_heading = "failures:\n\n" + roster
+        inline_context = f"test {SELECTED} ... {CONTEXT}"
+        for cleanup_row in ("", cleanup):
+            output = self.failure_frame("direct", start_detail=detail, cleanup_detail=cleanup_row,
+                                        cleanup_failed=bool(cleanup_row)).replace(roster, duplicate_heading)
+            expected = (detail, cleanup_row) if cleanup_row else (detail,)
+            with self.subTest(cleanup=bool(cleanup_row)):
+                self.assert_shm_projection(output, expected)
+                self.assert_shm_projection(output.replace(inline_context, f"test {SELECTED} ... \n{CONTEXT}"),
+                                           expected)
+        for bad in (
+            output.replace(duplicate_heading, "failures:\n\n" + duplicate_heading),
+            output.replace(duplicate_heading, f"    {SELECTED}"),
+            output.replace(duplicate_heading, f"failures:\n---- {SELECTED} stdout ----\n{roster}"),
+            output.replace(duplicate_heading, "failures:\nPRIVATE_SHM_CANARY\n" + roster),
+            output.replace(roster, "failures:\n    foreign_test"),
+            output.replace("\nFAILED\n", "\nfailures:\nFAILED\n"),
+            output.rsplit("\n", 1)[0],
+            output.replace(self.start_panic(), "thread 'worker' panicked at src/private.rs:1:1:\n"
+                           + self.start_panic()),
+        ):
+            self.assert_shm_projection(bad)
+        captured = self.failure_frame("captured", start_detail=detail, cleanup_detail=cleanup)
+        self.assert_shm_projection(captured.replace(roster, duplicate_heading))
+
+    def test_shm_private_vocabularies_are_closed(self):
+        legal_start = [
+            f"{START_DETAIL} envelope={envelope} report=unrecognised"
+            for envelope in ("oversized", "empty", "invalid_json", "invalid_shape")
+        ] + [
+            f"{START_DETAIL} envelope=message report={report}"
+            for report in ("unrecognised", "init_spawn", "final_pid_eof",
+                           "final_pid_reset", "final_pid_read", "mount_shm", "mount_other",
+                           "setup_cgroup", "setup_network", "setup_shim", "oci_start", "oci_create")
+        ]
+        legal_cleanup = [
+            f"{CLEANUP_DETAIL} phase={phase}"
+            for phase in ("lookup_name", "name_ownership", "id_ownership", "delete", "post_delete_id_absence",
+                          "post_delete_name_absence", "readback_id_absence", "readback_name_absence")
+        ] + [
+            f"{CLEANUP_DETAIL} phase=lookup_name lookup_failure={band}"
+            for band in ("stdout_limit", "stderr_limit", "both_limits", "process", "http_frame", "http_status", "json")
+        ]
+        for index, start_row in enumerate(legal_start):
+            cleanup_row = legal_cleanup[index % len(legal_cleanup)]
+            with self.subTest(start=start_row, cleanup=cleanup_row):
+                output = self.failure_frame("captured", start_detail=start_row, cleanup_detail=cleanup_row)
+                self.assert_shm_projection(output, (start_row, cleanup_row))
+
+    def test_invalid_optional_shm_rows_preserve_stock_and_independent_detail(self):
+        detail = START_DETAIL + " envelope=message report=mount_shm"
+        cleanup = CLEANUP_DETAIL + " phase=lookup_name lookup_failure=http_status"
+        invalid_start = (
+            detail + " PRIVATE_SHM_CANARY", detail + "\n" + detail, detail.replace(" ", "\t", 1),
+            detail.replace("message", "invalid_json"), detail.replace("mount_shm", "mount"),
+            detail.replace("mount_shm", "init_spawn_eagain"), detail.replace("mount_shm", "mount_shm_daemon"),
+            detail + "\r", "PRIVATE_SHM_CANARY " + detail,
+        )
+        invalid_cleanup = (
+            cleanup + " PRIVATE_SHM_CANARY", cleanup + "\n" + cleanup, cleanup.replace(" ", "\t", 1),
+            cleanup.replace("lookup_name", "delete"), cleanup.replace("http_status", "before_capture"),
+            cleanup.replace("http_status", "capture_incomplete"), cleanup.replace("http_status", "500"),
+            cleanup + "\r", "PRIVATE_SHM_CANARY " + cleanup,
+        )
+        for layout in ("captured", "direct"):
+            for invalid in invalid_start:
+                with self.subTest(layout=layout, start=invalid):
+                    self.assert_shm_projection(
+                        self.failure_frame(layout, start_detail=invalid, cleanup_detail=cleanup), (cleanup,),
+                    )
+            for invalid in invalid_cleanup:
+                with self.subTest(layout=layout, cleanup=invalid):
+                    self.assert_shm_projection(
+                        self.failure_frame(layout, start_detail=detail, cleanup_detail=invalid), (detail,),
+                    )
+            self.assert_shm_projection(
+                self.failure_frame(layout, start_detail=detail, cleanup_detail=cleanup, cleanup_failed=False),
+                (detail,),
+            )
+
+    def test_early_shm_cleanup_row_before_caught_panic_preserves_start_detail(self):
+        detail = START_DETAIL + " envelope=message report=final_pid_eof"
+        cleanup = CLEANUP_DETAIL + " phase=lookup_name lookup_failure=process"
+        secondary = f"thread '{SELECTED}' (456) panicked at src/native_lifecycle_tests.rs:123:4:"
+        for layout in ("captured", "direct"):
+            with self.subTest(layout=layout):
+                frame = self.failure_frame(layout, start_detail=detail, cleanup_detail=cleanup, secondary_panic=True)
+                early = frame.replace(cleanup + "\n", "").replace(secondary, cleanup + "\n" + secondary)
+                self.assert_shm_projection(early, (detail,))
+                self.assert_shm_projection(early.replace(secondary, secondary.replace(SELECTED, "foreign")))
+                self.assert_shm_projection(early + "\n" + secondary + "\nPRIVATE_SHM_CANARY")
+                if layout == "direct":
+                    late = frame.replace(secondary + "\nPRIVATE_SHM_CANARY\n", "").replace(
+                        HANDOFF, HANDOFF + "\n" + secondary + "\nPRIVATE_SHM_CANARY",
+                    )
+                    self.assert_shm_projection(late)
+
+    def test_shm_detail_requires_exact_scope_and_bound_failed_frame(self):
+        detail = START_DETAIL + " envelope=message report=oci_start"
+        cleanup = CLEANUP_DETAIL + " phase=delete"
+        rootless_image = FAILURE_PROFILE["NATIVE_OUTER_IMAGE"]
+        fixture_image = FAILURE_PROFILE["NATIVE_FIXTURE_IMAGE"]
+        harness = (ROOT / "scripts/native-conformance.sh").read_text()
+        for pin, value in (("DEBIAN_ROOTLESS_IMAGE", rootless_image), ("FIXTURE_IMAGE", fixture_image),
+                           ("DEBIAN_DOCKER_PACKAGE", FAILURE_PROFILE["NATIVE_DOCKER_PACKAGE"])):
+            self.assertIn(f"{pin}='{value}'", harness)
+        for name, value in (
+            ("NATIVE_LANE", "upstream-rootless"), ("NATIVE_DAEMON_MODE", "rootful"),
+            ("NATIVE_API_VERSION", "1.42"), ("NATIVE_ENGINE_VERSION", "20.10.6"),
+            ("NATIVE_LIFECYCLE_CLEANUP_OWNER", "foreign"),
+            ("NATIVE_OUTER_IMAGE", rootless_image.replace(":v1.0.0@", ":v1.0.1@")),
+            ("NATIVE_OUTER_IMAGE", rootless_image.rsplit(":", 1)[0] + ":" + "0" * 64),
+            ("NATIVE_FIXTURE_IMAGE", fixture_image.replace(":1.37.0@", ":1.37.1@")),
+            ("NATIVE_FIXTURE_IMAGE", fixture_image.rsplit(":", 1)[0] + ":" + "0" * 64),
+            ("NATIVE_DOCKER_PACKAGE", ""),
+        ):
+            with self.subTest(name=name, value=value):
+                output = self.failure_frame("captured", start_detail=detail, cleanup_detail=cleanup)
+                self.assert_shm_projection(output, environment={**FAILURE_PROFILE, name: value})
+        for layout in ("captured", "direct"):
+            output = self.failure_frame(layout, start_detail=detail, cleanup_detail=cleanup)
+            for bad in (
+                output.replace("status=500", "status=500 PRIVATE_SHM_CANARY"),
+                output.replace("status=500", "status=418"), output.replace("reason=unknown", "reason=permission_denied"),
+                output.replace("role=rendered", "role=oracle"), output.replace("one_mib_plus_byte", "one_mib"),
+                output.replace(SEED, SEED + "\n" + SEED),
+                output.replace(START, START + "\n" + START),
+                output.replace(self.start_panic(), self.start_panic().replace(":5:", ":6:")),
+                output.replace("shm START requires HTTP 204", "PRIVATE_SHM_CANARY"),
+                output.replace(self.start_panic(), "thread 'worker' panicked at src/private.rs:1:1:\n" + self.start_panic()),
+                output.replace(FAILED, "PRIVATE_SHM_CANARY"),
+                output.replace(f"    {SELECTED}", "    different_test"),
+                output.replace("FAILED", "ok", 1), output + "\n" + self.start_panic(),
+                output + "\n" + UNVERIFIED + "\n" + HANDOFF,
+                output.replace(CARGO_FOOTER, ": FOREIGN PRIVATE_SHM_CANARY"),
+                output.rsplit("\n", 1)[0],
+                output.replace("role=rendered", "role=render<NUL>ed"),
+                output.replace(SEED, SEED + "\nDOCKERLENS_NATIVE_NOFILE_PRIVATE_SHM_CANARY"),
+                output.replace(START, "DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: " + START + "\n" + START),
+            ):
+                self.assert_shm_projection(bad)
+            moved = self.failure_frame(layout, start_detail=detail).replace(CLEANUP, cleanup + "\n" + CLEANUP)
+            for bad in (output.replace(HANDOFF, HANDOFF.replace("required", "unknown")),
+                        output.replace(UNVERIFIED, HANDOFF + "\n" + UNVERIFIED),
+                        moved):
+                self.assert_shm_projection(bad, (detail,))
+            self.assert_shm_projection(output, status=124)
+            self.assert_shm_projection(
+                output, (detail, cleanup), environment={**FAILURE_PROFILE, "NATIVE_ENGINE_VERSION": "20.10.5+dfsg1"},
+            )
+        success = self.assert_shm_projection(detail + "\n" + cleanup + "\n" + SUCCESS, status=0)
+        self.assertEqual(success.stdout, f"required native test passed: {TARGET}::{TEST}\n")
+        with patch.dict(globals(), TEST="other_test", SELECTED=SELECTED.replace(TEST, "other_test")):
+            output = self.failure_frame("captured", start_detail=detail, cleanup_detail=cleanup)
+            self.assert_shm_projection(output)
+
+    def test_shm_detail_keeps_the_existing_whole_capture_boundary(self):
+        detail = START_DETAIL + " envelope=message report=setup_shim"
+        cleanup = CLEANUP_DETAIL + " phase=readback_name_absence"
+        output = self.failure_frame("captured", start_detail=detail, cleanup_detail=cleanup)
+        size = len(output.encode()) + 1  # fake Cargo supplies the final LF
+        self.assert_shm_projection(output, (detail, cleanup), preamble_bytes=1_048_576 - size)
+        over_cap = self.assert_shm_projection(output, preamble_bytes=1_048_577 - size)
+        self.assertNotIn(START, over_cap.stderr)
+
     def test_start_projects_only_the_exact_failed_request(self):
         prefix = "DOCKERLENS_NATIVE_CHECK: shm_size_seed\n"
         marker = "DOCKERLENS_NATIVE_SHM_START: case=one_mib_plus_byte role=rendered status=500 reason=resource_unavailable"
@@ -210,13 +480,25 @@ else:
                      '"Cmd":["sleep","180"]', 'value["Config"]["Cmd"] == json!(SHM_COMMAND)',
                      'value["Path"] == "sleep" && value["Args"] == json!(["180"])'):
             self.assertIn(text, source)
-        start = source.split("fn start_shm(", 1)[1].split("#[test]", 1)[0]
+        start, guard = source.split("fn start_shm(", 1)[1].split("fn assert_shm_started(", 1)
+        guard = guard.split("#[test]", 1)[0]
         self.assertIn('let id = run.ids[index].as_deref().unwrap()', start)
         self.assertIn('format!("/v{}/containers/{id}/start", run.api)', start)
+        request = 'run.api_with_error_body("POST", &path, None, false, read)'
         self.assertEqual(start.count('run.api_with_error_body("POST", &path, None, false,'), 1)
-        self.assertIn('assert!(status == 204, "shm START requires HTTP 204")', start)
+        self.assertIn('let read = diagnostic.observe(run, index, &mut observation);', start)
+        stock_row = (
+            'let reason = diagnostic.start_result(status, observation); diagnostic.start_row(format_args!( '
+            '"DOCKERLENS_NATIVE_SHM_START: case={case} role={role} status={status} reason={reason}" ));'
+        )
+        self.assertLess(start.index(request), start.index(stock_row))
+        self.assertLess(start.index(stock_row), start.index('assert_shm_started(status);'))
+        self.assertIn('status: u16) { assert!(status == 204, "shm START requires HTTP 204"); }', guard)
+        self.assertTrue(self.start_panic().endswith(":234:5:"))
+        self.assertIn("fn start_row(&self, row: std::fmt::Arguments<'_>) "
+                      "{ emit_shm_row(row, self.selected); }", source)
         self.assertIn('catch_unwind(std::panic::AssertUnwindSafe(||', source)
-        self.assertIn('start_shm(&run, index); let configured = configured_shm', source)
+        self.assertIn('start_shm(&run, index, &mut diagnostic); let configured = configured_shm', source)
 
     def test_finite_cases_use_borrowed_eight_slot_ownership_and_once_only_cleanup(self):
         source = self.source()
@@ -225,21 +507,34 @@ else:
                      'let owner = BoundOuterCleanupOwner::bind(&run)', 'image_snapshot(&run)',
                      'outer_context(&run)', '!run.image_attempted && run.derived_id.is_none()'):
             self.assertIn(text, source)
-        self.assertEqual(source.count('cleanup(&mut run)'), 1)
+        self.assertEqual(source.count('cleanup_with_phase,'), 1)
+        self.assertIn('finish_shm_cleanup( &mut run, diagnostic.selected, '
+                      '|| eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_cleanup"), cleanup_with_phase, )', source)
+        finish, first_failure = source.split('fn finish_shm_cleanup(', 1)[1].split('fn first_shm_failure', 1)
+        self.assertEqual(finish.count('|| cleanup(run)'), 1)
+        self.assertLess(finish.index('let marker = std::panic::catch_unwind(std::panic::AssertUnwindSafe(marker));'),
+                        finish.index('|| cleanup(run)'))
+        self.assertIn('(marker, disposition, phase, lookup_failure)', finish)
+        self.assertIn('work.and_then(|value| marker.map(|()| value))', first_failure.split('#[test]', 1)[0])
+        self.assertNotIn('cleanup(&mut run)', source)
         self.assertNotIn('run.cleanup()', source)
         self.assertNotIn('derive_image(', source)
         self.assertNotIn('impl Drop', source)
-        cleanup = source.index('cleanup(&mut run)')
+        cleanup = source.index('let (marker, disposition, phase, lookup_failure) = finish_shm_cleanup(')
         terminal = source.index('terminal_cleanup(&mut run, &owner, disposition)')
+        emission = source.index('emit_shm_row(format_args!("{row}"), true)', terminal)
+        prioritize = source.index('let result = first_shm_failure(result, marker)', emission)
         verified = source.index('require_verified_result(result, disposition)')
         publication = source.index('target.publish_before(&proof, run.borrowed_final_cutoff())')
         self.assertLess(source.index('Some(BorrowedOwnerPhase::Work)'),
                         source.index('let owner = BoundOuterCleanupOwner::bind(&run)'))
         self.assertLess(source.index('Some(BorrowedOwnerPhase::Cleanup(cleanup_started))'), cleanup)
         self.assertLess(cleanup, terminal)
-        self.assertLess(terminal, verified)
+        self.assertLess(terminal, emission)
+        self.assertLess(emission, prioritize)
+        self.assertLess(prioritize, verified)
         for snapshot in ('let before_calls = run.calls.get()', 'let before_bytes = run.bytes.get()'):
-            self.assertLess(source.index(snapshot), source.index('cleanup(&mut run)'))
+            self.assertLess(source.index(snapshot), cleanup)
         final_phase = source.index('run.begin_borrowed_final(Instant::now(), before_calls, before_bytes)')
         final_read = source.index('image_snapshot(&run) == image && outer_context(&run) == outer')
         self.assertLess(verified, final_phase)
@@ -327,9 +622,12 @@ else:
         self.assertIn('"capability_admission":[],"catalogue_admission":false', source)
         markers = re.findall(r'eprintln!\("([^"]*)"\)', source)
         self.assertEqual(set(markers), {"DOCKERLENS_NATIVE_CHECK: shm_size_" + step
-                                      for step in ("context", "seed", "effects", "capture", "cleanup", "proof")})
-        self.assertEqual(source.count('eprintln!('), len(markers) + 1)
+                                      for step in ("context", "seed", "effects", "capture", "cleanup", "proof")} | {"{row}"})
+        self.assertEqual(source.count('eprintln!('), len(markers))
         self.assertIn('"DOCKERLENS_NATIVE_SHM_START: case={case} role={role} status={status} reason={reason}"', source)
+        self.assertIn(f'"{START_DETAIL} envelope={{}} report={{}}"', source)
+        self.assertIn(f'"{CLEANUP_DETAIL} phase={{}}"', source)
+        self.assertIn('" lookup_failure={}"', source)
         self.assertNotIn('TargetCapabilityCatalog', source)
         self.assertIn('fn shm_measurement_refuses_partial_malformed_and_overflowing_effects()', source)
         reader = (ROOT / "scripts/native_shm_size_proof.py").read_text()
