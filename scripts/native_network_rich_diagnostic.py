@@ -31,6 +31,13 @@ CLEANUP = re.compile(
     rb"slot=(none|primary_network|secondary_network|ordinary_network|server|primary_peer)"
 )
 DROP_UNVERIFIED = b"DOCKERLENS_NATIVE_CHECK: network_attachment_cleanup_unverified"
+DELETE_SITE = b"origin=role role=rendered operation=delete slot=server"
+DELETE_MARKER = b"DOCKERLENS_NATIVE_DELETE_DETAIL"
+DELETE_DETAIL = re.compile(
+    DELETE_MARKER + rb": " + DELETE_SITE
+    + rb" (?:result=(?:pre_io|capture|malformed_http|unknown)"
+    rb"|exit=([1-9][0-9]{0,2})|signal=([1-9][0-9]?)|http=([1-5][0-9]{2}))"
+)
 
 
 def layout(lines):
@@ -130,6 +137,32 @@ def cleanup_record(lines, phase, phase_index, owned_panic, owned, detached):
     if drops and phase in (b"oracle", b"rendered"):
         return record[0]
     return None
+
+
+def delete_detail(lines, cleanup, phase, owned, detached):
+    if (
+        phase != b"rendered_cleanup"
+        or cleanup != b"DOCKERLENS_NATIVE_ATTACHMENT_CLEANUP: " + DELETE_SITE
+    ):
+        return None
+    rows = [i for i, line in enumerate(lines) if DELETE_MARKER in line]
+    if len(rows) != 1:
+        return None
+    index = rows[0]
+    latch = lines.index(cleanup)
+    # Rust writes the pair under the same stderr lock. Both rows must come
+    # from the same reporter region, in order, even during captured libtest.
+    if index != latch + 1 or not any(
+        index in region and latch in region for region in (owned, detached)
+    ):
+        return None
+    record = DELETE_DETAIL.fullmatch(lines[index])
+    if record is None:
+        return None
+    exit_code, signal, http = record.groups()
+    if (exit_code and int(exit_code) > 255) or (signal and int(signal) > 64) or http == b"204":
+        return None
+    return record[0]
 
 
 def source_fingerprint(info):
@@ -245,6 +278,9 @@ def project(data):
     cleanup = cleanup_record(lines, phase, phase_index, owned_panic, owned, detached)
     if cleanup:
         yield cleanup
+        detail = delete_detail(lines, cleanup, phase, owned, detached)
+        if detail:
+            yield detail
 
 
 if __name__ == "__main__":

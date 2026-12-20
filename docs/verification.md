@@ -1049,6 +1049,15 @@ attempt, resource/stream/time limit, native I/O, proof ABI, emitter order, pin o
 capability changes. Final complete gates and fresh exact-candidate native review
 remain required; diagnostic tests are not a fix or qualification claim.
 
+For selector 6's rich network contract, the first rendered-server role
+cleanup failure at DELETE can carry one closed detail from the original
+attempt. It distinguishes pre-I/O admission refusal, capture refusal, a
+bounded waited exit or signal, malformed HTTP, a framed non-204 HTTP status,
+or unknown. The exact failed-test projector requires the detail adjacent to
+its first cleanup row. A termination status alone leaves request delivery
+and removal uncertain. The existing 204 requirement, exact absence reads,
+cleanup order, budgets and proof reader still apply.
+
 Advertised/rendered API and actual acquisition request API remain distinct:
 upstream 1.56 versus 1.49, Debian 1.41 for both. The decoder and actual capture
 exchanges must agree with the exact acquisition expectation, not merely each
@@ -1839,9 +1848,10 @@ process, verifies its listener and executable, and returns the observed numeric
 effective UID privately. The selector checks its deadline after the final socket
 and process identity reads. A missing, changed, late or ambiguous result retains
 the original refusal and separate cleanup. After a successful exact port test,
-the wrapper emits a closed marker if this branch was exercised. The other
-selectors and profiles retain the original singleton check. The reused outer-namespace
-helper retains immutable outer identity and its held namespace FD. Before
+the wrapper emits a closed marker if this branch was exercised. The
+[shared UID checks](#debian-rootless-serving-daemon-in-shared-uid-checks) use their
+own observation and original budgets. The reused outer-namespace helper retains
+immutable outer identity and its held namespace FD. Before
 identity publication or namespace entry, that exact FD's kernel device/inode
 must differ from the helper's host/self network namespace. A name, label or
 bridge intent is not a substitute; unavailable/equal identities fail closed.
@@ -2129,6 +2139,34 @@ evidence review and any required later consumer/admission work remain pending.
 Offline helper, emitter, harness and Rust controls do not establish native compatibility,
 BoxFerry application acceptance, #39 completion or a release. Historical
 evidence and all earlier worktrees remain unchanged.
+
+## Debian rootless serving daemon in shared UID checks
+
+Health context and its callers, network attachment (selector 13), bind relabel
+(14), and external network (15) continue to require a fresh numeric effective UID
+consistent with the independently observed daemon mode. Their original
+singleton check remains in use. In the exact Debian 11 rootless fixture, an
+eligible scan of two to eight daemon matches can also be resolved within the
+existing UID command. After a complete, stable guest roster, the held run-owned
+socket must join the verified listening process and service generation.
+The launcher binds the outer process generation at the original inspection.
+Attachment, bind relabel and external network also corroborate it with their
+existing outer snapshot. A missing, changed, late or ambiguous join cannot
+resolve multiple matches.
+
+Only the multiple path uses the added guest time check. The three-second owners
+retain their original TERM/KILL deadlines, capture budgets and cleanup reserves.
+The private joined frame supplies the same effective UID fact. Bind relabel
+still uses it for the source boundary, and external network still compares it
+to the independent startup UID. The startup singleton and selectors 5, rich 6
+and 27 keep their existing checks. No proof schema, admission or gate changes.
+
+Branch-specific evidence is limited to selector 11. Its exact-test wrapper
+prints `port_serving_listener_verified` when a successful port test exercised
+that listener join. A later selector's success or complete proof does not
+distinguish the singleton check from a multiple-process join. It therefore
+does not establish that a multiple occurred or that a join completed within
+a three-second owner's budget.
 
 ## Reviewed target-profile records
 

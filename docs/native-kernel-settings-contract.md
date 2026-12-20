@@ -11,6 +11,15 @@ messages remain explicitly unclassified; text categories are observations of
 the response, not measured runtime causes or errno. No raw message, ID, argv or
 user payload is printed or retained by this diagnostic.
 
+For the upstream-rootless slot 13 START hypothesis, the same error body can
+also yield a closed `runtime_detail`. Exact final-child PID read reports
+distinguish EOF from connection reset, including the fixed `read init-p`
+reset form. Exact stage-1 and stage-2 spawn reports can identify EAGAIN
+wording. These labels describe what the Engine reported. Identifying the
+resource or cgroup that enforced a limit requires independent evidence.
+An absent, malformed or incompatible runtime detail leaves the original
+status and any validated envelope, class and reason unaltered.
+
 The ordinary wrapper reads its original bounded, private raw capture and
 requires the exact selected one-test failure, first shared START assertion and
 payload, source line/column, complete libtest roster and original cohort phase

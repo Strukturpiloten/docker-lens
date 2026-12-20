@@ -187,6 +187,63 @@ class KernelStartDiagnosticTests(unittest.TestCase):
                 supplied = detail(9).replace("envelope=message class=cgroup reason=operation_not_permitted", f"envelope={envelope} class=unclassified reason=unclassified")
                 self.assertEqual(reader.project(good.replace(detail(9), supplied).encode(), SELECTED, 101), core(9) + f" envelope={envelope} class=unclassified reason=unclassified")
 
+    def test_runtime_detail_preserves_stock_projection_and_closes_reported_cause(self):
+        index = 13
+        original = transcript(index, serial=True)
+        for cause, reason in (
+            ("fork_eagain", "unclassified"),
+            ("fork_permission", "operation_not_permitted"),
+            ("spawn_eagain", "resource_exhausted"),
+            ("resource_unavailable", "resource_exhausted"),
+            ("final_pid_pipe_eof", "unclassified"),
+            ("final_pid_pipe_reset", "unclassified"),
+        ):
+            with self.subTest(cause=cause):
+                fields = f" envelope=message class=runtime reason={reason}"
+                row = detail(index).split(" envelope=", 1)[0] + fields
+                stock = original.replace(detail(index), row)
+                expected = core(index) + fields
+                self.assertEqual(reader.project(stock.encode(), SELECTED, 101), expected)
+                positive = stock.replace(row, row + f" runtime_detail={cause}")
+                self.assertEqual(reader.project(positive.encode(), SELECTED, 101),
+                                 expected + f" runtime_detail={cause}")
+                self.assertEqual(reader.project(positive.encode(), SELECTED, 137), "")
+                for suffix in ("runtime_detail=PRIVATE_CANARY",
+                               f"runtime_detail={cause} PRIVATE_CANARY",
+                               f"runtime_detail={cause} runtime_detail={cause}"):
+                    raw = stock.replace(row, row + " " + suffix)
+                    self.assertEqual(reader.project(raw.encode(), SELECTED, 101), expected)
+        runtime = detail(index).replace("class=cgroup", "class=runtime")
+        mismatch = original.replace(detail(index), runtime + " runtime_detail=final_pid_pipe_eof")
+        self.assertEqual(reader.project(mismatch.encode(), SELECTED, 101),
+                         core(index) + " envelope=message class=runtime reason=operation_not_permitted")
+        nonruntime = original.replace(detail(index), detail(index) + " runtime_detail=fork_permission")
+        self.assertEqual(reader.project(nonruntime.encode(), SELECTED, 101),
+                         core(index) + " envelope=message class=cgroup reason=operation_not_permitted")
+        wrapped = wrapper(positive.encode())
+        self.assertEqual(wrapped.returncode, 1)
+        self.assertIn("failed (exit 101)", wrapped.stderr)
+        self.assertIn("source=native_lifecycle_tests line=1065 column=5", wrapped.stderr)
+        self.assertIn(CLEANUP, wrapped.stderr)
+        self.assertIn(expected + " runtime_detail=final_pid_pipe_reset", wrapped.stderr)
+        self.assertNotIn("PRIVATE_CANARY", wrapped.stdout + wrapped.stderr)
+
+    def test_slot_13_runtime_detail_cannot_project_from_success(self):
+        index = 13
+        fields = " envelope=message class=runtime reason=unclassified runtime_detail=final_pid_pipe_reset"
+        row = detail(index).split(" envelope=", 1)[0] + fields
+        raw = transcript(index, serial=True).replace(detail(index), row)
+        self.assertEqual(reader.project(raw.encode(), SELECTED, 101), core(index) + fields)
+        success = (f"running 1 test\n{core(index)}\n{row}\nPRIVATE_CANARY\n"
+                   f"test {SELECTED} ... ok\n"
+                   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;\n")
+        self.assertEqual(reader.project(success.encode(), SELECTED, 0), "")
+        result = wrapper(success.encode(), status=0)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("required native test passed:", result.stdout)
+        for unavailable in ("DOCKERLENS_NATIVE_KERNEL_START", "runtime_detail", "PRIVATE_CANARY"):
+            self.assertNotIn(unavailable, result.stdout + result.stderr)
+
     def test_primary_scope_chronology_panic_and_framing_refusals(self):
         for serial in (False, True):
             good = transcript(9, serial)

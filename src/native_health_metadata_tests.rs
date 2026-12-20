@@ -4,6 +4,7 @@
 use crate::acquisition::{Endpoint, Limits, NativeId, Selector, acquire};
 use crate::decoder::decode_capture;
 use crate::evidence::CaptureRoute;
+use crate::native_daemon_uid::{UidOracle, UidSlot};
 use crate::observation::ResourceRef;
 use crate::target::{
     Argument, ContainerIntent, ContainerLabel, ContainerSettings, DockerApiRenderer, DockerPlanner,
@@ -21,7 +22,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -771,6 +772,7 @@ std::thread_local! {
     static COMMAND_CLEAR_CHILD: Cell<Option<(&'static str, &'static str, &'static str)>> =
         const { Cell::new(None) };
     static MEMORY_CONTEXT: Cell<Option<MemoryContextTrace>> = const { Cell::new(None) };
+    static HEALTH_UID_FAILURE: Cell<&'static str> = const { Cell::new("assertion") };
 }
 
 #[derive(Clone, Copy)]
@@ -867,6 +869,19 @@ impl MemoryContextTrace {
 
     fn take() -> Option<Self> {
         MEMORY_CONTEXT.take()
+    }
+
+    fn health_failure_line(self) -> String {
+        let reason = match self.status {
+            _ if self.limited => "stream_limit",
+            Some(status) if status.code() == Some(124) => "child_timeout",
+            Some(status) if !status.success() => "child_failed",
+            _ => HEALTH_UID_FAILURE.with(Cell::get),
+        };
+        format!(
+            "DOCKERLENS_NATIVE_HEALTH_CONTEXT_FAILURE: operation={} reason={reason}",
+            self.operation.name()
+        )
     }
 
     fn failure_line(self) -> String {
@@ -1250,6 +1265,28 @@ impl HealthRun {
             },
             input,
             cleanup,
+        )
+    }
+
+    fn capture_timed_uid(&self, slot: &mut UidSlot, outer_id: &str, elevated: bool) -> Vec<u8> {
+        self.capture_with(
+            || {
+                let now = Instant::now();
+                let (remaining, reserve) = self.timer_budget(now, false);
+                let seconds = native_timer_seconds(remaining, reserve)
+                    .unwrap_or_else(|| panic!("shared health metadata deadline"));
+                let mut command = self.timer_at(
+                    now,
+                    false,
+                    elevated,
+                    crate::native_outer_test_command::timeout_program(),
+                );
+                command.args(crate::native_outer_test_command::prefix());
+                command.args(slot.args(UidOracle::Health, outer_id, now, seconds));
+                command
+            },
+            None,
+            false,
         )
     }
 
@@ -1963,6 +2000,14 @@ impl HealthRun {
 impl HealthRun {
     fn context(&mut self) -> u32 {
         eprintln!("DOCKERLENS_NATIVE_CHECK: health_metadata_context");
+        let mut uid_slot = UidSlot::hold(
+            &self.lane,
+            self.mode == DaemonMode::Rootless,
+            &self.api,
+            &self.run,
+            &self.candidate,
+            Path::new(&self.socket),
+        );
         MemoryContextTrace::select(MemoryContextOperation::VersionGet);
         let (status, version) = self.api("GET", "/version", None, false);
         assert_eq!(status, 200);
@@ -2023,17 +2068,27 @@ impl HealthRun {
             rootless
         );
         MemoryContextTrace::select(MemoryContextOperation::DaemonUid);
-        let uid = self.outer(&["sh".to_owned(), "-ec".to_owned(),
-            "count=0; uid=; for status in /proc/[0-9]*/status; do [ -f \"$status\" ] || continue; IFS= read -r comm < \"${status%/status}/comm\" || continue; [ \"$comm\" = dockerd ] || continue; count=$((count+1)); while read -r key real effective saved filesystem; do if [ \"$key\" = Uid: ]; then uid=$effective; break; fi; done < \"$status\"; done; printf '%s:%s\\n' \"$count\" \"$uid\"".to_owned()], false);
-        let uid = std::str::from_utf8(&uid)
-            .ok()
-            .and_then(|text| text.trim_end_matches('\n').strip_prefix("1:"))
-            .and_then(|text| text.parse::<u32>().ok())
-            .unwrap_or_else(|| panic!("exact-one dockerd UID oracle"));
-        assert!(
-            if rootless { uid > 0 } else { uid == 0 },
-            "independent effective daemon mode"
-        );
+        let outer_id = required("NATIVE_OUTER_CONTAINER_ID");
+        let elevated = match required("NATIVE_PODMAN_USE_SUDO").as_str() {
+            "0" => false,
+            "1" => true,
+            _ => panic!("closed privilege selector"),
+        };
+        let uid = {
+            let _diagnostic_child = supplementary_diagnostic::child("outer_exec_timer");
+            let output = self.capture_timed_uid(&mut uid_slot, &outer_id, elevated);
+            uid_slot
+                .uid(UidOracle::Health, &output)
+                .unwrap_or_else(|refusal| {
+                    HEALTH_UID_FAILURE.set(refusal.label());
+                    panic!("exact-one dockerd UID oracle");
+                })
+        };
+        let uid_matches_mode = if rootless { uid > 0 } else { uid == 0 };
+        if !uid_matches_mode {
+            HEALTH_UID_FAILURE.set("uid_mode_mismatch");
+        }
+        assert!(uid_matches_mode, "independent effective daemon mode");
         if self.lane.starts_with("debian11-") {
             MemoryContextTrace::select(MemoryContextOperation::Package);
             let package = self.outer(
@@ -2156,6 +2211,10 @@ impl HealthRun {
             scope: Some(scope.clone()),
         })
         .collect();
+        if !uid_slot.current() {
+            HEALTH_UID_FAILURE.set("uid_binding_changed");
+            panic!("closed health daemon endpoint");
+        }
         self.engine = engine;
         self.facts = Some(facts);
         uid
@@ -2733,14 +2792,23 @@ fn live_health_metadata_matches_engine() {
     let target = ProofTarget::new();
     let mut run = HealthRun::new();
     let mut cases = Vec::new();
+    let diagnose_context = run.lane == "debian11-rootless";
+    if diagnose_context {
+        HEALTH_UID_FAILURE.set("assertion");
+        MemoryContextTrace::begin();
+    }
     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run.context();
+        MemoryContextTrace::take();
         run.derive_image();
         for case in 0..4 {
             cases.push(run.observe_pair(case));
         }
     }))
     .is_ok();
+    if !passed && let Some(trace) = MemoryContextTrace::take() {
+        eprintln!("{}", trace.health_failure_line());
+    }
     eprintln!("DOCKERLENS_NATIVE_CHECK: health_metadata_cleanup");
     let cleaned =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.cleanup())).unwrap_or(false);

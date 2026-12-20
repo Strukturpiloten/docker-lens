@@ -79,8 +79,10 @@ API is `1.56`, and acquisition is exactly the library ceiling `1.49`.
 Every capture requires a nonempty set of actual versioned exchanges using the
 exact acquisition API and the decoder's singleton requested API list.
 Daemon release, CLI server release/API, package where applicable, Engine info,
-CLI security options, and exactly one dockerd effective UID corroborate mode
-and context. Missing rootless facts never independently prove rootful mode.
+CLI security options, and the
+[shared effective-UID check](verification.md#debian-rootless-serving-daemon-in-shared-uid-checks)
+corroborate mode and context. Missing rootless facts never independently prove
+rootful mode.
 
 `outer` contains exactly `id`, `name`, `owner`, `image`, `data_volume`,
 `socket_source`, `privileged`, `memory_bytes`, `cpu_quota`, `cpu_period`, and

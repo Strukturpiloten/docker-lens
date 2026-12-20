@@ -1053,7 +1053,7 @@ fn start(run: &HealthRun, index: usize) {
     let id = run.ids[index].as_deref().unwrap();
     let owner = std::ptr::from_ref(run).addr();
     let path = format!("/v{}/containers/{id}/start", run.api);
-    let mut error = supplementary_diagnostic::HttpError::unavailable("not_error_status");
+    let mut error = start_observation::StartError::unavailable("not_error_status");
     let status = run
         .api_with_error_body("POST", &path, None, false, |body| {
             if start_observation::http_scope(owner, index) {

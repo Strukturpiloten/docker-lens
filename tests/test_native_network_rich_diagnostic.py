@@ -13,6 +13,9 @@ SELECTED = f"native_network_tests::{NAME}"
 PHASE = "DOCKERLENS_NATIVE_RICH: phase="
 PRIMARY = "DOCKERLENS_NATIVE_RICH_PRIMARY:"
 CLEANUP = "DOCKERLENS_NATIVE_ATTACHMENT_CLEANUP:"
+DELETE = "DOCKERLENS_NATIVE_DELETE_DETAIL:"
+DELETE_SITE = "origin=role role=rendered operation=delete slot=server"
+DELETE_LATCH = f"{CLEANUP} {DELETE_SITE}"
 DROP = "DOCKERLENS_NATIVE_CHECK: network_attachment_cleanup_unverified"
 PRIVATE = "PRIVATE_RICH_DIAGNOSTIC_CANARY"
 FAILURE = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out;"
@@ -103,7 +106,7 @@ class RichNetworkDiagnosticTests(unittest.TestCase):
 
     def replay(
         self, data, *, name=NAME, status=101, required=(), source=ROOT, timeout=15,
-        families=(PRIMARY, CLEANUP), context=None,
+        families=(PRIMARY, CLEANUP, DELETE), context=None,
     ):
         with tempfile.TemporaryDirectory() as temporary:
             scratch = Path(temporary)
@@ -428,6 +431,68 @@ else:
         self.assertEqual(self.replay(transcript(body, captured=False)), [row])
         body[-2] = row.replace("id_absence", "delete")
         self.assertEqual(self.replay(transcript(body, captured=False)), [])
+
+    def delete_transcript(self, rows, *, captured=True, serial=False, name=NAME):
+        body = [
+            *(PHASE + phase for phase in PHASES[:5]),
+            panic(SITES[1]),
+            PRIVATE,
+        ]
+        if captured:
+            return transcript([*body, DROP], direct=rows, serial=serial, name=name)
+        return transcript([*body, *rows, DROP], captured=False, serial=serial, name=name)
+
+    def test_rendered_server_delete_projects_only_the_closed_first_latch_detail(self):
+        outcomes = (
+            "result=pre_io", "result=capture", "result=malformed_http", "result=unknown",
+            "exit=28", "exit=124", "exit=255", "signal=1", "signal=64",
+            "http=404", "http=409", "http=503",
+        )
+        for index, outcome in enumerate(outcomes):
+            for captured in (True, False):
+                with self.subTest(outcome=outcome, captured=captured):
+                    detail = f"{DELETE} {DELETE_SITE} {outcome}"
+                    raw = self.delete_transcript(
+                        [DELETE_LATCH, detail], captured=captured, serial=bool(index % 2)
+                    )
+                    self.assertEqual(self.replay(raw), [DELETE_LATCH, detail])
+
+    def test_rendered_server_delete_refuses_duplicate_detached_or_malformed_details(self):
+        detail = f"{DELETE} {DELETE_SITE} http=409"
+        for rows, expected in (
+            ([DELETE_LATCH], [DELETE_LATCH]),
+            ([detail], []),
+            ([detail, DELETE_LATCH], [DELETE_LATCH]),
+            ([DELETE_LATCH, PRIVATE, detail], [DELETE_LATCH]),
+            ([DELETE_LATCH, detail, detail], [DELETE_LATCH]),
+            ([DELETE_LATCH, detail, f"foreign {DELETE} {PRIVATE}"], [DELETE_LATCH]),
+            ([DELETE_LATCH, detail + " " + PRIVATE], [DELETE_LATCH]),
+            ([DELETE_LATCH, detail.replace("server", "primary_peer")], [DELETE_LATCH]),
+            ([DELETE_LATCH, detail.replace("origin=role", "origin=drop")], [DELETE_LATCH]),
+            ([DELETE_LATCH.replace("server", "primary_peer"), detail],
+             [DELETE_LATCH.replace("server", "primary_peer")]),
+            ([DELETE_LATCH, detail, DELETE_LATCH], []),
+            *(
+                ([DELETE_LATCH, f"{DELETE} {DELETE_SITE} {invalid}"], [DELETE_LATCH])
+                for invalid in ("http=204", "http=600", "http=0409", "exit=0", "exit=256",
+                                "exit=028", "signal=0", "signal=65", "result=raw_error")
+            ),
+        ):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.replay(self.delete_transcript(rows)), expected)
+        captured = self.delete_transcript([DELETE_LATCH])
+        split_regions = captured.replace(PRIVATE, detail + "\n" + PRIVATE)
+        self.assertEqual(self.replay(split_regions), [DELETE_LATCH])
+
+    def test_rendered_server_delete_detail_is_private_on_success_and_other_selectors(self):
+        detail = f"{DELETE} {DELETE_SITE} http=409"
+        raw = self.delete_transcript([DELETE_LATCH, detail])
+        successful = raw.replace(FAILURE, SUCCESS).replace(" ... FAILED", " ... ok")
+        self.assertEqual(self.replay(successful, status=0), [])
+        self.assertEqual(self.replay(successful), [])
+        other = "live_internal_network_blocks_external_egress"
+        foreign = self.delete_transcript([DELETE_LATCH, detail], name=other)
+        self.assertEqual(self.replay(foreign, name=other), [])
 
     def test_terminal_roster_must_list_only_the_selected_failure(self):
         roster = f"\nfailures:\n    {SELECTED}\n"

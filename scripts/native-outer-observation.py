@@ -336,6 +336,44 @@ def created_cid(path):
         os.close(descriptor)
 
 
+def debian_uid_launch(value, engine, identity, run, image, directory):
+    """Project the existing launcher inspection into an in-run identity."""
+    root = Path(directory)
+    need(re.fullmatch(r"[A-Za-z0-9]{8}", run) is not None
+         and root.name == "dockerlens-native." + run
+         and identity == created_cid(root / "outer-create.cid")
+         and re.fullmatch(r"ghcr[.]io/strukturpiloten/docker-debian-11-conformance-rootless:"
+                          r"[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}", image) is not None)
+    if engine == "podman":
+        daemon_binding(value, engine, identity, "dl-native-" + run,
+                       "io.dockerlens.native-run", run, image)
+    else:
+        need(engine == "docker" and snapshot_image(value, identity) == image)
+        binding(value, "container", identity, "dl-native-" + run,
+                "io.dockerlens.native-run", run)
+    socket_mount = [item for item in value["Mounts"]
+                    if type(item) is dict and item.get("Destination") == "/dockerlens-native"]
+    need(len(socket_mount) == 1 and socket_mount[0].get("Type") == "bind"
+         and socket_mount[0].get("RW") is True
+         and socket_mount[0].get("Source") == str(root / "socket"))
+    state = value["State"]
+    pid, started = state["Pid"], state["StartedAt"]
+    need(state.get("Running") is True and type(pid) is int and 1 < pid <= 2147483647
+         and type(started) is str
+         and re.fullmatch(r"[\x20-\x7e]{1,64}", started) is not None)
+    fd = os.open(f"/proc/{pid}/stat", os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        raw = os.read(fd, 4097)
+    finally:
+        os.close(fd)
+    prefix, fields = raw.rsplit(b") ", 1)
+    parts = fields.split()
+    need(len(raw) <= 4096 and raw.endswith(b"\n") and prefix.startswith(f"{pid} (".encode())
+         and len(parts) == 50 and len(parts[0]) == 1 and parts[0] in b"RSDTtIPW"
+         and re.fullmatch(rb"[1-9][0-9]{0,18}", parts[19]) is not None)
+    return f"{identity}|{pid}|{started.encode().hex()}|{parts[19].decode()}"
+
+
 def snapshot_image(value, identity=None):
     if identity is not None:
         if ID.fullmatch(identity) is not None:
@@ -567,6 +605,8 @@ def main(argv):
                 box_systemd_container(value, *args)
             elif command == "image-config" and len(args) == 1:
                 print(image_config(value, *args))
+            elif command == "debian-uid-launch" and len(args) == 5:
+                print(debian_uid_launch(value, *args))
             elif command == "mounts" and len(args) == 5:
                 mounts(value, *args)
             elif command == "runtime-receipt" and len(args) == 6:

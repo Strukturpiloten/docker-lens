@@ -336,6 +336,15 @@ def link_output(arguments):
     return found[0]
 
 
+def worker_link_output_pattern(examples):
+    # Cargo can hardlink this package build output into the final examples path.
+    package_build = examples.parent / "build" / "docker-lens"
+    return (
+        rf"(?:{re.escape(str(examples))}/native[-_]pids[-_]worker-[0-9a-f]{{16}}"
+        rf"|{re.escape(str(package_build))}/[0-9a-f]{{16}}/out/native_pids_worker)"
+    )
+
+
 def dependency_inputs(data, output):
     """Parse bounded GNU -M/-MP dependency rules, without evaluation or I/O."""
     if len(data) > MAX_LINK_DEPS:
@@ -464,9 +473,8 @@ for i,a in enumerate(args):
 if len(outputs)!=1 or not os.path.isabs(outputs[0]): raise SystemExit(1)
 output=os.path.normpath(outputs[0])
 if not output.startswith({str(target_root) + '/'!r}): raise SystemExit(1)
-native=os.path.dirname(output)=={str(native_root)!r} and re.fullmatch(r'native[-_]pids[-_]worker-[0-9a-f]{{16}}',os.path.basename(output))
-if native:
-    if any(a.startswith('--dependency-file') for a in args): raise SystemExit(1)
+if re.fullmatch({worker_link_output_pattern(native_root)!r},output):
+    if output!=outputs[0] or any(a.startswith('--dependency-file') for a in args): raise SystemExit(1)
     args.append('--dependency-file='+{str(depfile)!r})
     raw=(json.dumps({{'schema':'dockerlens-pids-link-v1','linker':{str(linker)!r},'output':output,'argv':args}},sort_keys=True,separators=(',',':'))+'\\n').encode()
     if len(raw)>{MAX_LINK_RECORD}: raise SystemExit(1)
@@ -508,8 +516,8 @@ def finish_tools(plan, binary_path, binary, deadline):
             or not all(isinstance(arg, str) and len(arg) <= 4096 for arg in invocation["argv"])):
         raise Refused("build-tools")
     output = link_output(invocation["argv"])
-    if (output != invocation["output"] or Path(output).parent != plan["native_root"]
-            or not re.fullmatch(r"native[-_]pids[-_]worker-[0-9a-f]{16}", Path(output).name)
+    if (output != invocation["output"]
+            or not re.fullmatch(worker_link_output_pattern(plan["native_root"]), output)
             or [arg for arg in invocation["argv"] if arg.startswith("--dependency-file")]
             != ["--dependency-file=" + str(plan["depfile"])]):
         raise Refused("build-tools")

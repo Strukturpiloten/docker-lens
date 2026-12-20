@@ -251,8 +251,12 @@ wrapper forces a private `-B` prefix and `-fuse-ld=bfd`; the x86_64 target also
 disables Rust's documented LLD preference, while aarch64 receives no x86-only
 flag. The private `ld.bfd` shim records the actual final-example invocation with
 exclusive creation, then executes only the selected absolute linker with a fixed
-GNU dependency-file path. A bypassed prefix, absent/duplicate final witness,
-wrong backend/output, unsupported dependency option or failed link refuses.
+GNU dependency-file path. Under the private native target's `release` directory,
+the recorded output may be the hash-suffixed worker in `examples` or exactly
+`build/docker-lens/<16 lowercase hex>/out/native_pids_worker`, which Cargo can
+hardlink into `examples/native-pids-worker`. A bypassed prefix, absent or
+duplicate final witness, wrong backend or output, unsupported dependency option,
+or failed link refuses.
 Manifest `flags` is the exact effective target `RUSTFLAGS` passed to Cargo:
 the static/panic/strip settings plus `-C linker-flavor=gcc` for both targets and
 `-C linker-features=-lld` only for x86_64. The environment and receipt use one

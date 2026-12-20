@@ -2,6 +2,7 @@
 use crate::acquisition::{Endpoint, Limits, NativeId, Selector, acquire};
 use crate::decoder::decode_capture;
 use crate::evidence::CaptureRoute;
+use crate::native_daemon_uid::{UidOracle, UidSlot};
 use crate::observation::ResourceRef;
 use crate::target::{
     Argument, ContainerIntent, ContainerLabel, ContainerSettings, DockerApiRenderer, DockerPlanner,
@@ -182,6 +183,65 @@ impl CleanupSite {
             self.operation.token(),
             self.slot.token()
         )
+    }
+}
+
+const RENDERED_SERVER_DELETE: CleanupSite = CleanupSite {
+    origin: CleanupOrigin::Role,
+    role: DiagnosticRole::Rendered,
+    operation: CleanupOperation::Delete,
+    slot: DiagnosticSlot::Server,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderedDeleteFailure {
+    PreIo,
+    Capture,
+    Exit(u8),
+    Signal(u8),
+    MalformedHttp,
+    Http(u16),
+    Unknown,
+}
+impl RenderedDeleteFailure {
+    fn after_capture(status: std::process::ExitStatus) -> Self {
+        if status.success() {
+            Self::MalformedHttp
+        } else if let Some(code) = status.code().and_then(|code| u8::try_from(code).ok()) {
+            Self::Exit(code)
+        } else if let Some(signal) = status.signal().filter(|signal| (1..=64).contains(signal)) {
+            Self::Signal(signal as u8)
+        } else {
+            Self::Unknown
+        }
+    }
+
+    fn after_http(code: u16, suffix: &[u8]) -> Option<Self> {
+        if code == 204 {
+            None
+        } else if suffix.len() != 3 || !suffix.iter().all(u8::is_ascii_digit) {
+            Some(Self::MalformedHttp)
+        } else if (100..=599).contains(&code) {
+            Some(Self::Http(code))
+        } else {
+            Some(Self::Unknown)
+        }
+    }
+
+    fn write(self, output: &mut impl Write) -> std::io::Result<()> {
+        write!(
+            output,
+            "DOCKERLENS_NATIVE_DELETE_DETAIL: origin=role role=rendered operation=delete slot=server "
+        )?;
+        match self {
+            Self::PreIo => writeln!(output, "result=pre_io"),
+            Self::Capture => writeln!(output, "result=capture"),
+            Self::Exit(code) => writeln!(output, "exit={code}"),
+            Self::Signal(signal) => writeln!(output, "signal={signal}"),
+            Self::MalformedHttp => writeln!(output, "result=malformed_http"),
+            Self::Http(code) => writeln!(output, "http={code}"),
+            Self::Unknown => writeln!(output, "result=unknown"),
+        }
     }
 }
 
@@ -383,6 +443,7 @@ struct Run {
     diagnostic_role: DiagnosticRole,
     work_site: Option<WorkSite>,
     cleanup_site: Option<CleanupSite>,
+    rendered_delete_failure: Option<RenderedDeleteFailure>,
     first_failures: FirstFailures,
 }
 impl Run {
@@ -499,6 +560,7 @@ impl Run {
                 stage: WorkStage::OuterContext,
             }),
             cleanup_site: None,
+            rendered_delete_failure: None,
             first_failures: FirstFailures::default(),
         }
     }
@@ -519,12 +581,17 @@ impl Run {
                 DiagnosticSlot::resource(&resource.slot),
             )
         });
-        self.cleanup_site = Some(CleanupSite {
+        let site = CleanupSite {
             origin,
             role,
             operation,
             slot,
-        });
+        };
+        self.cleanup_site = Some(site);
+        // The attempt's detail expires at the next boundary. Only the first latch can emit it.
+        self.rendered_delete_failure =
+            (self.rich && self.first_failures.cleanup.is_none() && site == RENDERED_SERVER_DELETE)
+                .then_some(RenderedDeleteFailure::PreIo);
     }
     fn record_work_failure(&mut self) {
         if let Some(site) = self.first_failures.work_failed(self.work_site) {
@@ -537,7 +604,13 @@ impl Run {
             .cleanup_site
             .and_then(|site| self.first_failures.cleanup_failed(site))
         {
-            let _ = site.write(&mut std::io::stderr().lock());
+            let mut output = std::io::stderr().lock();
+            if site.write(&mut output).is_ok()
+                && site == RENDERED_SERVER_DELETE
+                && let Some(failure) = self.rendered_delete_failure
+            {
+                let _ = failure.write(&mut output);
+            }
         }
     }
     fn remaining(&self) -> Duration {
@@ -556,6 +629,9 @@ impl Run {
         input: Option<&[u8]>,
         cap: usize,
     ) -> std::process::Output {
+        if let Some(failure) = &mut self.rendered_delete_failure {
+            *failure = RenderedDeleteFailure::Capture;
+        }
         let remaining = self.remaining();
         if cleanup {
             assert!(
@@ -818,6 +894,9 @@ impl Run {
             format!("http://localhost{path}"),
         ]);
         let output = self.capture(cleanup, false, 3, &args, input.as_deref(), 16 * 1024 + 8);
+        if let Some(failure) = &mut self.rendered_delete_failure {
+            *failure = RenderedDeleteFailure::after_capture(output.status);
+        }
         self.report_transport_failure(cleanup, &output.status);
         assert!(
             output.status.success(),
@@ -832,6 +911,10 @@ impl Run {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or_else(|| panic!("closed attachment HTTP code"));
+        if self.rendered_delete_failure.is_some() {
+            self.rendered_delete_failure =
+                RenderedDeleteFailure::after_http(code, &output.stdout[split + 1..]);
+        }
         if method != "GET" {
             self.mutation_uncertain = previous;
         }
@@ -1041,6 +1124,15 @@ impl Drop for Run {
 
 impl Run {
     fn outer_snapshot(&mut self, cleanup: bool, full: bool) -> Option<Value> {
+        self.outer_snapshot_observation(cleanup, full, None)
+    }
+
+    fn outer_snapshot_observation(
+        &mut self,
+        cleanup: bool,
+        full: bool,
+        uid: Option<&mut UidSlot>,
+    ) -> Option<Value> {
         let output = self.podman(
             cleanup,
             &[
@@ -1054,6 +1146,9 @@ impl Run {
             return None;
         }
         let value: Value = serde_json::from_slice(&output.stdout).ok()?;
+        if let Some(uid) = uid {
+            uid.vet_snapshot(&value, &self.token);
+        }
         if value["Id"] != self.outer_id
             || value["Name"] != self.outer_name
             || value["Config"]["Labels"][OWNER] != self.token
@@ -1101,10 +1196,26 @@ impl Run {
     }
     fn observe_context(&mut self) {
         eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_context");
+        let mut uid_slot = if self.rich {
+            // Call 6 retains its original singleton scanner and outer readback.
+            UidSlot::default()
+        } else {
+            UidSlot::hold(
+                &self.lane,
+                self.mode == DaemonMode::Rootless,
+                &self.api,
+                &self.token,
+                &self.candidate,
+                Path::new(&self.socket),
+            )
+        };
         self.work_stage(DiagnosticRole::Context, WorkStage::OuterContext);
-        let outer = self
-            .outer_snapshot(false, true)
-            .unwrap_or_else(|| panic!("attachment exact native outer setup"));
+        let outer = if self.rich {
+            self.outer_snapshot(false, true)
+        } else {
+            self.outer_snapshot_observation(false, true, Some(&mut uid_slot))
+        }
+        .unwrap_or_else(|| panic!("attachment exact native outer setup"));
         self.work_stage(DiagnosticRole::Context, WorkStage::EngineVersion);
         let (code, bytes) = self.api(false, "GET", "/version", None);
         assert_eq!(code, 200);
@@ -1180,27 +1291,16 @@ impl Run {
             rootless
         );
         self.work_stage(DiagnosticRole::Context, WorkStage::DaemonMode);
-        let process = self.podman(
-            false,
-            &[
-                "exec".into(),
-                self.outer_id.clone(),
-                "sh".into(),
-                "-ec".into(),
-                include_str!("native_dockerd_uid_scan.sh").into(),
-            ],
-        );
+        let args = uid_slot.args(UidOracle::Attachment, &self.outer_id, Instant::now(), 3);
+        let process = self.podman(false, &args);
         self.report_transport_failure(false, &process.status);
         assert!(
             process.status.success(),
             "attachment unique dockerd process query"
         );
-        let uid = std::str::from_utf8(&process.stdout)
-            .ok()
-            .and_then(|row| row.strip_suffix('\n')?.strip_prefix("1:"))
-            .filter(|field| field.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|field| field.parse::<u32>().ok())
-            .unwrap_or_else(|| panic!("closed attachment daemon UID"));
+        let uid = uid_slot
+            .uid(UidOracle::Attachment, &process.stdout)
+            .unwrap_or_else(|_| panic!("closed attachment daemon UID"));
         assert_eq!(uid != 0, rootless);
         self.work_stage(DiagnosticRole::Context, WorkStage::Acquisition);
         self.work_calls += 16;
@@ -1235,6 +1335,7 @@ impl Run {
             capture.exchanges().iter().all(|e| e.status().code() == 200),
             "attachment complete capture exchanges"
         );
+        assert!(uid_slot.current(), "closed attachment daemon endpoint");
         let decoded = decode_capture(&capture)
             .unwrap_or_else(|_| panic!("actual attachment decode required"));
         let expected_acquisition = ApiVersion::new(
@@ -2123,6 +2224,7 @@ fn attachment_transport_local_api_and_wrapper_controls() {
                     diagnostic_role: DiagnosticRole::Context,
                     work_site: None,
                     cleanup_site: None,
+                    rendered_delete_failure: None,
                     first_failures: FirstFailures::default(),
                 };
                 eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_oracle");
@@ -2692,6 +2794,57 @@ fn attachment_diagnostic_write_failure_does_not_reset_first_failure() {
     );
     assert_eq!(first.work, Some(site));
     assert!(first.cleanup.is_none());
+}
+
+#[test]
+fn rich_rendered_server_delete_detail_classifies_existing_results() {
+    use std::process::ExitStatus;
+
+    for (status, expected) in [
+        (0, RenderedDeleteFailure::MalformedHttp),
+        (28 << 8, RenderedDeleteFailure::Exit(28)),
+        (124 << 8, RenderedDeleteFailure::Exit(124)),
+        (255 << 8, RenderedDeleteFailure::Exit(255)),
+        (9, RenderedDeleteFailure::Signal(9)),
+        (127, RenderedDeleteFailure::Unknown),
+    ] {
+        assert_eq!(
+            RenderedDeleteFailure::after_capture(ExitStatus::from_raw(status)),
+            expected
+        );
+    }
+    for (code, suffix, expected) in [
+        (204, b"204".as_slice(), None),
+        (404, b"404", Some(RenderedDeleteFailure::Http(404))),
+        (409, b"409", Some(RenderedDeleteFailure::Http(409))),
+        (503, b"503", Some(RenderedDeleteFailure::Http(503))),
+        (0, b"000", Some(RenderedDeleteFailure::Unknown)),
+        (600, b"600", Some(RenderedDeleteFailure::Unknown)),
+        (409, b"+409", Some(RenderedDeleteFailure::MalformedHttp)),
+    ] {
+        assert_eq!(RenderedDeleteFailure::after_http(code, suffix), expected);
+    }
+    for (detail, expected) in [
+        (RenderedDeleteFailure::PreIo, "result=pre_io"),
+        (RenderedDeleteFailure::Capture, "result=capture"),
+        (RenderedDeleteFailure::Exit(124), "exit=124"),
+        (RenderedDeleteFailure::Signal(15), "signal=15"),
+        (
+            RenderedDeleteFailure::MalformedHttp,
+            "result=malformed_http",
+        ),
+        (RenderedDeleteFailure::Http(409), "http=409"),
+        (RenderedDeleteFailure::Unknown, "result=unknown"),
+    ] {
+        let mut output = Vec::new();
+        detail.write(&mut output).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "DOCKERLENS_NATIVE_DELETE_DETAIL: origin=role role=rendered operation=delete slot=server {expected}\n"
+            )
+        );
+    }
 }
 
 #[test]

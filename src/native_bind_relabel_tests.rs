@@ -4,6 +4,7 @@ use crate::decoder::{
     DecodedInventory, MountAccess, MountKind, MountModeInterpretation, decode_capture,
 };
 use crate::evidence::CaptureRoute;
+use crate::native_daemon_uid::{UidOracle, UidSlot};
 use crate::observation::{Availability, BindRelabel, FieldPath, Origin, ResourceRef};
 use crate::target::{
     Argument, ContainerIntent, ContainerLabel, ContainerSettings, DockerApiRenderer, DockerPlanner,
@@ -573,7 +574,7 @@ impl Run {
         }
         (code, value)
     }
-    fn outer_snapshot(&mut self, cleanup: bool) -> Option<Value> {
+    fn outer_snapshot(&mut self, cleanup: bool, uid: Option<&mut UidSlot>) -> Option<Value> {
         let output = self.podman(
             cleanup,
             &[
@@ -587,6 +588,9 @@ impl Run {
             return None;
         }
         let value: Value = serde_json::from_slice(&output.stdout).ok()?;
+        if let Some(uid) = uid {
+            uid.vet_snapshot(&value, &self.token);
+        }
         let mounts = value["Mounts"].as_array()?;
         let volumes: Vec<_> = mounts.iter().filter(|v| v["Type"] == "volume").collect();
         let binds: Vec<_> = mounts.iter().filter(|v| v["Type"] == "bind").collect();
@@ -691,8 +695,16 @@ impl Run {
     }
     fn observe_context(&mut self) {
         eprintln!("DOCKERLENS_NATIVE_CHECK: bind_relabel_context");
+        let mut uid_slot = UidSlot::hold(
+            &self.lane,
+            self.mode == DaemonMode::Rootless,
+            &self.api,
+            &self.token,
+            &self.candidate,
+            Path::new(&self.socket),
+        );
         let outer = self
-            .outer_snapshot(false)
+            .outer_snapshot(false, Some(&mut uid_slot))
             .unwrap_or_else(|| panic!("closed bind exact outer boundary"));
         let (code, version) = self.api(false, "GET", "/version", None);
         assert_eq!(code, 200);
@@ -758,15 +770,15 @@ impl Run {
                 .any(|s| s == "name=rootless" || s.starts_with("name=rootless,")),
             rootless
         );
-        let process = self.podman(false, &["exec".into(), self.outer_id.clone(), "sh".into(), "-ec".into(),
-            "count=0; uid=; for p in /proc/[0-9]*/comm; do [ -r \"$p\" ] || continue; read -r n <\"$p\" || continue; [ \"$n\" = dockerd ] || continue; count=$((count+1)); uid=$(awk '/^Uid:/ {print $3}' \"${p%/comm}/status\"); done; [ \"$count\" -eq 1 ]; printf '%s\\n' \"$uid\"".into()]);
+        let args = uid_slot.args(UidOracle::Bind, &self.outer_id, Instant::now(), 3);
+        let process = self.podman(false, &args);
         assert!(process.status.success(), "closed bind unique daemon UID");
-        self.source_uid = std::str::from_utf8(&process.stdout)
-            .ok()
-            .and_then(|s| s.trim_end_matches('\n').parse().ok())
-            .unwrap_or_else(|| panic!("closed bind daemon UID parse"));
+        self.source_uid = uid_slot
+            .uid(UidOracle::Bind, &process.stdout)
+            .unwrap_or_else(|_| panic!("closed bind daemon UID parse"));
         assert_eq!(self.source_uid != 0, rootless);
         let _ = self.capture_id(&required("NATIVE_CONTAINER_ID"));
+        assert!(uid_slot.current(), "closed bind daemon endpoint");
         self.context = json!({"candidate_sha":self.candidate,"run_id":self.token,"lane":self.lane,
             "engine_release":self.release,"rendering_api":self.api,"acquisition_api":format!("{}.{}",self.acquisition.major,self.acquisition.minor),
             "mode":if rootless {"rootless"} else {"rootful"},"docker_package":self.package,"fixture_image":self.image,"outer":outer,
@@ -783,7 +795,7 @@ impl Run {
     }
     fn create_source(&mut self, index: usize) {
         assert!(
-            self.outer_snapshot(false).is_some(),
+            self.outer_snapshot(false, None).is_some(),
             "closed bind source outer ownership"
         );
         let source_root = self.source_root.clone();
@@ -1065,7 +1077,7 @@ impl Run {
     fn cleanup_one(&mut self, index: usize) -> bool {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert!(
-                self.outer_snapshot(true).is_some(),
+                self.outer_snapshot(true, None).is_some(),
                 "closed bind cleanup outer boundary"
             );
             if self.history[index].container_attempted && !self.history[index].container_absent {
@@ -1131,7 +1143,7 @@ impl Run {
         }
         let absent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert!(
-                self.outer_snapshot(true).is_some(),
+                self.outer_snapshot(true, None).is_some(),
                 "closed bind final outer ownership"
             );
             for _ in 0..2 {
@@ -1366,7 +1378,10 @@ fn live_bind_relabel_configuration_matches_engine() {
             let rendered = run.role(case, "rendered");
             cases.push(json!({"case":case_name,"shape":SHAPES[case],"roles":[oracle,rendered]}));
         }
-        assert_eq!(run.outer_snapshot(false).unwrap(), run.context["outer"]);
+        assert_eq!(
+            run.outer_snapshot(false, None).unwrap(),
+            run.context["outer"]
+        );
     }))
     .is_ok();
     eprintln!("DOCKERLENS_NATIVE_CHECK: bind_relabel_cleanup");

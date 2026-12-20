@@ -1087,6 +1087,16 @@ unset outer_network_projection
 # JSON tags are stable even when Podman's Go field uses another spelling.
 # Keep this one existing query; optional metadata must not break template setup.
 outer_setup=$("${podman_cmd[@]}" inspect --format '{{json .}}' "$container")
+# Retain a private launch anchor for the later single-slot UID observations.
+# Capture from the existing setup inspection. Missing authority leaves the
+# original singleton checks in force and never supplies a replacement UID.
+unset NATIVE_DEBIAN_ROOTLESS_UID_LAUNCH
+if [[ $lane == debian11-rootless ]]; then
+  debian_uid_launch=$(printf '%s' "$outer_setup" | python3 -IB "$script_dir/native-outer-observation.py" \
+    debian-uid-launch "$native_outer_engine" "$outer_container_id" "$run_id" "$DEBIAN_ROOTLESS_IMAGE" "$run_dir" 2>/dev/null) || debian_uid_launch=
+  export NATIVE_DEBIAN_ROOTLESS_UID_LAUNCH=$debian_uid_launch
+  unset debian_uid_launch
+fi
 privileged=$(printf '%s' "$outer_setup" | python3 -c 'import json,sys
 try:
     value = json.load(sys.stdin)["HostConfig"]["Privileged"]

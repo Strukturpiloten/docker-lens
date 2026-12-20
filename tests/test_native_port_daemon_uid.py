@@ -273,7 +273,11 @@ head() {
     def test_scanner_counts_only_living_dockerd(self):
         reference = 'include_str!("native_dockerd_uid_scan.sh")'
         self.assertIn(reference, SOURCE.read_text())
-        self.assertIn(reference, (ROOT / "src/native_network_attachment_tests.rs").read_text())
+        attachment = (ROOT / "src/native_network_attachment_tests.rs").read_text()
+        shared_oracle = (ROOT / "src/native_daemon_uid.rs").read_text()
+        self.assertIn("uid_slot.args(UidOracle::Attachment,", attachment)
+        self.assertIn("Self::Attachment => STOCK_SCAN,", shared_oracle)
+        self.assertIn(reference, shared_oracle)
         for states, expected in (
             (("S", "Z"), "1:1234\n"),
             (("Z",), "0:\n"),

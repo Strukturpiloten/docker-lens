@@ -2568,7 +2568,7 @@ const PORT_COMMAND_BYTE_LIMIT: usize = 8 * 1024 * 1024;
 const PORT_LISTENER_SNAPSHOT_JSON_LIMIT: usize = 65_536;
 const PORT_LISTENER_SNAPSHOT_STREAM_LIMIT: usize = PORT_LISTENER_SNAPSHOT_JSON_LIMIT + 1;
 const PORT_LISTENER_SNAPSHOT_TIME: Duration = Duration::from_secs(2);
-const PORT_LISTENER_FRAME_LIMIT: usize = 96;
+pub(crate) const PORT_LISTENER_FRAME_LIMIT: usize = 96;
 const NAMESPACE_PROBE_MODES: &[&str] = &[
     "identity",
     "curl_version",
@@ -5256,14 +5256,14 @@ fn rootless_low_fixed_ports_missing_capability_and_api_floor_remain_pre_io_rejec
     assert!(ValidatedCapabilities::new(&foreign_scope).is_err());
 }
 
-struct PortCountedSet {
+pub(crate) struct PortCountedSet {
     relation: &'static str,
     uid: &'static str,
     pid_depth: &'static str,
 }
 
 impl PortCountedSet {
-    fn parse(row: &[u8], exact_count: u32, usable_uid: bool) -> Option<Self> {
+    pub(crate) fn parse(row: &[u8], exact_count: u32, usable_uid: bool) -> Option<Self> {
         if !usable_uid || !(2..=8).contains(&exact_count) {
             return None;
         }
@@ -5313,7 +5313,7 @@ impl PortCountedSet {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct PortSocketNode(u64, u64);
+pub(crate) struct PortSocketNode(pub(crate) u64, pub(crate) u64);
 
 fn port_listener_snapshot_budget(
     calls: usize,
@@ -5335,19 +5335,19 @@ impl PortSocketNode {
     }
 }
 
-struct PortListenerBinding {
+pub(crate) struct PortListenerBinding {
     path: PathBuf,
     socket: File,
-    node: PortSocketNode,
-    outer_id: String,
+    pub(crate) node: PortSocketNode,
+    pub(crate) outer_id: String,
     proc: File,
     pid: u32,
     started_at: String,
-    start_ticks: u64,
+    pub(crate) start_ticks: u64,
 }
 
 impl PortListenerBinding {
-    fn hold(capture: &Path, path: &Path, identity: &str) -> Option<Self> {
+    pub(crate) fn hold(capture: &Path, path: &Path, identity: &str) -> Option<Self> {
         let metadata = fs::symlink_metadata(capture).ok()?;
         if !capture.is_absolute()
             || !metadata.is_dir()
@@ -5409,7 +5409,7 @@ impl PortListenerBinding {
         binding.current().then_some(binding)
     }
 
-    fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         let current = fs::symlink_metadata(&self.path)
             .ok()
             .and_then(|info| PortSocketNode::from_metadata(&info));
@@ -5475,6 +5475,10 @@ impl PortListenerBinding {
         let Ok(UniqueDiagnosticJson(outer)) = serde_json::from_slice(json) else {
             return false;
         };
+        self.matches_snapshot_value(&outer, run, digest)
+    }
+
+    pub(crate) fn matches_snapshot_value(&self, outer: &Value, run: &str, digest: &str) -> bool {
         let Some(mounts) = outer["Mounts"].as_array() else {
             return false;
         };
@@ -5519,8 +5523,8 @@ fn port_listener_same_start(namespace: &str, snapshot: &str) -> bool {
 }
 
 #[derive(PartialEq, Eq)]
-struct PortServingDaemon {
-    effective: u32,
+pub(crate) struct PortServingDaemon {
+    pub(crate) effective: u32,
 }
 
 #[derive(PartialEq, Eq)]
@@ -5607,7 +5611,10 @@ fn emit_port_serving_listener_marker() {
     );
 }
 
-fn parse_port_listener_join(output: &[u8], expected: PortSocketNode) -> Option<PortServingDaemon> {
+pub(crate) fn parse_port_listener_join(
+    output: &[u8],
+    expected: PortSocketNode,
+) -> Option<PortServingDaemon> {
     fn decimal(value: &str) -> Option<u64> {
         if value.is_empty()
             || (value.len() > 1 && value.starts_with('0'))

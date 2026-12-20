@@ -84,7 +84,10 @@ exactly. Its fields are:
   run-owned volume, socket bind, privilege, 4 GiB memory, 2 CPU quota, and
   512-PID limit. The producer independently inspects the exact mounts and
   single expected outer network; it corroborates inner mode using Engine info,
-  Docker CLI info, and exactly one dockerd process's effective UID.
+  Docker CLI info, and the
+  [shared effective-UID check](verification.md#debian-rootless-serving-daemon-in-shared-uid-checks).
+  The shared listener path applies to attachment selector 13. Rich selector 6
+  retains its original singleton check.
 
 The four lanes are Debian 11 and upstream, each rootful/rootless. Debian's
 Engine release is `20.10.5` or `20.10.5+dfsg1`, package is

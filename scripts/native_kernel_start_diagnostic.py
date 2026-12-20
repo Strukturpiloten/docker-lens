@@ -17,6 +17,14 @@ CASES = ("omitted", "false_zero", "true_one", "nnp_false_only", "nnp_true_only",
 FIELDS = r"slot=(0|[1-9]|1[0-3]) case=(omitted|false_zero|true_one|nnp_false_only|nnp_true_only|forward_zero_only|forward_one_only) role=(oracle|rendered) op=start expected=204 actual=(0|[1-9][0-9]{0,4})"
 CORE = re.compile(PREFIX + ": " + FIELDS)
 DETAIL = re.compile(PREFIX + "_DETAIL: " + FIELDS + r" envelope=(message|empty|invalid_json|invalid_shape|oversized|not_error_status) class=(identity|uidmap|userns|cgroup|network|storage|mount|runtime|permission|unclassified) reason=(operation_not_permitted|permission_denied|invalid_argument|not_found|resource_exhausted|timeout|unclassified)")
+RUNTIME_REASONS = {
+    "fork_eagain": ("resource_exhausted", "unclassified"),
+    "fork_permission": ("operation_not_permitted", "permission_denied"),
+    "spawn_eagain": ("resource_exhausted", "unclassified"),
+    "resource_unavailable": ("resource_exhausted", "unclassified"),
+    "final_pid_pipe_eof": ("unclassified",),
+    "final_pid_pipe_reset": ("unclassified",),
+}
 START_SITE = "src/native_lifecycle_tests.rs:1065:5:"
 SUMMARY = re.compile(r"test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;(?: finished in [0-9.]+s)?")
 PANIC = re.compile(r"thread '" + re.escape(SELECTED) + r"'(?: \([0-9]{1,10}\))? panicked at " + re.escape(START_SITE))
@@ -118,10 +126,13 @@ def project(data, selected, status):
     # Recognize only its exact marker; do not normalize it into trusted detail.
     if any(line.strip() and not line.lstrip(" \t").startswith(PREFIX + "_DETAIL:") for line in lines[at + 1:first]):
         return ""
-    details = [(i, DETAIL.fullmatch(line)) for i, line in enumerate(lines) if PREFIX + "_DETAIL" in line]
+    details = [(i, line) for i, line in enumerate(lines) if PREFIX + "_DETAIL" in line]
     envelope, category, reason = "unavailable", "unclassified", "unclassified"
+    extension = ""
     if len(details) == 1:
-        detail_at, detail = details[0]
+        detail_at, line = details[0]
+        original, _, runtime = line.partition(" runtime_detail=")
+        detail = DETAIL.fullmatch(original)
         if detail is not None and detail.groups()[:4] == core.groups() and at < detail_at < first:
             proposed = detail.groups()[4:]
             error_status = 400 <= int(actual) <= 599
@@ -129,7 +140,9 @@ def project(data, selected, status):
                     or (proposed[1:] == ("unclassified", "unclassified")
                         and (proposed[0] == "not_error_status") != error_status)):
                 envelope, category, reason = proposed
-    return lines[at] + f" envelope={envelope} class={category} reason={reason}"
+                if envelope == "message" and category == "runtime" and reason in RUNTIME_REASONS.get(runtime, ()):
+                    extension = f" runtime_detail={runtime}"
+    return lines[at] + f" envelope={envelope} class={category} reason={reason}" + extension
 
 
 def project_wait(data, selected, status, lane, source):

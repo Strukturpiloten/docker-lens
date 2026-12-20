@@ -49,14 +49,15 @@ they do not establish native qualification.
 ## Boundaries, budgets and cleanup
 
 The test independently corroborates canonical lane/release/API/package facts,
-CLI/direct daemon mode, exactly one dockerd effective UID, and the held outer
-container's immutable ID, owner, image digest, running state, mount/socket/data
-volume and resource limits. The observed UID must agree with the separate
-canonical harness UID fact. Observed rootful mode is not inferred merely from
-a missing rootless marker. Candidate/run identities and fixture image binding
-remain private context; this network-only test makes no fixture-image behavior
-claim. Observation identities are checked in process, never serialized as
-durable provenance or daemon authentication.
+CLI/direct daemon mode, the
+[shared effective-UID check](verification.md#debian-rootless-serving-daemon-in-shared-uid-checks),
+and the held outer container's immutable ID, owner, image digest, running state,
+mount/socket/data volume and resource limits. The observed UID must agree with
+the separate canonical harness startup UID fact. Observed rootful mode is not
+inferred merely from a missing rootless marker. Candidate/run identities and
+fixture image binding remain private context; this network-only test makes no
+fixture-image behavior claim. Observation identities are checked in process,
+never serialized as durable provenance or daemon authentication.
 
 One monotonic deadline is clipped to the exact wrapper's existing 180-second
 wall-clock cutoff. Work reserves 40 seconds and separate cleanup pools: 128 work

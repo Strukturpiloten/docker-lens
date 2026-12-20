@@ -53,8 +53,26 @@ pub(super) fn http_scope(owner: usize, index: usize) -> bool {
         })
 }
 
-pub(super) fn observe_http_start(owner: usize, index: usize, status: u16, error: HttpError) {
-    // The original supplementary observation and output are unchanged.
+#[derive(Clone, Copy)]
+pub(super) struct StartError {
+    http: HttpError,
+    runtime_detail: Option<&'static str>,
+}
+
+impl StartError {
+    pub(super) fn unavailable(envelope: &'static str) -> Self {
+        Self {
+            http: HttpError::unavailable(envelope),
+            runtime_detail: None,
+        }
+    }
+}
+
+pub(super) fn observe_http_start(owner: usize, index: usize, status: u16, error: StartError) {
+    let StartError {
+        http: error,
+        runtime_detail,
+    } = error;
     super::supplementary_diagnostic::observe_http_start(owner, index, status, error);
     if status == 204 {
         return;
@@ -72,7 +90,10 @@ pub(super) fn observe_http_start(owner: usize, index: usize, status: u16, error:
         let class = if error.class == "unavailable" { "unclassified" } else { error.class };
         let reason = if error.reason == "unavailable" { "unclassified" } else { error.reason };
         let envelope = error.envelope;
-        let _ = writeln!(std::io::stderr(), "DOCKERLENS_NATIVE_KERNEL_START_DETAIL: slot={index} case={case} role={role} op=start expected=204 actual={status} envelope={envelope} class={class} reason={reason}");
+        let (label, detail) = runtime_detail
+            .filter(|_| (400..=599).contains(&status))
+            .map_or(("", ""), |detail| (" runtime_detail=", detail));
+        let _ = writeln!(std::io::stderr(), "DOCKERLENS_NATIVE_KERNEL_START_DETAIL: slot={index} case={case} role={role} op=start expected=204 actual={status} envelope={envelope} class={class} reason={reason}{label}{detail}");
     });
 }
 
@@ -97,18 +118,58 @@ impl<'de> Visitor<'de> for Message {
     }
 }
 
-pub(super) fn classify(body: &[u8]) -> HttpError {
+// These labels describe complete runtime reports. Host limits require independent evidence.
+fn runtime_detail(message: &str) -> Option<&'static str> {
+    let message = message
+        .strip_prefix("failed to create task for container: failed to create shim task: ")
+        .or_else(|| message.strip_prefix("failed to create shim task: "))
+        .unwrap_or(message);
+    let message = message.strip_prefix("OCI runtime create failed: ")?;
+    let message = message
+        .strip_prefix("runc create failed: ")
+        .unwrap_or(message);
+    let message = message
+        .strip_prefix("unable to start container process: ")
+        .unwrap_or(message);
+    let message = message.strip_suffix('.').unwrap_or(message);
+    let message = message.strip_suffix(": unknown").unwrap_or(message);
+    let (operation, reason) = message.rsplit_once(": ").unwrap_or(("", message));
+
+    match (operation, reason) {
+        ("fork" | "clone", "EAGAIN" | "resource temporarily unavailable") => Some("fork_eagain"),
+        ("fork" | "clone", "permission denied" | "operation not permitted") => {
+            Some("fork_permission")
+        }
+        ("fork/exec /proc/self/exe", "EAGAIN" | "resource temporarily unavailable")
+        | (
+            "unable to spawn stage-1" | "unable to spawn stage-2",
+            "EAGAIN" | "resource temporarily unavailable" | "Resource temporarily unavailable",
+        ) => Some("spawn_eagain"),
+        ("", "EAGAIN" | "resource temporarily unavailable") => Some("resource_unavailable"),
+        ("can't get final child's PID from pipe", "EOF" | "unexpected end of file") => {
+            Some("final_pid_pipe_eof")
+        }
+        (
+            "can't get final child's PID from pipe"
+            | "can't get final child's PID from pipe: read init-p",
+            "connection reset by peer",
+        ) => Some("final_pid_pipe_reset"),
+        _ => None,
+    }
+}
+
+pub(super) fn classify(body: &[u8]) -> StartError {
     if body.len() > 65_536 {
-        return HttpError::unavailable("oversized");
+        return StartError::unavailable("oversized");
     }
     if body.iter().all(u8::is_ascii_whitespace) {
-        return HttpError::unavailable("empty");
+        return StartError::unavailable("empty");
     }
     let mut decoder = serde_json::Deserializer::from_slice(body);
     let message = match decoder.deserialize_map(Message) {
         Ok(message) => message,
         Err(error) => {
-            return HttpError::unavailable(if error.is_data() {
+            return StartError::unavailable(if error.is_data() {
                 "invalid_shape"
             } else {
                 "invalid_json"
@@ -116,17 +177,17 @@ pub(super) fn classify(body: &[u8]) -> HttpError {
         }
     };
     if decoder.end().is_err() {
-        return HttpError::unavailable("invalid_json");
+        return StartError::unavailable("invalid_json");
     }
     if message.trim().is_empty()
         || message
             .chars()
             .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
     {
-        return HttpError::unavailable("invalid_shape");
+        return StartError::unavailable("invalid_shape");
     }
-    let message = message.to_ascii_lowercase();
-    let mentions = |terms: &[&str]| terms.iter().any(|term| message.contains(term));
+    let lower = message.to_ascii_lowercase();
+    let mentions = |terms: &[&str]| terms.iter().any(|term| lower.contains(term));
     let class = if mentions(&[
         "newuidmap",
         "newgidmap",
@@ -189,10 +250,17 @@ pub(super) fn classify(body: &[u8]) -> HttpError {
     } else {
         "unclassified"
     };
-    HttpError {
-        envelope: "message",
-        class,
-        reason,
+    StartError {
+        http: HttpError {
+            envelope: "message",
+            class,
+            reason,
+        },
+        runtime_detail: if class == "runtime" {
+            runtime_detail(&message)
+        } else {
+            None
+        },
     }
 }
 
@@ -207,7 +275,7 @@ mod tests {
 
     #[test]
     fn kernel_start_scope_is_once_owned_and_cleared_on_success_or_unwind() {
-        let error = HttpError::unavailable("empty");
+        let error = StartError::unavailable("empty");
         let scope = KernelStart::for_owner(71, 13, "forward_one_only");
         assert!(http_scope(71, 13));
         assert!(!http_scope(72, 13) && !http_scope(71, 12));
@@ -416,6 +484,143 @@ mod tests {
     }
 
     #[test]
+    fn runtime_detail_recognizes_only_closed_reported_operations() {
+        let cases = [
+            ("fork: EAGAIN", "unclassified", Some("fork_eagain")),
+            (
+                "clone: resource temporarily unavailable",
+                "resource_exhausted",
+                Some("fork_eagain"),
+            ),
+            (
+                "fork: operation not permitted",
+                "operation_not_permitted",
+                Some("fork_permission"),
+            ),
+            (
+                "unable to spawn stage-2: resource temporarily unavailable",
+                "resource_exhausted",
+                Some("spawn_eagain"),
+            ),
+            (
+                "fork/exec /proc/self/exe: resource temporarily unavailable",
+                "resource_exhausted",
+                Some("spawn_eagain"),
+            ),
+            (
+                "resource temporarily unavailable",
+                "resource_exhausted",
+                Some("resource_unavailable"),
+            ),
+            (
+                "can't get final child's PID from pipe: EOF",
+                "unclassified",
+                Some("final_pid_pipe_eof"),
+            ),
+            (
+                "can't get final child's PID from pipe: connection reset by peer",
+                "unclassified",
+                Some("final_pid_pipe_reset"),
+            ),
+            ("OCI runtime create failed", "unclassified", None),
+            (
+                "fork: EAGAIN or permission denied",
+                "permission_denied",
+                None,
+            ),
+            (
+                "unknown operation: resource temporarily unavailable",
+                "resource_exhausted",
+                None,
+            ),
+            (
+                "fork/exec /private/runner/secret: resource temporarily unavailable",
+                "resource_exhausted",
+                None,
+            ),
+            ("fork: EAGAIN\nadditional record", "unclassified", None),
+        ];
+        for (detail, reason, runtime_detail) in cases {
+            let frame = format!(
+                "failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: {detail}: unknown."
+            );
+            let body = serde_json::to_vec(&serde_json::json!({"message":frame})).unwrap();
+            let observed = classify(&body);
+            std::assert_eq!(observed.http.reason, reason);
+            std::assert_eq!(observed.runtime_detail, runtime_detail);
+        }
+        let body = br#"{"message":"OCI runtime create failed: fork: EAGAIN","message":"OCI runtime create failed: fork: EAGAIN"}"#;
+        assert!(classify(body).runtime_detail.is_none());
+        let body = br#"{"message":"fork: EAGAIN"}"#;
+        assert!(classify(body).runtime_detail.is_none());
+    }
+    #[test]
+    fn runtime_detail_matches_named_init_read_and_stage_libc_forms() {
+        for (detail, stock_reason, expected) in [
+            (
+                "can't get final child's PID from pipe: read init-p: connection reset by peer",
+                "unclassified",
+                Some("final_pid_pipe_reset"),
+            ),
+            (
+                "unable to spawn stage-1: Resource temporarily unavailable",
+                "resource_exhausted",
+                Some("spawn_eagain"),
+            ),
+            (
+                "unable to spawn stage-2: Resource temporarily unavailable",
+                "resource_exhausted",
+                Some("spawn_eagain"),
+            ),
+            (
+                "can't get final child's PID from pipe: read /private/runner/init-p: connection reset by peer",
+                "unclassified",
+                None,
+            ),
+            (
+                "can't get final child's PID from pipe: read init-parent: connection reset by peer",
+                "unclassified",
+                None,
+            ),
+            (
+                "can't get final child's PID from pipe: read init-p: EOF",
+                "unclassified",
+                None,
+            ),
+            (
+                "unable to spawn stage-3: Resource temporarily unavailable",
+                "resource_exhausted",
+                None,
+            ),
+            (
+                "unable to start init: unable to spawn stage-2: Resource temporarily unavailable",
+                "resource_exhausted",
+                None,
+            ),
+            (
+                "unable to spawn stage-2: RESOURCE temporarily unavailable",
+                "resource_exhausted",
+                None,
+            ),
+            (
+                "fork/exec /proc/self/exe: Resource temporarily unavailable",
+                "resource_exhausted",
+                None,
+            ),
+        ] {
+            let frame = format!(
+                "failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: {detail}: unknown."
+            );
+            let body = serde_json::to_vec(&serde_json::json!({"message":frame})).unwrap();
+            let observed = classify(&body);
+            std::assert_eq!(observed.http.envelope, "message");
+            std::assert_eq!(observed.http.class, "runtime");
+            std::assert_eq!(observed.http.reason, stock_reason);
+            std::assert_eq!(observed.runtime_detail, expected);
+        }
+    }
+
+    #[test]
     fn engine_start_observation_closes_envelopes_and_preserves_actionable_pairs() {
         for (body, envelope) in [
             (b"".as_slice(), "empty"),
@@ -428,10 +633,12 @@ mod tests {
             (br#"{"message":"a"}tail"#, "invalid_json"),
             (br#"{"message":"\u0000"}"#, "invalid_shape"),
         ] {
-            std::assert_eq!(classify(body), HttpError::unavailable(envelope));
+            let observed = classify(body);
+            std::assert_eq!(observed.http, HttpError::unavailable(envelope));
+            assert!(observed.runtime_detail.is_none());
         }
         std::assert_eq!(
-            classify(&vec![b'x'; 65_537]),
+            classify(&vec![b'x'; 65_537]).http,
             HttpError::unavailable("oversized")
         );
         for (message, class, reason) in [
@@ -464,7 +671,7 @@ mod tests {
         ] {
             let body = serde_json::to_vec(&serde_json::json!({"message":message})).unwrap();
             std::assert_eq!(
-                classify(&body),
+                classify(&body).http,
                 HttpError {
                     envelope: "message",
                     class,

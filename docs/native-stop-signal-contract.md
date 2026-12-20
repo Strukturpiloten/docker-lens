@@ -52,10 +52,12 @@ command margin for cleanup. Commands last at most eight seconds plus one-second
 kill grace. Actual acquisition retains 16 requests, two selected roots, eight
 expansions, 256-KiB response/2-MiB total limits and at most 15 seconds clipped to
 the same deadline. Neither counters nor deadlines reset. Direct Engine, CLI,
-actual acquisition and single-dockerd effective UID bind Engine release, API
-dimensions, Debian package and daemon mode. Immutable outer ID, owner, image
-digest, bounded setup, volume/socket mounts and owned network are checked before
-and after. Positive test-local capability facts are scaffolding, not admission.
+actual acquisition and the
+[shared effective-UID check](verification.md#debian-rootless-serving-daemon-in-shared-uid-checks)
+bind Engine release, API dimensions, Debian package and daemon mode. The test
+checks the immutable outer ID, owner, image digest, bounded setup, volume/socket
+mounts and owned network before and after. Positive test-local capability facts
+are scaffolding, not admission.
 
 Final borrowed-image and outer-context snapshots are ordinary proof work, using
 the same 65,550-byte stdout/8,192-byte stderr caps as their initial snapshots.

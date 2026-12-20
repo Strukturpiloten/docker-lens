@@ -735,11 +735,16 @@ class ToolReceiptTests(unittest.TestCase):
         name = argv[1].removeprefix("-print-file-name=")
         return (str(self.crt[name]) + "\n").encode()
 
-    def evidence(self):
-        native = self.plan["native_root"] / "native_pids_worker-0123456789abcdef"
-        native.parent.mkdir(parents=True)
+    def package_worker(self):
+        return self.plan["native_root"].parent / "build/docker-lens/0123456789abcdef/out/native_pids_worker"
+
+    def evidence(self, native=None):
+        examples = self.plan["native_root"]
+        native = native if native is not None else examples / "native_pids_worker-0123456789abcdef"
+        native.parent.mkdir(parents=True, exist_ok=True)
         native.write_bytes(elf())
-        binary = native.with_name("native-pids-worker")
+        examples.mkdir(parents=True, exist_ok=True)
+        binary = examples / "native-pids-worker"
         os.link(native, binary)
         names = ["rcrt1.o", "crti.o", "crtn.o", "crtbeginS.o", "crtendS.o", "libc.a", "libgcc.a", "libgcc_eh.a"]
         inputs = [str(self.crt[name]) for name in names]
@@ -804,6 +809,76 @@ class ToolReceiptTests(unittest.TestCase):
         self.plan["receipt"].unlink()
         with self.assertRaises(FileNotFoundError):
             BUILDER.finish_tools(self.plan, binary, bytes(elf()), self.deadline)
+
+    def test_package_build_output_is_recorded_and_must_be_the_cargo_example_inode(self):
+        binary, native, expected = self.evidence(self.package_worker())
+        self.plan["receipt"].unlink()
+        with self.assertRaises(FileNotFoundError):
+            BUILDER.finish_tools(self.plan, binary, bytes(elf()), self.deadline)
+
+        argv = ["ld.bfd", *expected["argv"][:-1]]
+        source = compile(self.plan["linker_source"], "inert-shim", "exec")
+        with patch("sys.argv", argv), patch.object(BUILDER.os, "geteuid", return_value=1000), \
+                patch.object(BUILDER.os, "execv") as execute:
+            exec(source, {})
+            execute.assert_called_once_with(str(self.linker), [str(self.linker), *expected["argv"]])
+            with self.assertRaises(FileExistsError):
+                exec(source, {})
+            execute.assert_called_once()
+        self.assertEqual(json.loads(self.plan["receipt"].read_text()), expected)
+        receipt, _ = BUILDER.finish_tools(self.plan, binary, bytes(elf()), self.deadline)
+        self.assertEqual(receipt["invocation"]["count"], 1)
+        self.assertTrue(os.path.samefile(native, binary))
+
+        binary.unlink()
+        binary.write_bytes(native.read_bytes())
+        self.assertFalse(os.path.samefile(native, binary))
+        with self.assertRaisesRegex(BUILDER.Refused, "^build-tools$"):
+            BUILDER.finish_tools(self.plan, binary, bytes(elf()), self.deadline)
+
+    def test_package_link_output_rejects_spoofs_without_recording_them(self):
+        binary, native, record = self.evidence(self.package_worker())
+        target = self.plan["native_root"].parents[2]
+        variants = (
+            (str(native).replace(str(target), str(self.root / "foreign"), 1), True),
+            (str(native).replace("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"), False),
+            (str(native).replace("/docker-lens/", "/docker-lens-extra/"), False),
+            (str(native).replace("0123456789abcdef", "0123456789abcdeF"), False),
+            (str(native).replace("0123456789abcdef", "0123456789abcde"), False),
+            (str(native).replace("/out/", "/out/extra/"), False),
+            (str(native).replace("/out/", "/other/../out/"), True),
+            (str(native.with_name("native-pids-worker")), False),
+            (str(binary), False),
+        )
+        source = compile(self.plan["linker_source"], "inert-shim", "exec")
+        for output, rejected_before_exec in variants:
+            with self.subTest(output=output):
+                self.plan["receipt"].unlink()
+                with patch("sys.argv", ["ld.bfd", "-o", output]), \
+                        patch.object(BUILDER.os, "geteuid", return_value=1000), \
+                        patch.object(BUILDER.os, "execv") as execute:
+                    if rejected_before_exec:
+                        with self.assertRaises(SystemExit):
+                            exec(source, {})
+                        execute.assert_not_called()
+                    else:
+                        exec(source, {})
+                        execute.assert_called_once_with(str(self.linker), [str(self.linker), "-o", output])
+                self.assertFalse(self.plan["receipt"].exists())
+                forged = {**record, "output": output, "argv": ["-o", output, *record["argv"][2:]]}
+                self.plan["receipt"].write_text(json.dumps(forged))
+                with self.assertRaisesRegex(BUILDER.Refused, "^build-tools$"):
+                    BUILDER.finish_tools(self.plan, binary, bytes(elf()), self.deadline)
+
+        self.plan["receipt"].unlink()
+        for extra in (["--output=" + str(native)], ["--dependency-file=untrusted"]):
+            with self.subTest(extra=extra), patch("sys.argv", ["ld.bfd", "-o", str(native), *extra]), \
+                    patch.object(BUILDER.os, "geteuid", return_value=1000), \
+                    patch.object(BUILDER.os, "execv") as execute:
+                with self.assertRaises(SystemExit):
+                    exec(source, {})
+                execute.assert_not_called()
+                self.assertFalse(self.plan["receipt"].exists())
 
     def test_wrong_backend_output_duplicate_keys_and_dependency_override_refuse(self):
         binary, _native, original = self.evidence()
