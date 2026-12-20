@@ -22,7 +22,16 @@ finite labels in `resource_logging_source` under
 The fresh exact-candidate four-lane run, measured byte and time fit, and
 verified cleanup remain pending.
 
-## Named capabilities source invocation 31
+## Named capabilities private v2 evaluation
+
+[ADR 0068](decisions/0068-named-capabilities-private-retirement.md) versions
+the private selector 31 schedule and receipt for evaluation. Its immediate
+reader precedes selector 32, and the emitter independently repeats validation.
+Actual byte and time fit, verified cleanup and fresh exact-candidate four-profile
+qualification remain pending. The public raw outcome and eligibility are
+unchanged.
+
+## Historical named capabilities source invocation 31
 
 [ADR 0049](decisions/0049-named-capabilities-native-source-proof.md) and the
 [named-capabilities contract](native-capabilities-contract.md) append eleven
@@ -282,7 +291,7 @@ proofs stay at 16KiB; only nofile's explicit publisher/reader selects at most
 stable no-follow reads and held-directory custody. Synthetic bounds and source
 controls are not native effect evidence or a bypass for unresolved prerequisites.
 
-## Preceding source-only calls 24–26 recovery
+## Historical v1 source-only calls 24–26 recovery
 
 The earlier source recovery established 26 exact invocations. Preserved
 `shm-size-v1`, `supplementary-groups-v1` and `kernel-settings-v1` follow the
@@ -307,15 +316,20 @@ the strict successful cleanup ceiling. These are synthetic controls, not native
 qualification or proof of real timing/body-size fit. Main owns final integrated
 complete gates and fresh exact-candidate four-lane native qualification.
 
-Current invocation 26 uses `kernel-settings-v2` and its same mandatory immediate
-reader. The three historical diagonal cases precede the four singly authored
-cases. First-batch retirement, second-batch acquisition, final readback and
-strict phase/counter accounting retain the same owner and the 32-call roster.
-See the [current kernel settings contract](native-kernel-settings-contract.md).
-
 PIDs27/nofile28, extra authority/broker machinery and new capability admission
 remain outside this recovery. The preceding 23-call checkpoint descriptions
 below preserve their historical scope and do not qualify the changed source.
+
+## Private kernel settings v3 evaluation
+
+Invocation 26 implements private `kernel-settings-v3` for evaluation, with
+qualified adoption pending. Its immediate reader and emitter revalidation remain
+mandatory. The three diagonal cases precede the four
+singly authored cases. The 7/6/1 captures, two verified Work retirements and
+six post-capture continuity reads retain the same owner and 32-call roster.
+See the [kernel settings contract](native-kernel-settings-contract.md) and
+[ADR 0067](decisions/0067-kernel-settings-seven-six-one.md). Fresh exact-source
+four-profile qualification, actual fit and verified cleanup remain pending.
 
 ## Recovered destination-PIDs contract
 

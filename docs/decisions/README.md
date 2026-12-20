@@ -1,5 +1,11 @@
 # Architecture decisions
 
+- [0068: Private named-capabilities retirement experiment](0068-named-capabilities-private-retirement.md)
+  versions the private schedule for evaluation, with qualification pending.
+
+- [0067: Kernel settings capture and retirement schedule](0067-kernel-settings-seven-six-one.md)
+  records the private v3 successor, with qualification pending.
+
 - [0066: Device mapping release deferral](0066-device-mapping-release-deferral.md)
   keeps the positive device proof and defines the narrowly scoped paired
   upstream rootless refusal for 0.2.0 verification.

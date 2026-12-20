@@ -151,10 +151,14 @@ can select `addresses_overlap` or `routes_overlap`, and only while parsing that
 respective capture. These labels do not assert the rest of the document/schema
 was validated: interval checks can precede later metadata validation. Generic
 schema/parse refusals retain `addresses_parse` or `routes_parse`; command,
-cancellation and custody failures retain their original phase. Success emits
-no line. No exception, command output, status, address,
-ID, path or other native value is projected. The finite stderr line is flushed
-before an uncertain-child/cancellation hold awaits the original owner's KILL;
+cancellation and custody failures retain their original phase. When the first
+host peer observation (`peer_before`) raises its typed peer refusal, a second
+line, `DOCKERLENS_NATIVE_HOST_NETWORK_PEER_REFUSAL`, names only the observer's
+fixed peer group and category (`io` or `refused`). Other exceptions and the second
+peer observation receive only their original phase. Success emits no line.
+No exception, command output, status, address, ID, path or other native value
+is projected. These finite stderr lines are flushed before an
+uncertain-child/cancellation hold awaits the original owner's KILL;
 unavailable stderr never replaces the original refusal or skips that hold.
 This diagnostic adds no probe, retry, timer, session, permission or acceptance,
 and a failed phase does not establish a route or timeout cause.
@@ -852,8 +856,13 @@ A bounded read-only `systemctl show docker.service` identifies active/running
 MainPID. Necessary `/proc` metadata binds its root UID, root-owned real executable,
 start identity and local filesystem root. A bounded `/proc/<MainPID>/net/unix`
 read must have exactly one listening `/run/docker.sock` or `/var/run/docker.sock`
-entry; the daemon must hold `socket:[kernel inode]`. Filesystem socket device/inode
-is separately bracketed through both path aliases and the daemon's root view.
+entry. A well-formed same-path queued stream with protocol `00000000`, flags
+`00000000`, type `0001`, state `02` and inode `0` is excluded from inode
+accounting. The row and byte bounds still cover those entries. Accepted streams
+still require distinct positive inodes. The daemon
+must hold `socket:[kernel inode]` for the sole listener. Filesystem socket
+device/inode is separately bracketed through both path aliases and the daemon's
+root view.
 Kernel and filesystem socket inodes are not equated. SO_PEERCRED must identify this
 daemon or verified root systemd PID1, supporting ordinary `dockerd -H fd://`
 activation. A root socket owner or absent rootless marker alone is insufficient.

@@ -10,8 +10,9 @@ from native_network_attachment_proof import canonical, keys, read_private_proof
 from native_shm_size_proof import exact, integer
 from native_source_accounting import outer_snapshot_cost
 
-CONTRACT = "named-capabilities-v1"
+CONTRACT = "named-capabilities-v2"
 FILENAME = CONTRACT + ".json"
+WITNESS_HEADER = "named-capabilities-v1"
 LIMIT = 65536
 RESULT = {"contract": CONTRACT, "capability_admission": [], "catalogue_admission": False}
 ROLES = ("default-cli", "add-cli", "add-rendered", "drop-cli", "drop-rendered", "both-cli", "both-rendered", "drop-all-cli", "netbind-only-cli", "all-cli", "all-minus-sysadmin-cli")
@@ -19,6 +20,12 @@ ROLES = ("default-cli", "add-cli", "add-rendered", "drop-cli", "drop-rendered", 
 CAPS = (((), ()), (("NET_BIND_SERVICE",), ()), (("NET_BIND_SERVICE",), ()), ((), ("SYS_ADMIN",)), ((), ("SYS_ADMIN",)), (("NET_BIND_SERVICE",), ("SYS_ADMIN",)), (("NET_BIND_SERVICE",), ("SYS_ADMIN",)), ((), ("ALL",)), (("NET_BIND_SERVICE",), ("ALL",)), (("ALL",), ()), (("ALL",), ("SYS_ADMIN",)))
 MASK_KEYS = ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")
 ZERO_TIME = "0001-01-01T00:00:00Z"
+RETIRED_SLOTS = (1, 2, 3, 4)
+TERMINAL_SLOTS = (0, 5, 6, 7, 8, 9, 10)
+SECOND = 10**9
+SMALL_BYTES = 8192
+FULL_BYTES = 73742
+CLEANUP_CAPTURE_BYTES = 10240
 
 
 def fail():
@@ -44,8 +51,8 @@ def effect(packet, container_id):
     if type(text) is not str or not 0 < len(text.encode()) <= 4096 or not text.endswith("\n") or "\r" in text:
         fail()
     exact(packet["sha256"], sha256(text.encode()).hexdigest())
-    rows = [line.split(" ") for line in text.splitlines()]
-    if len(rows) != 16 or rows[0] != [CONTRACT] or rows[1] != ["hostname", container_id[:12]]:
+    rows = [line.split(" ") for line in text[:-1].split("\n")]
+    if len(rows) != 16 or rows[0] != [WITNESS_HEADER] or rows[1] != ["hostname", container_id[:12]]:
         fail()
     samples = []
     for offset, phase in ((2, "before"), (9, "after")):
@@ -107,14 +114,133 @@ def configured(item, record, image, context, live, caps):
         exact(item["started_at"], ZERO_TIME)
 
 
+def interval_end(record, earliest, latest):
+    start = integer(record["started_ns"], earliest, latest)
+    return integer(record["finished_ns"], start + 1, latest)
+
+
+def removal_bytes(rows, slots, records, context, earliest, latest):
+    if type(rows) is not list or len(rows) != len(slots):
+        fail()
+    charged = 0
+    for row, slot in zip(rows, slots, strict=True):
+        keys(row, ("slot", "started_ns", "finished_ns", "name_lookup", "id_lookup", "delete",
+                   "id_absence", "name_absence"))
+        exact(row["slot"], slot)
+        earliest = interval_end(row, earliest, latest)
+        record = records[slot]
+        identity = [200, record["id"], "/" + record["name"], context["fixture_image"], context["run_id"]]
+        for key in ("name_lookup", "id_lookup"):
+            result = row[key]
+            if type(result) is not list or len(result) != 6:
+                fail()
+            exact(result[:5], identity)
+            charged += integer(result[5], 0, CLEANUP_CAPTURE_BYTES)
+        for key, status in (("delete", 204), ("id_absence", 404), ("name_absence", 404)):
+            result = row[key]
+            if type(result) is not list or len(result) != 2:
+                fail()
+            exact(result[0], status)
+            charged += integer(result[1], 0, CLEANUP_CAPTURE_BYTES)
+    return earliest, charged
+
+
+def terminal_bytes(cleanup, records, context):
+    previous, charged = removal_bytes(cleanup["removals"], TERMINAL_SLOTS, records, context,
+                                      cleanup["started_ns"], cleanup["finished_ns"])
+    rounds = cleanup["absence_rounds"]
+    if type(rounds) is not list or len(rounds) != 2:
+        fail()
+    for result in rounds:
+        keys(result, ("started_ns", "finished_ns", "rows"))
+        previous = interval_end(result, previous, cleanup["finished_ns"])
+        rows = result["rows"]
+        if type(rows) is not list or len(rows) != len(records):
+            fail()
+        for slot, (row, record) in enumerate(zip(rows, records, strict=True)):
+            if type(row) is not list or len(row) != 7:
+                fail()
+            exact(row[:5], [slot, record["id"], record["name"], 404, 404])
+            charged += integer(row[5], 0, CLEANUP_CAPTURE_BYTES)
+            charged += integer(row[6], 0, CLEANUP_CAPTURE_BYTES)
+    return charged
+
+
+def verify_accounting(proof, context, extra_calls, extra_bytes):
+    budget = proof["accounting"]
+    keys(budget, ("context_calls", "context_bytes", "slot_calls", "daemon_health_calls", "daemon_health_bytes",
+                  "final_readback_calls", "final_readback_bytes", "ordinary_calls", "ordinary_bytes",
+                  "small_calls", "small_bytes", "retirement_calls", "retirement_bytes", "cleanup_calls",
+                  "cleanup_bytes", "deadline_seconds", "deadline_ns", "cleanup_reserve_seconds",
+                  "ordinary_elapsed_ns", "cleanup_elapsed_ns", "elapsed_ns", "initial_context_acquisition"))
+    context_calls = 9 if context["lane"].startswith("debian11-") else 8
+    final_calls = 2 + extra_calls
+    ordinary_calls = context_calls + extra_calls + 88 + 20 + 1 + final_calls
+    for key, value in (("context_calls", context_calls + extra_calls), ("slot_calls", [8] * 11),
+                       ("daemon_health_calls", 1), ("final_readback_calls", final_calls),
+                       ("ordinary_calls", ordinary_calls), ("small_calls", 88), ("retirement_calls", 20),
+                       ("cleanup_calls", 79), ("deadline_seconds", 180), ("cleanup_reserve_seconds", 46),
+                       ("initial_context_acquisition", {"max_requests": 16, "max_total_bytes": 2097152,
+                           "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})):
+        exact(budget[key], value)
+
+    deadline = integer(budget["deadline_ns"], 68 * SECOND + 1, 180 * SECOND)
+    elapsed = integer(budget["elapsed_ns"], 1, deadline)
+    cleanup = proof["cleanup"]
+    keys(cleanup, ("containers", "rounds", "outstanding", "uncertain", "started_ns", "finished_ns",
+                   "removals", "absence_rounds"))
+    for key, value in (("containers", "absent"), ("rounds", 2), ("outstanding", 0), ("uncertain", False)):
+        exact(cleanup[key], value)
+    cleanup_start = integer(cleanup["started_ns"], 0, deadline - 68 * SECOND)
+    cleanup_end = interval_end(cleanup, cleanup_start,
+                               min(deadline - 22 * SECOND, cleanup_start + 46 * SECOND, elapsed - 1))
+    integer(elapsed - cleanup_end, 1, 22 * SECOND)
+    cleanup_elapsed = cleanup_end - cleanup_start
+    exact(budget["cleanup_elapsed_ns"], cleanup_elapsed)
+    exact(budget["ordinary_elapsed_ns"], integer(elapsed - cleanup_elapsed, 1, 134 * SECOND))
+
+    records = proof["containers"]
+    previous = small_bytes = 0
+    for record in records:
+        start = integer(record["work_started_ns"], previous, cleanup_start)
+        previous = integer(record["after_inspect_ns"], start + 1, cleanup_start)
+        captures = record["capture_bytes"]
+        if type(captures) is not list or len(captures) != 8:
+            fail()
+        for index, value in enumerate(captures):
+            # The seventh capture returns the actual witness stdout.
+            lower = len(record["effect"]["raw"].encode()) if index == 6 else 0
+            small_bytes += integer(value, lower, SMALL_BYTES)
+    _, retirement = removal_bytes(proof["retirements"], RETIRED_SLOTS, records, context,
+                                  records[6]["after_inspect_ns"], records[7]["work_started_ns"])
+    cleanup_bytes = terminal_bytes(cleanup, records, context)
+    for key, actual, bound in (("small_bytes", small_bytes, 88 * SMALL_BYTES),
+                               ("retirement_bytes", retirement, 20 * CLEANUP_CAPTURE_BYTES),
+                               ("cleanup_bytes", cleanup_bytes, 79 * CLEANUP_CAPTURE_BYTES)):
+        exact(budget[key], integer(actual, 1, bound))
+    context_bytes = integer(budget["context_bytes"], extra_bytes, context_calls * FULL_BYTES + extra_bytes)
+    health_bytes = integer(budget["daemon_health_bytes"], 1, FULL_BYTES)
+    final_bytes = integer(budget["final_readback_bytes"], extra_bytes + 1, 2 * FULL_BYTES + extra_bytes)
+    ordinary_bytes = context_bytes + small_bytes + retirement + health_bytes + final_bytes
+    exact(budget["ordinary_bytes"], integer(ordinary_bytes, 1, 2 * 1024 * 1024))
+    # Fixed receipt counts and terminal caps already enforce the separate
+    # 300/100-call, 400-call total and 2 MiB terminal/4 MiB gross ceilings.
+
+
 def validate_capabilities_proof(proof, expected_context, *, outer_backend):
     try:
         extra_calls, extra_bytes = outer_snapshot_cost(outer_backend)
         validate_context(expected_context)
         if not expected_context["fixture_image"].startswith("docker.io/library/busybox:"):
             fail()
-        keys(proof, ("schema_version", "contract", "context", "outer_backend", "capability_admission", "catalogue_admission", "scope", "normalization", "borrowed_image", "containers", "accounting", "cleanup", "daemon_health"))
-        for key, value in (("schema_version", 1), ("contract", CONTRACT), ("context", expected_context), ("outer_backend", outer_backend), ("capability_admission", []), ("catalogue_admission", False), ("scope", "cli_causal_transitions_and_rendered_retention_namespace_local"), ("normalization", "four_profiles_named_optional_CAP_prefix_ALL_literal"), ("cleanup", {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False}), ("daemon_health", "version_matches_after_controls")):
+        keys(proof, ("schema_version", "contract", "context", "outer_backend", "capability_admission",
+                     "catalogue_admission", "scope", "normalization", "borrowed_image", "containers",
+                     "accounting", "cleanup", "daemon_health", "retirements"))
+        for key, value in (("schema_version", 2), ("contract", CONTRACT), ("context", expected_context),
+                           ("outer_backend", outer_backend), ("capability_admission", []),
+                           ("catalogue_admission", False), ("scope", "cli_causal_transitions_and_rendered_retention_namespace_local"),
+                           ("normalization", "four_profiles_named_optional_CAP_prefix_ALL_literal"),
+                           ("daemon_health", "version_matches_after_controls")):
             exact(proof[key], value)
         image = proof["borrowed_image"]
         keys(image, ("id", "identity", "removal"))
@@ -125,12 +251,16 @@ def validate_capabilities_proof(proof, expected_context, *, outer_backend):
         if type(proof["containers"]) is not list or len(proof["containers"]) != 11:
             fail()
         ids = {expected_context["outer"]["id"]}
+        prefixes = set()
         masks = []
-        for record, role, caps in zip(proof["containers"], ROLES, CAPS):
-            keys(record, ("role", "id", "name", "owner", "wire", "created", "running", "after", "effect", "cleanup"))
-            if not canonical(record["id"]) or record["id"] in ids:
+        for record, role, caps in zip(proof["containers"], ROLES, CAPS, strict=True):
+            keys(record, ("role", "id", "name", "owner", "wire", "created", "running", "after", "effect",
+                          "cleanup", "work_started_ns", "after_inspect_ns", "capture_bytes"))
+            cid = record["id"]
+            if not canonical(cid) or cid in ids or cid[:12] in prefixes:
                 fail()
-            ids.add(record["id"])
+            ids.add(cid)
+            prefixes.add(cid[:12])
             for key, value in (("role", role), ("name", f"dl-cap-{expected_context['run_id']}-{role}"), ("owner", expected_context["run_id"]), ("wire", "literal_rendered" if role.endswith("-rendered") else "independent_cli"), ("cleanup", "absent")):
                 exact(record[key], value)
             for phase in ("created", "running", "after"):
@@ -144,19 +274,7 @@ def validate_capabilities_proof(proof, expected_context, *, outer_backend):
         exact(masks[7], 0)
         exact(masks[8], 1024)
         exact(masks[10], all_mask & ~2097152)
-        a = proof["accounting"]
-        keys(a, ("context_calls", "slot_calls", "daemon_health_calls", "final_readback_calls", "ordinary_calls", "ordinary_bytes", "small_calls", "small_bytes", "cleanup_calls", "cleanup_bytes", "deadline_seconds", "cleanup_reserve_seconds", "ordinary_elapsed_ns", "cleanup_elapsed_ns", "elapsed_ns", "initial_context_acquisition"))
-        context_calls = (9 if expected_context["lane"].startswith("debian11-") else 8) + extra_calls
-        for key, value in (("context_calls", context_calls), ("slot_calls", [8] * 11), ("daemon_health_calls", 1), ("final_readback_calls", 2 + extra_calls), ("ordinary_calls", context_calls + 91 + extra_calls), ("small_calls", 88), ("cleanup_calls", 99), ("deadline_seconds", 180), ("cleanup_reserve_seconds", 46), ("initial_context_acquisition", {"max_requests": 16, "max_total_bytes": 2097152, "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})):
-            exact(a[key], value)
-        integer(a["small_bytes"], 1, 88 * 8192)
-        full = 12 if expected_context["lane"].startswith("debian11-") else 11
-        integer(a["ordinary_bytes"], a["small_bytes"] + 2 * extra_bytes, full * 73742 + 88 * 8192 + 2 * extra_bytes)
-        integer(a["cleanup_bytes"], 1, 99 * 10240)
-        work = integer(a["ordinary_elapsed_ns"], 1, 134 * 10**9)
-        cleanup = integer(a["cleanup_elapsed_ns"], 1, 46 * 10**9)
-        if work + cleanup > integer(a["elapsed_ns"], 1, 180 * 10**9):
-            fail()
+        verify_accounting(proof, expected_context, extra_calls, extra_bytes)
         return dict(RESULT)
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, IndexError, AttributeError):
         fail()

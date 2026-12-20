@@ -129,6 +129,44 @@ class NetworkAttachmentWiringTests(unittest.TestCase):
         self.assertNotIn(SECRET, failed.stdout + failed.stderr)
         self.assertNotIn("required native test passed:", failed.stdout)
 
+    def test_rich_server_delete_window_is_bound_to_the_authenticated_call(self):
+        source = (ROOT / "src/native_network_attachment_tests.rs").read_text()
+        timing = source.split("impl CaptureWindow {", 1)[1].split(
+            "fn rich_disconnect_allowed", 1
+        )[0]
+        self.assertNotIn("rendered_delete_failure", timing)
+        self.assertNotIn("first_failures", timing)
+        capture = source.split("    fn capture(", 1)[1].split("    fn podman(", 1)[0]
+        self.assertIn("window.term_after()", capture)
+        self.assertEqual(capture.count('"--kill-after=0.25s"'), 1)
+        reserve = capture.index("window.admits_spawn(|| self.remaining())")
+        self.assertLess(capture.index("with_output_capacity(used, cap"), reserve)
+        self.assertLess(reserve, capture.index("command.spawn()"))
+        api = source.split("    fn api_with_window(", 1)[1].split("    fn inspect(", 1)[0]
+        self.assertIn('"--max-time".into(),\n            window.curl_seconds().into(),', api)
+        self.assertIn(
+            "self.capture(window, false, 3, &args, input.as_deref(), 16 * 1024 + 8)", api
+        )
+        self.assertIn("self.route_allowed(method, path, body)", api)
+        self.assertIn("output.status.success()", api)
+        cleanup = source.split("    fn cleanup(&mut self, origin:", 1)[1].split(
+            "impl Drop for Run", 1
+        )[0]
+        steps = (
+            "self.authenticate(index, &value)",
+            "CaptureWindow::cleanup_delete(self.rich, origin, &self.resources, index)",
+            'assert_eq!(self.api_with_window(window, "DELETE", &path, None).0, 204)',
+            "all &= removed;",
+            "for _ in 0..2",
+            "self.cleanup_uncertain |= !result;",
+        )
+        order = [cleanup.index(step) for step in steps]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(cleanup.count("self.api_with_window("), 1)
+        self.assertIn('if r.network { "" } else { "?force=1" }', cleanup)
+        self.assertNotIn("retry", cleanup)
+        self.assertNotIn("/stop", cleanup)
+
     def test_rust_latch_wiring_preserves_original_limits_and_cleanup_attempts(self):
         source = (ROOT / "src/native_network_attachment_tests.rs").read_text()
         self.assertIn("self.cleanup(CleanupOrigin::Drop)", source)

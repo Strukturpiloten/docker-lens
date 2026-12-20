@@ -1,5 +1,48 @@
 # No-new-privileges and IPv4 forwarding source proof
 
+## Private v3 successor
+
+[ADR 0067](decisions/0067-kernel-settings-seven-six-one.md) records the
+`kernel-settings-v3` private source contract, implemented for evaluation with
+qualified adoption pending. The 14 original effects and
+bindings retain their order through slot 12. Real captures select slots 0–6,
+7–12 and 13, with Work retirement of 0–5 after the first capture and slot 7
+after the second. Slot 7 retirement must be verified before CREATE of slot 13.
+The peak changes from eight live fixtures to seven. Slot 6 stays live throughout,
+and slots 8–12 remain live through slot 13. All seven role pairs run together.
+Only slots 7 and 13 no longer run together. Terminal cleanup owns slots 6 and 8–13.
+
+Each fixture binds a positive Engine PID and exact, valid positive StartedAt
+across running and stable inspections and its acquisition. After the third
+capture, six ordinary exact-ID reads check slots 6, 8, 9, 10, 11 and 12 in
+order against their original acquired live generation and full owned running
+state. The producer binds the actual responses to exact IDs. The independent
+reader compares fixed ordered generation pairs and timings and recomputes the
+ID digest. The same bridge is checked across direct observations, all three
+captures and those six reads. Final snapshots do not carry the inner bridge. A failed continuity read
+is a Work failure and does not prevent unconditional terminal cleanup.
+
+The three captures perform 23 exchanges with nonrefundable reservations of
+16, 10 and 6 requests. They share the original 512 KiB and ten seconds, and
+the full 512 KiB body reservation stays charged. Their expansion counts are
+8, 7 and 2. Each observes its own version, info and joined bridge. Successful
+Work retirements cost 54 and 9 calls, and successful terminal cleanup costs 63.
+Ordinary totals including continuity are 211/212 upstream/Debian on Podman
+and 213/214 on Docker. Existing per-body, framing, byte, call, cleanup and
+elapsed limits remain in force. Namespace reservations are released only after
+verified retirement, and IDs remain registered. The compact receipt stores six
+implicit-order five-element continuity rows and one aggregate actual byte delta.
+Each continuity read uses ordinary per-I/O admission, and its aggregate bytes
+are counted once in the ordinary ledger. Fixed acquisition route, decode and body
+metadata appear once in `acquisition_limits`, and each capture independently
+enforces them. The private v3 reader and emitter independently validate
+continuity, retirement, chronology and accounting. Private
+`kernel-settings-v3.json` uses `schema_version` 3 and retains the 16 KiB bound.
+The existing public `kernel_settings_contract` value becomes `kernel-settings-v3`.
+The public raw scope and eligibility remain unchanged. No v2 fallback
+qualifies the live v3 proof. Fresh exact-candidate four-profile qualification,
+actual fit, verified cleanup and independent review remain pending.
+
 ## Original failed START attribution
 
 Invocation 26 scopes each original START only after the existing exact created
@@ -22,18 +65,23 @@ status and any validated envelope, class and reason unaltered.
 
 The ordinary wrapper reads its original bounded, private raw capture and
 requires the exact selected one-test failure, first shared START assertion and
-payload, source line/column, complete libtest roster and original cohort phase
-chronology. Serial and parallel nocapture layouts are supported. Core attribution
-is independent of optional detail: missing, conflicting, malformed or misplaced
+payload, source line/column, complete libtest roster and fixed phase chronology.
+The v3 slot-13 prefix is `effects,capture,retire,effects,capture,retire,effects`.
+The earlier slot prefixes remain unchanged. Serial and parallel nocapture
+layouts are supported. Missing, conflicting, malformed or misplaced optional
 detail yields unclassified without erasing a valid original status. Invalid core
 scope, chronology, duplicate core rows, truncated output or enclosing timeout
 refuse attribution while preserving the original native failure and cleanup.
 Success is silent. The one-call scope clears on success or unwind before cleanup.
-The diagnostic adds no Engine request, START retry, deadline or response budget;
-the 204 assertion, all effects, held cohorts and cleanup remain unchanged.
-Selector 25 keeps its existing precise output and exact shared assertion site.
+The diagnostic adds no Engine request, START retry, deadline or response budget.
+The 204 assertion, all effects and cleanup remain unchanged. Selector 25 keeps
+its existing precise output and exact shared assertion site.
 
-`kernel-settings-v2` is the current mandatory invocation 26. It retains
+## Historical v2 source contract
+
+The following describes the previous v2 proof, not the v3 schedule.
+
+`kernel-settings-v2` was the mandatory invocation 26. It retains
 the v1 diagonal controls and adds these separately authored CLI and renderer
 pairs, in order after the original three.
 
@@ -96,8 +144,8 @@ reader checks measured phase offsets and the actual acquisition intervals. These
 limits describe resource capacity. Fresh four-lane elapsed, body, cleanup and
 effect evidence remains required.
 
-The fixed private child is `kernel-settings-v2.json`. Both the mandatory child
-reader and emitter require v2. The current raw scope
+The v2 private child was `kernel-settings-v2.json`. Its mandatory child
+reader and emitter required v2. The retained raw scope
 `diagonal_and_independently_authored_fields` enumerates six authored cells and
 leaves the baseline separately observed. A `null` in a raw authored-cell
 descriptor denotes an omitted input. Capture, context and live details remain
@@ -114,7 +162,7 @@ dependency or ADR. No native resources are launched by its pure mocked-transport
 or syntax controls. Fresh exact-candidate four-lane qualification and independent
 review remain required. Host capture stays deferred.
 
-## Finite configured and actual boundaries
+### Finite configured and actual boundaries
 
 Six owned containers borrow only the unchanged pinned BusyBox image. Three
 ordered diagonal cases have independently authored CLI/rendered pairs:
@@ -150,7 +198,7 @@ setpriv/prctl workaround, sysctl write from a test process or namespace entry is
 used to obtain the expected result. Only the owned container creation asks the
 Engine to configure its private namespace.
 
-## Actual PID1 and genuine exec inheritance
+### Actual PID1 and genuine exec inheritance
 
 The same long-lived PID1 shell runs in all cases and independently reads its
 own `/proc/1/status` NoNewPrivs, its namespaced IPv4 forwarding file and network/
@@ -196,7 +244,7 @@ borrowed-image and outer-context snapshots. No outside namespace is mutated.
 This proves those finite bits and inheritance, not setuid prevention, arbitrary
 application behavior, general security isolation or unrelated sysctls.
 
-## Acquisition, budgets and cleanup
+### Acquisition, budgets and cleanup
 
 One real Unix-socket acquisition selects all six exact canonical IDs after
 effects. The product decoder must retain matching effective SecurityOpt/Sysctls
@@ -236,7 +284,7 @@ preserves failure, requests the existing authenticated outer teardown where
 needed and refuses publication. A handoff is not completed teardown. No derived
 image, second cleanup owner or unsafe Drop retry is introduced.
 
-### Kernel-local ownership projection and complete-body accounting
+#### Kernel-local ownership projection and complete-body accounting
 
 Campaign39142780962 passed the first25 invocations on each of four lanes, then
 failed kernel invocation26. The wrapper preserves the first panic; independent
@@ -311,7 +359,7 @@ actual lengths or successful cleanup. The helper's transport is mocked, not an
 ambient or experimental host daemon. Fresh full-candidate native execution is
 required; earlier25 successes cannot qualify these changed bytes.
 
-## Private proof, provenance and remaining work
+### Private proof, provenance and remaining work
 
 The fixed direct child `kernel-settings-v1.json` is published only after all
 effects, acquisition, verified cleanup and final snapshots. The stable held
@@ -347,7 +395,7 @@ fresh exact-candidate four-lane native evidence and independent review remain
 required. No application, full migration, release, publication or deployment
 acceptance follows from this source-only preparation.
 
-## Selected-backend recovery accounting
+### Selected-backend recovery accounting
 
 The independently selected backend is supplied by canonical `NATIVE_OUTER_ENGINE`,
 separately from the proof and its unchanged context. Only exact `podman` and
@@ -371,7 +419,7 @@ cleanup reserve is borrowed or counted twice. Existing proof/context schemas,
 deadlines, body/stream/proof caps, once-only cleanup and protected-value
 boundaries remain unchanged.
 
-This recovered source extends the current mandatory sequence to 26 calls in
+This historical recovered source extended the then-mandatory sequence to 26 calls in
 five owner scopes: the original five children, hostname alone, then one scope
 per new family. Command-clear remains outside every owner scope. Mandatory
 strict readers run immediately after each new child, even without emission,

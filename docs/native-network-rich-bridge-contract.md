@@ -108,6 +108,20 @@ the members first. Cleanup keeps the same name/ID/owner authorization, two
 absence rounds and absolute deadline. Both role cleanups charge at most 84
 calls.
 
+Only role cleanup of the owned rich rendered server uses a 1-second curl
+window, with TERM at 1.25 seconds and the existing 0.25-second KILL grace.
+The 52 charged one-second slots, extra half-second, and 2-second publication
+floor total 54.5 seconds within the existing 55-second final-role reserve.
+Immediately before spawn, the same absolute cutoff
+must still allow the entire extended command, two standard calls per
+unvisited live undeleted resource, both name/ID rounds for the complete
+ledger, and the 2-second floor. A prior or late failure does not release the
+extended command's allowance or change the remaining cleanup. All other
+requests and failure-only Drop keep their existing windows. Successful cleanup
+still requires curl success and HTTP 204 from the authenticated force DELETE,
+plus both exact 404 rounds. The 180-second cutoff and existing call and byte
+caps apply to the entire sequence.
+
 The closed private v5 reader requires both ordinary dispositions, the
 simultaneous secondary reconnect and the two-family primary reservation and
 allocation result in each role. The raw v1 projection still describes the

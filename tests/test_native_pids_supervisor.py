@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import stat
@@ -589,7 +590,7 @@ class RootFactoryTests(unittest.TestCase):
                                                            profiles["upstream_engine"], profiles["upstream_acquisition_api"]))
                 self.assertIn(":v" + engine + "@sha256:", script)
 
-    def run_factory(self, operation, *, rootful=False):
+    def run_factory(self, operation, *, rootful=False, before_capture=None):
         from test_native_pids_locator import LocatorTests
         harness = LocatorTests()
         def run(tree):
@@ -629,6 +630,8 @@ class RootFactoryTests(unittest.TestCase):
                     return original_open(str(tree.cg / "owned"), directory=True)
                 return original_open(name, parent, **options)
             tree.source.open = guest_mount_open
+            if before_capture is not None:
+                before_capture(tree)
             (tree.root / "socket").mkdir()
             listener = socket.socket(socket.AF_UNIX)
             listener.bind(str(tree.root / "socket/docker.sock"))
@@ -1476,6 +1479,423 @@ class FixedSudoPathTests(unittest.TestCase):
         self.assertEqual(caught.exception.errno, s.errno.ELOOP)
 
 
+class StartupLifetimeTests(unittest.TestCase):
+    """Use the real guard, locator and ledger on an authored cgroup filesystem."""
+
+    def ancestry(self, tree, *, links=3, provider=None, keep=False, fault=None):
+        source = tree.source
+        parent_pid, supervisor_pid = 41, 41 + links
+        real_open, real_close = source.open, source.close_fd
+        real_stat, real_fstat, os_close = os.stat, os.fstat, os.close
+        signal_fault = fault in ("signal-before-close", "signal-with-close-error")
+        close_error = fault in ("partial-close", "signal-with-close-error")
+        cancellation = KeyboardInterrupt()
+        failure = OSError(s.errno.EIO, "authored uncertain close") if close_error else cancellation
+        deliveries = []
+        real_mask = signal.pthread_sigmask
+        initial_mask = real_mask(signal.SIG_BLOCK, ())
+        for directory in ("usr/bin", "etc/alternatives", "usr/lib/cargo/bin"):
+            (tree.rootfs / directory).mkdir(parents=True, exist_ok=True)
+        invocation = tree.rootfs / "usr/bin/sudo"
+        executable = invocation if provider is None else tree.rootfs / provider[1:]
+        executable.write_bytes(b"authored executable, never run")
+        executable.chmod(0o4755)
+        if provider is not None:
+            invocation.symlink_to("/etc/alternatives/sudo")
+            (tree.rootfs / "etc/alternatives/sudo").symlink_to(provider)
+        for pid in range(parent_pid, supervisor_pid + 1):
+            uid = 37 if pid != supervisor_pid else 0
+            tree.make_process(pid, "reader", (pid,), "host.slice", uid)
+            status = tree.proc / str(pid) / "status"
+            raw = status.read_text() + f"PPid:\t{pid - 1}\n"
+            if parent_pid < pid < supervisor_pid:
+                raw = raw.replace("Uid: 37 37 37 37", "Uid: 37 0 0 0")
+            status.write_text(raw)
+            exe = tree.proc / str(pid) / "exe"
+            exe.unlink()
+            exe.symlink_to(executable)
+
+        original_owned = source.owned.copy()
+
+        def counters():
+            budget = source.budget
+            return budget.opens, budget.reads, budget.bytes, budget.peak_fds
+
+        after_recheck = []
+        closes = []
+        rechecks = []
+        real_check_process, real_live = source.check_process, l.live
+        peer_fd = tree.pipe[0]
+
+        def check_process(process, *args, **kwargs):
+            rechecks.append(process.pid)
+            return real_check_process(process, *args, **kwargs)
+
+        def live(fd):
+            real_live(fd)
+            if fd == peer_fd and hasattr(source, "authenticated_parent_process"):
+                after_recheck.append((source.owned.copy(), source.budget.fds, counters()))
+                if fault == "recheck":
+                    raise failure
+
+        def open_path(name, parent=None, **options):
+            if fault == "acquire" and name == "self/ns/time":
+                raise failure
+            if name in ("/usr/bin/sudo", "/usr", "/etc"):
+                name = str(tree.rootfs / name[1:])
+            return real_open(name, parent, **options)
+
+        def close_fd(fd):
+            if after_recheck:
+                closes.append(fd)
+                if keep:
+                    return
+                if signal_fault and len(closes) == 1:
+                    def cancel_before_close(number):
+                        self.assertEqual(number, fd)
+                        self.assertNotIn(number, source.owned)
+                        real_fstat(number)
+                        # Send a real thread-directed SIGINT after disowning the
+                        # descriptor and before executing the kernel close.
+                        signal.raise_signal(signal.SIGINT)
+                        self.assertIn(signal.SIGINT, signal.sigpending())
+                        self.assertFalse(deliveries)
+                        os_close(number)
+                        if close_error:
+                            raise failure
+
+                    with patch.object(os, "close", cancel_before_close):
+                        real_close(fd)
+                elif (fault, len(closes)) in (("first-close", 1), ("partial-close", 4)):
+                    def uncertain_close(number):
+                        self.assertEqual(number, fd)
+                        os_close(number)
+                        raise failure
+
+                    with patch.object(os, "close", uncertain_close):
+                        real_close(fd)
+                else:
+                    real_close(fd)
+                return
+            real_close(fd)
+
+        def package_metadata(info):
+            # Unprivileged tests may author package ownership only.
+            return SimpleNamespace(**{key: getattr(info, key) for key in (
+                "st_size", "st_ino", "st_mode", "st_dev", "st_mtime_ns", "st_ctime_ns")}, st_uid=0, st_gid=0)
+
+        def package_stat(path, *args, **kwargs):
+            if path in ("/usr", "/etc"):
+                return package_metadata(real_stat(tree.rootfs / path[1:], *args, **kwargs))
+            info = real_stat(path, *args, **kwargs)
+            directory = kwargs.get("dir_fd")
+            if directory is not None and Path(os.readlink(f"/proc/self/fd/{directory}")).is_relative_to(tree.rootfs):
+                return package_metadata(info)
+            return info
+
+        def package_fstat(fd):
+            info = real_fstat(fd)
+            path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+            return package_metadata(info) if path.is_relative_to(tree.rootfs / "usr") or path.is_relative_to(
+                tree.rootfs / "etc") else info
+
+        peer = (parent_pid, 37, 37, peer_fd)
+        original_guard = s.guard_parent
+        reused = []
+
+        def set_mask(how, numbers):
+            previous = real_mask(how, numbers)
+            if fault == "mask-enter" and after_recheck and how == signal.SIG_BLOCK and numbers:
+                raise failure
+            return previous
+
+        def run_guard(*args):
+            with patch.object(source, "close_fd", close_fd), patch.object(signal, "pthread_sigmask", set_mask):
+                try:
+                    return original_guard(*args)
+                except BaseException:
+                    if closes:
+                        # Reassign a retired integer before actual server teardown.
+                        retired = closes[0]
+                        self.assertNotIn(retired, source.owned)
+                        try:
+                            real_fstat(retired)
+                        except OSError as error:
+                            self.assertEqual(error.errno, s.errno.EBADF)
+                        else:
+                            # The test owns its injected failure and must avoid
+                            # leaking the fixture FD even when the code regresses.
+                            os_close(retired)
+                            self.fail("retired startup descriptor survived cancellation")
+                        replacement = os.dup(peer_fd)
+                        if replacement != retired:
+                            os.dup2(replacement, retired)
+                            os.close(replacement)
+                        reused.append(retired)
+                    raise
+
+        def on_sigint(number, _frame):
+            deliveries.append(number)
+            raise cancellation
+
+        with patch.object(s.os, "getppid", return_value=supervisor_pid), patch.object(l, "live", live), \
+                patch.object(source, "check_process", check_process), patch.object(source, "open", open_path), \
+                patch.object(s.os, "stat", package_stat), patch.object(s.os, "fstat", package_fstat):
+            if fault:
+                fresh_peer = (*peer[:3], os.dup(peer_fd))
+                old_handler = signal.signal(signal.SIGINT, on_sigint) if signal_fault else None
+                try:
+                    with patch.object(l, "RuntimeBudget", return_value=source.budget), \
+                            patch.object(l, "LocatorSource", return_value=source), patch.object(s, "Channel") as channel, \
+                            patch.object(s, "peer_socket", return_value=fresh_peer), patch.object(s, "guard_parent", run_guard), \
+                            self.assertRaises(type(failure)) as caught:
+                        s.source_server(None, source.budget.deadline_ns, peer, supervisor_pid)
+                    self.assertIs(caught.exception, failure)
+                    channel.assert_not_called()
+                    expected_closes = {"recheck": 0, "acquire": 0, "mask-enter": 0, "first-close": 1, "partial-close": 4,
+                                       "signal-before-close": 26, "signal-with-close-error": 1}
+                    self.assertEqual(len(closes), expected_closes[fault])
+                    self.assertEqual(len(set(closes)), len(closes))
+                    self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()), initial_mask)
+                    self.assertEqual(deliveries, [signal.SIGINT] if signal_fault else [])
+                    if signal_fault:
+                        self.assertNotIn(signal.SIGINT, signal.sigpending())
+                    for fd in reused:
+                        os.fstat(fd)
+                    self.assertFalse(source.owned)
+                    self.assertEqual(source.budget.fds, 16)
+                    self.assertFalse(source.process_times)
+                finally:
+                    if old_handler is not None:
+                        signal.signal(signal.SIGINT, old_handler)
+                    for fd in reused:
+                        os.close(fd)
+                return
+            parent = run_guard(source, peer, supervisor_pid)
+            self.assertIs(parent, source.authenticated_parent_process)
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()), initial_mask)
+        self.assertEqual(len(after_recheck), 1)
+        original_final, original_fds, original_work = after_recheck[0]
+        self.assertEqual(rechecks[-links - 1:], [parent_pid, *range(supervisor_pid, parent_pid, -1)])
+        self.assertEqual(counters(), original_work)
+        parent_held = {parent.pidfd, parent.directory, parent.root, *parent.namespaces, source.process_times[parent][0]}
+        self.assertEqual(len(parent_held), 7)
+        retired = original_final - original_owned - parent_held
+        self.assertEqual(len(retired), 9 if links == 1 else 2 + 8 * links)
+        self.assertEqual(source.owned, original_final if keep else original_owned | parent_held)
+        self.assertEqual(source.budget.fds, original_fds - (0 if keep else len(retired)))
+        self.assertEqual(source.budget.fds - len(source.owned), 16 + (provider is not None))
+        if not keep:
+            self.assertEqual(set(closes), retired)
+            self.assertEqual(set(source.process_times), {parent})
+            # Retired slots become usable while parent time custody remains live.
+            with tempfile.TemporaryFile() as replacement:
+                self.assertIn(replacement.fileno(), retired)
+                source.check_process(parent)
+                time_link = tree.proc / str(parent_pid) / "ns/time"
+                time_link.unlink()
+                time_link.symlink_to(tree.ns / "sibling")
+                with self.assertRaises(b.Refusal):
+                    source.check_process(parent)
+                time_link.unlink()
+                time_link.symlink_to(tree.ns / "time")
+                source.check_process(parent)
+        return original_work
+
+    def test_completed_startup_scope_across_direct_and_packaged_routes(self):
+        from test_native_pids_locator import LocatorTests
+
+        for links, provider in ((1, None), (2, None), (3, "/usr/bin/sudo.ws"),
+                                (3, "/usr/lib/cargo/bin/sudo")):
+            with self.subTest(links=links, provider=provider):
+                LocatorTests().run_tree(True, lambda tree: self.ancestry(tree, links=links, provider=provider))
+
+    def test_startup_scope_cancellation_and_uncertain_close_stop_before_handoff(self):
+        from test_native_pids_locator import LocatorTests
+
+        for fault in ("acquire", "recheck", "mask-enter", "first-close", "partial-close"):
+            with self.subTest(fault=fault):
+                LocatorTests().run_tree(True, lambda tree: self.ancestry(tree, fault=fault))
+
+    def test_real_sigint_at_disown_defers_until_close_and_preserves_a_close_error(self):
+        from test_native_pids_locator import LocatorTests
+
+        original = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        try:
+            # Include an unrelated blocked signal to detect a blanket unblock.
+            mask = (original | {signal.SIGUSR1}) - {signal.SIGINT}
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            for fault in ("signal-before-close", "signal-with-close-error"):
+                with self.subTest(fault=fault):
+                    LocatorTests().run_tree(True, lambda tree: self.ancestry(tree, fault=fault))
+                    self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()), mask)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, original)
+
+    def test_startup_retirement_preserves_a_caller_blocked_sigint(self):
+        from test_native_pids_locator import LocatorTests
+
+        original = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        try:
+            signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT,))
+            LocatorTests().run_tree(True, self.ancestry)
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()), original | {signal.SIGINT})
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, original)
+
+    def runtime_tree(self, *, keep):
+        def before_capture(tree):
+            self.ancestry(tree, keep=keep)
+            # Real Channel reserves three live slots before capture custody.
+            stream, caller = socket.socketpair()
+            with stream, caller:
+                s.Channel(stream, tree.source.budget, tree.pipe[0])
+
+        def operation(tree, session, channel, request, calls):
+            hierarchy = tree.cg
+            tree.cg = hierarchy / "outer.slice"
+            tree.make_group(tree.cg, 2048, [])
+            (hierarchy / "owned").rename(tree.cg / "owned")
+            outer = tree.cg / "owned"
+            tree.make_group(outer / "init.scope", "max", [100])
+            for name in ("cgroup.procs", "cgroup.threads"):
+                (outer / name).write_text("")
+            prefix = "outer.slice/owned/"
+            (tree.proc / "100/cgroup").write_text(f"0::/{prefix}init.scope\n")
+            (tree.proc / "100/mountinfo").write_text((tree.proc / "100/mountinfo").read_text().replace(
+                " /owned ", " /outer.slice/owned "))
+            daemon_namespace = tree.proc / "110/ns/pid"
+            daemon_namespace.unlink()
+            daemon_namespace.symlink_to(tree.ns / "outer")
+            status = tree.proc / "110/status"
+            status.write_text(status.read_text().replace("110 2 1", "110 2"))
+            branch = outer
+            for name in ("user.slice", "user-1000.slice", "user@1000.service", "user.slice"):
+                branch /= name
+                tree.make_group(branch, 168 if name == "user-1000.slice" else "max", [])
+            service = branch.parent / "app.slice"
+            tree.make_group(service, "max", [])
+            daemon = service / "docker.service"
+            tree.make_group(daemon, "max", [110])
+            (service / "pids.current").write_text("1\n")
+            (tree.proc / "110/cgroup").write_text(f"0::/{daemon.relative_to(hierarchy)}\n")
+            above = (branch, *list(branch.parents)[:5])
+            leaves = {slot: branch / f"docker-{cid}.scope" for slot, cid in tree.ids.items()}
+            for index, slot in enumerate(l.ORDER):
+                pid = 200 + index
+                leaf = leaves[slot]
+                (outer / slot).rename(leaf)
+                tree.parents[str(tree.ns / slot)] = "outer"
+                (tree.proc / str(pid) / "cgroup").write_text(f"0::/{leaf.relative_to(hierarchy)}\n")
+                status = tree.proc / str(pid) / "status"
+                status.write_text(status.read_text().replace(f" {500 + index} ", " "))
+            tree.distinct_worker_time_domains()
+            source = tree.source
+            original_group = source.group
+            groups = []
+
+            def group(process, *args, **kwargs):
+                if 200 <= process.pid <= 205:
+                    groups.append(source.budget.fds)
+                return original_group(process, *args, **kwargs)
+
+            def magic(fd, observer=None):
+                path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+                return b.CGROUP_MAGIC if path.is_relative_to(hierarchy) else b.PROC_MAGIC
+
+            sequence = 1
+
+            def call(op, **fields):
+                nonlocal sequence
+                sequence += 1
+                return session.handle({"version": 1, "sequence": sequence, "op": op, **fields}, channel)
+
+            with patch.object(b, "fs_magic", side_effect=magic), patch.object(source, "group", group):
+                self.assertEqual(session.handle(request, channel)["status"], "pending")
+                self.assertEqual(call("ConfirmRuntime")["status"], "confirmed")
+                self.assertEqual(source.budget.fds, 102 if keep else 76)
+                if keep:
+                    guards = []
+                    original_require = b.startup_require
+
+                    def observe_require(site, condition):
+                        if not condition:
+                            guards.append((site, source.budget.fds))
+                        original_require(site, condition)
+
+                    with patch.object(b, "startup_require", observe_require), patch.object(l.os, "write") as output, \
+                            self.assertRaises(b.Refusal):
+                        call("LocateBatch", slots=tree.ids)
+                    self.assertEqual(guards, [("budget_fds", 257)])
+                    output.assert_called_once_with(2, b"DOCKERLENS_NATIVE_PIDS_LOCATE: stage=membership "
+                        b"category=BoundaryRefusal r=5 c=group\n")
+                    self.assertEqual(groups, [162, 191, 204, 217, 230, 243])
+                    self.assertEqual(source.budget.peak_fds, 257)
+                    self.assertEqual(calls, [(1, 4096)] + [(1, 32768)] * 6)
+                    self.assertTrue(session.failed)
+                    self.assertTrue(session.runtime.failed)
+                    self.assertFalse(session.runtime.bound)
+                    source.close()
+                    self.assertFalse(source.owned)
+                    return
+                self.assertEqual(call("LocateBatch", slots=tree.ids)["status"], "ok")
+                self.assertEqual(groups, [136, 165, 178, 191, 204, 217])
+                self.assertEqual(source.budget.peak_fds, 237)
+                for index, slot in enumerate(l.ORDER):
+                    leaf = leaves[slot]
+                    original = 200 + index
+                    finite16 = slot.endswith("16")
+                    active = 16 if finite16 else 33
+                    phases = ("before", "at_limit", "after_failure" if finite16 else "control", "after_release")
+                    for phase_index, phase in enumerate(phases):
+                        count = active if phase_index in (1, 2) else 1
+                        members = [original, *range(1000 + index * 100, 1000 + index * 100 + count - 1)]
+                        for rank, pid in enumerate(members[1:], 2):
+                            if not (tree.proc / str(pid)).exists():
+                                tree.make_process(pid, slot, (pid, pid + 5000, rank), str(leaf.relative_to(hierarchy)), 1000)
+                        for name in ("cgroup.threads", "cgroup.procs"):
+                            (leaf / name).write_text("".join(f"{pid}\n" for pid in members))
+                        (leaf / "pids.current").write_text(f"{count}\n")
+                        for scope in above:
+                            others = 5 + int(scope in daemon.parents) + int(scope in (outer, tree.cg))
+                            (scope / "pids.current").write_text(f"{count + others}\n")
+                        (tree.proc / "loadavg").write_text(f"0.00 0.00 0.00 1/{999 + count} 200\n")
+                        if phase == "after_failure":
+                            (leaf / "pids.events.local").write_text("max 1\n")
+                            for scope in (leaf, *above, hierarchy):
+                                event = int((scope / "pids.events").read_text().split()[1])
+                                (scope / "pids.events").write_text(f"max {event + 1}\n")
+                        sample = call("Sample", slot=slot, phase=phase)["sample"]
+                        self.assertEqual(sample["current"], count)
+                        self.assertEqual(sample["task_namespace_ids"][0], [original, [original, 70 + index, 1],
+                                                                           [original, 70 + index, 1]])
+                        self.assertEqual(sample["attribution"]["outer_index"], 5)
+                        self.assertTrue(sample["attribution"]["complete_chain"])
+                        self.assertEqual(sample["attribution"]["controllers"][0]["events_local_max"],
+                                         int(finite16 and phase_index >= 2))
+                self.assertEqual(call("RecheckBatch")["status"], "ok")
+                self.assertEqual(call("SealMeasurements")["status"], "sealed")
+                self.assertEqual(len(source.owned), len(session.runtime.retained))
+                for index, slot in enumerate(l.ORDER):
+                    shutil.rmtree(leaves[slot])
+                    shutil.rmtree(tree.proc / str(200 + index))
+                final = call("OuterFinalize")
+                self.assertEqual(final["status"], "finalized")
+                self.assertEqual(calls, [(1, 4096)] + [(1, 32768)] * 24)
+                self.assertEqual(final["source_ledger"]["fds"]["source_owned_remaining"], 0)
+                self.assertEqual(source.budget.fds, 19)
+                self.assertTrue(source.budget.cleanup_only)
+                print(f"startup_lifetime_source_ledger={json.dumps(final['source_ledger'], sort_keys=True)}")
+
+        RootFactoryTests().run_factory(operation, before_capture=before_capture)
+
+    def test_stock_startup_custody_refuses_at_sixth_membership_group(self):
+        self.runtime_tree(keep=True)
+
+    def test_retired_startup_custody_preserves_all_six_roles_and_final_proof(self):
+        self.runtime_tree(keep=False)
+
+
 class HeldAncestryFixture:
     """Independent inert kernel model for the guard, not a source authority."""
 
@@ -1486,6 +1906,7 @@ class HeldAncestryFixture:
     def __init__(self, ancestor_uid=None, peer_uid=UID, links=None):
         self.peer_uid = peer_uid
         self.log = []
+        self.owned = set()  # This guard-predicate model does not own real handles.
         self.proc, self.reader_cgroup_namespace = self.PROC, self.CGROUP
         self.reader_time_namespace = self.TIME
         self.ppids = dict(links or {self.SUPERVISOR: self.SUDO, self.SUDO: self.PEER})

@@ -56,6 +56,118 @@ EXPECTED_CALLS = [
 
 
 class RuntimeCohortWiringTests(unittest.TestCase):
+    def lifecycle_fn(self, source, name):
+        # These module-level items have a column-zero closing brace after rustfmt.
+        matches = re.findall(rf"^fn {name}\(.*?\{{(.*?)^\}}$", source, re.M | re.S)
+        self.assertEqual(len(matches), 1, name)
+        return matches[0]
+
+    def assert_lifecycle_cleanup_contract(self, lifecycle):
+        def compact(source):
+            return re.sub(r"\s+", "", source)
+
+        def body(name):
+            return self.lifecycle_fn(lifecycle, name)
+
+        # Follow the same legacy entry points as both runtime owners. Only the
+        # removal list may omit a verified closed prefix, never either census.
+        for name, expected in {
+            "cleanup": "cleanup_with_phase(run).0",
+            "cleanup_with_phase": "cleanup_range(run, 0..run.names.len())",
+            "cleanup_range": "cleanup_range_after_removals(run, indices, 0)",
+            "cleanup_range_after_removals":
+                "cleanup_range_with_retirements(run, indices, |index| index < closed_prefix, None, |_| {})",
+            "cleanup_disposition": """
+                if verified { CleanupDisposition::VerifiedAbsent }
+                else { CleanupDisposition::OuterTeardownRequired }
+            """,
+            "removal_owned": 'owned(run, value, index, id) && image.is_none_or(|image| value["Image"] == image)',
+            "lifecycle_cleanup_slots": """
+                let census: Vec<_> = indices.filter(|index| attempted[*index]).collect();
+                let removals = census.iter().copied().filter(|index| !removed(*index)).collect();
+                (removals, census)
+            """,
+            "lifecycle_cleanup_plan": """
+                let (removals, census) = lifecycle_cleanup_slots(attempted, indices, removed);
+                let mut plan: Vec<_> = removals.into_iter().map(LifecycleCleanupStep::Remove).collect();
+                for _ in 0..2 {
+                    plan.push(LifecycleCleanupStep::RoundStart);
+                    plan.extend(census.iter().copied().map(LifecycleCleanupStep::Verify));
+                    plan.push(LifecycleCleanupStep::RoundFinish);
+                }
+                plan.into_iter()
+            """,
+        }.items():
+            self.assertEqual(compact(body(name)), compact(expected), name)
+
+        execute = body("cleanup_range_with_retirements")
+        self.assertIn("for step in lifecycle_cleanup_plan(&run.attempted, indices, removed) {", execute)
+        self.assertIn(compact("""
+            LifecycleCleanupStep::Remove(index) => {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)
+                })).unwrap_or(false)
+            }
+        """), compact(execute))
+        verify_arm = "LifecycleCleanupStep::Verify(index) => {"
+        self.assertIn(verify_arm, execute)
+        verify = execute.split(verify_arm, 1)[1]
+        self.assertIn(compact("""
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                phase.set(CleanupPhase::ReadbackIdAbsence);
+                run.ids[index].as_ref().is_some_and(|id| {
+                    let name = &run.names[index];
+                    let before = run.bytes.get();
+                    let id_status = run.inspect(id, true).0;
+                    let after_id = run.bytes.get();
+                    if id_status != 404 { return false; }
+                    phase.set(CleanupPhase::ReadbackNameAbsence);
+                    let name_status = run.inspect(name, true).0;
+                    if name_status != 404 { return false; }
+        """), compact(verify))
+        self.assertTrue(compact(verify).endswith(compact("""
+            true
+                })
+            })).unwrap_or(false)
+        }};
+        record(run, result);
+        if strict_image.is_some() && !result {
+            return (CleanupDisposition::OuterTeardownRequired, Some(phase.get()));
+        }}
+        (cleanup_disposition(verified), first_unverified)
+        """)))
+        self.assertIn(compact("""
+            verified &= step_verified;
+            if !step_verified { first_unverified.get_or_insert(phase.get()); }
+        """), compact(execute))
+        self.assertNotIn("run.cleaned=true", compact(execute))
+        self.assertIn("LifecycleRemovalRequest::Inspect(key) => run.inspect(key, true)",
+                      body("remove_lifecycle_container"))
+        self.assertIn(compact("""
+            LifecycleRemovalRequest::Delete(id) => run.api(
+                "DELETE", &format!("/v{}/containers/{id}?force=1", run.api), None, true,
+            ),
+        """), compact(body("remove_lifecycle_container")))
+        remove = body("remove_lifecycle_container_using")
+        self.assertEqual(re.findall(r"\|\| request\(run, LifecycleRemovalRequest::(\w+)\(([^)]+)\)\)", remove),
+                         [("Inspect", "&run.names[index]"), ("Inspect", "&id"), ("Delete", "&id"),
+                          ("Inspect", "&id"), ("Inspect", "&run.names[index]")])
+        self.assertIn("return !measured && run.ids[index].is_some();", remove)
+        removal_guards = (
+            "if status != 200 { return false; }",
+            "if !removal_owned(run, &value, index, run.ids[index].as_deref(), strict_image) { return false; }",
+            "if id == outer_id()",
+            "run.ids[index] = Some(id.clone());",
+            "if status != 200 || !removal_owned(run, &immediate, index, Some(&id), strict_image) { return false; }",
+            "|| request(run, LifecycleRemovalRequest::Delete(&id)), observe, ).0 != 204 { return false; }",
+            "|| request(run, LifecycleRemovalRequest::Inspect(&id)), observe, ).0 != 404 { return false; }",
+            "|| request(run, LifecycleRemovalRequest::Inspect(&run.names[index])), observe, ).0 != 404 { return false; }",
+        )
+        removal = compact(remove)
+        positions = [removal.find(compact(guard)) for guard in removal_guards]
+        self.assertNotIn(-1, positions, (removal_guards, positions))
+        self.assertEqual(positions, sorted(positions))
+
     def wrapper(self, child, output=SUCCESS, status=0, listing=None):
         target, name, module = child
         selected = f"native_health_metadata_tests::lifecycle::{module}::{name}"
@@ -196,29 +308,40 @@ sys.exit(int(os.environ["STATUS"]))
         lifecycle = (ROOT / "src/native_lifecycle_tests.rs").read_text()
         self.assertIn('#[path = "native_runtime_filesystem_tests.rs"]\nmod runtime_filesystem;', lifecycle)
         self.assertIn('#[path = "native_tmpfs_effect_tests.rs"]\nmod tmpfs_effect;', lifecycle)
-        cleanup = lifecycle.split('fn cleanup(run:', 1)[1].split('fn create(', 1)[0]
-        self.assertIn('cleanup_range(run, 0..run.names.len())', cleanup)
-        self.assertEqual(cleanup.count('indices.clone()'), 2)
-        self.assertIn('for _ in 0..2', cleanup)
-        self.assertNotIn('run.cleaned = true', cleanup)
-        snapshot = lifecycle.split('fn image_snapshot(', 1)[1].split('fn utc_ns(', 1)[0]
-        self.assertIn('false,', snapshot)
+        self.assert_lifecycle_cleanup_contract(lifecycle)
+        snapshot = self.lifecycle_fn(lifecycle, "image_snapshot")
+        self.assertRegex(snapshot, r'run\.api\(\s*"GET",\s*&format!\("/v\{\}/images/\{\}/json", run\.api, run\.base\),'
+                                   r'\s*None,\s*false,')
         self.assertNotIn('true,', snapshot)
-        self.assertEqual(8 * (5 + 2 * 2), 72)
-        for file, fact_start in (("native_runtime_filesystem_tests.rs", "facts.capabilities ="),
-                                 ("native_tmpfs_effect_tests.rs", "fn tmpfs_capabilities(")):
+        self.assertIn("outer_context_observation(run, false).0",
+                      self.lifecycle_fn(lifecycle, "outer_context"))
+        for file, fact_start, per_slot, terminal in (
+            ("native_runtime_filesystem_tests.rs", "facts.capabilities =", "REMOVE_AND_VERIFY_CALLS", "TERMINAL_CALLS"),
+            ("native_tmpfs_effect_tests.rs", "fn tmpfs_capabilities(", "CLEANUP_CALLS_PER_SLOT",
+             "SLOTS * CLEANUP_CALLS_PER_SLOT"),
+        ):
             source = (ROOT / "src" / file).read_text()
+            self.assertIn(f"const {per_slot}: usize = {5 + 2 * 2};", source)
             self.assertIn('run.ids = vec![None; SLOTS]', source)
             self.assertIn('run.attempted = vec![false; SLOTS]', source)
             facts = source.split(fact_start, 1)[1].split('.collect()', 1)[0]
             self.assertIn('Command', re.findall(r'Capability::(\w+)', facts))
             self.assertIn('ImageCommand::Exec', source)
-            self.assertIn('terminal_cleanup(&mut run, &owner, disposition)', source)
-            self.assertIn('require_verified_result(result, disposition)', source)
             self.assertNotIn('run.cleanup()', source)
             self.assertNotIn('run.image_for(', source)
-            self.assertIn('assert_eq!(image_snapshot(&run),', source)
-            self.assertIn('assert_eq!(outer_context(&run), outer)', source)
+            post_cleanup = (
+                '|| cleanup(&mut run)',
+                'terminal_cleanup(&mut run, &owner, disposition)',
+                'require_verified_result(result, disposition)',
+                'run.begin_borrowed_final(',
+                f'assert_eq!(cleanup_calls, {terminal});',
+                'let final_calls_at = run.calls.get();',
+                'assert_eq!(image_snapshot(&run),',
+                'assert_eq!(outer_context(&run), outer)',
+                'run.calls.get() - final_calls_at,\n        2 + backend.snapshot_extra_calls()',
+            )
+            positions = [source.index(step) for step in post_cleanup]
+            self.assertEqual(positions, sorted(positions))
         runtime = (ROOT / "src/native_runtime_filesystem_tests.rs").read_text()
         serial = runtime.split('for index in 0..SLOTS {', 1)[1].split('assert_eq!(reserved.0,', 1)[0]
         ordered = (
@@ -237,6 +360,31 @@ sys.exit(int(os.environ["STATUS"]))
         uncertain, verified = final.split('} else {', 1)
         self.assertEqual(uncertain.strip(), 'CleanupDisposition::OuterTeardownRequired')
         self.assertIn('cleanup(&mut run)', verified)
+
+    def test_legacy_cleanup_contract_rejects_plan_and_executor_regressions(self):
+        lifecycle = (ROOT / "src/native_lifecycle_tests.rs").read_text()
+        for old, new in (
+            ("cleanup_range_after_removals(run, indices, 0)", "cleanup_range_after_removals(run, indices, 1)"),
+            ("|index| attempted[*index]", "|index| attempted[*index] && !removed(*index)"),
+            (".filter(|index| !removed(*index))", ".filter(|_| true)"),
+            ("for _ in 0..2 {\n        plan.push", "for _ in 0..1 {\n        plan.push"),
+            ("census.iter().copied().map(LifecycleCleanupStep::Verify)",
+             "census.iter().copied().take(1).map(LifecycleCleanupStep::Verify)"),
+            ("let mut plan: Vec<_> = removals", "let mut plan: Vec<_> = census.clone()"),
+            ("remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)", "true"),
+            ("let id_status = run.inspect(id, true).0;", "let id_status = run.inspect(name, true).0;"),
+            ("let name_status = run.inspect(name, true).0;", "let name_status = 404;"),
+            ("if strict_image.is_some() && !result {", "if !result {"),
+            ("first_unverified.get_or_insert(phase.get());", "first_unverified = Some(phase.get());"),
+            ("|| request(run, LifecycleRemovalRequest::Delete(&id))",
+             "|| request(run, LifecycleRemovalRequest::Delete(&run.names[index]))"),
+            ("|| request(run, LifecycleRemovalRequest::Delete(&id)),\n        observe,\n    )\n    .0 != 204",
+             "|| request(run, LifecycleRemovalRequest::Delete(&id)),\n        observe,\n    )\n    .0 != 200"),
+        ):
+            with self.subTest(mutation=old):
+                self.assertEqual(lifecycle.count(old), 1)
+                with self.assertRaises(AssertionError):
+                    self.assert_lifecycle_cleanup_contract(lifecycle.replace(old, new))
 
     def test_tmpfs_retires_each_completed_fixture_before_the_next_create(self):
         source = (ROOT / "src/native_tmpfs_effect_tests.rs").read_text()

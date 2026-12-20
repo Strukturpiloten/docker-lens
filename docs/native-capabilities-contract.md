@@ -9,6 +9,43 @@ adds the final logging scope without changing the capability behavior below.
 This is test-only, non-admitting source preparation. Fresh native qualification,
 whole-lane time/output fit, independent review and final complete gates remain due.
 
+## Private v2 evaluation
+
+[ADR 0068](decisions/0068-named-capabilities-private-retirement.md) describes
+the candidate private schedule. After slot 6 running-after, slots 1–4 retire in
+order before any slot 7 operation. Slots 0, 5 and 6 remain until terminal
+cleanup. All role effects, attempts and full IDs remain bound, and both terminal
+absence rounds cover every attempted slot. Uncertain retirement prevents further
+work and retains first-failure and bound outer handoff. The unchanged evidence
+compares observations within each role and retained reports across roles. It adds
+no cross-role liveness claim.
+
+The private `named-capabilities-v2.json` uses schema 2 and contract
+`named-capabilities-v2`. The strict reader runs before logging32 and the emitter
+independently rereads it and requires the exact three-key non-admitting result.
+The original `named-capabilities-v1` raw witness header and public raw outcome
+remain unchanged. Each witness has exactly 16 rows and one final literal LF.
+CR and alternate line separators are refused. Lowercase 12-hex observed prefixes of all eleven
+full IDs, including retired IDs, are pairwise distinct. Each observe capture
+must cover the UTF-8 byte length of its exact retained witness, and aggregate
+small captures must cover the sum of those lengths. Existing absolute timestamp
+acceptance, phase markers, privileges and output caps stay unchanged.
+
+The successful ledger charges 20 Work retirement calls and 79 terminal calls.
+Both terminal absence rounds include all eleven IDs. One monotonic origin binds
+actual deltas and chronology. At the full inherited deadline, borrowed-owner
+phases allocate up to 112 seconds for Work, 46 for terminal cleanup and 22 for final work after verified
+terminal charges. One deadline applies and an earlier inherited deadline wins.
+Ordinary elapsed is total elapsed minus that same terminal interval, counted
+once. Original limits remain 134 seconds ordinary, 46 cleanup and 180 overall.
+The final allocation differs from the earlier post-cleanup ordinary launch limit and tightens pre-cleanup time. Actual fit and fresh exact-candidate
+four-profile qualification remain pending.
+
+## Historical v1 contract
+
+The following describes the original v1 schedule and accounting. The unchanged
+role, witness and causal semantics also apply to the private v2 experiment.
+
 ## Representable artifacts and independent CLI oracles
 
 The product permits only NET_BIND_SERVICE in CapAdd and SYS_ADMIN in CapDrop.

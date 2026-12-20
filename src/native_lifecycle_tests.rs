@@ -751,66 +751,7 @@ fn remove_container_with_phase(
     index: usize,
     phase: &Cell<CleanupPhase>,
 ) -> bool {
-    phase.set(CleanupPhase::LookupName);
-    if let Some(observation) = &run.nofile_command_observation {
-        observation
-            .active_lookup
-            .set(Some(NofileLookupFailure::BeforeCapture));
-    }
-    let (status, value) = run.inspect(&run.names[index], true);
-    if matches!(status, 200 | 404)
-        && let Some(observation) = &run.nofile_command_observation
-    {
-        observation.active_lookup.set(None);
-    }
-    if status == 404 {
-        return run.ids[index].is_some();
-    }
-    if status != 200 {
-        return false;
-    }
-    phase.set(CleanupPhase::NameOwnership);
-    if !owned(run, &value, index, run.ids[index].as_deref()) {
-        return false;
-    }
-    let id = value["Id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("owned cleanup ID"))
-        .to_owned();
-    if id == required("NATIVE_OUTER_CONTAINER_ID")
-        || run
-            .ids
-            .iter()
-            .enumerate()
-            .any(|(other, registered)| other != index && registered.as_deref() == Some(&id))
-    {
-        return false;
-    }
-    run.ids[index] = Some(id.clone());
-    phase.set(CleanupPhase::IdOwnership);
-    let (status, immediate) = run.inspect(&id, true);
-    if status != 200 || !owned(run, &immediate, index, Some(&id)) {
-        return false;
-    }
-    phase.set(CleanupPhase::Delete);
-    if run
-        .api(
-            "DELETE",
-            &format!("/v{}/containers/{id}?force=1", run.api),
-            None,
-            true,
-        )
-        .0
-        != 204
-    {
-        return false;
-    }
-    phase.set(CleanupPhase::PostDeleteIdAbsence);
-    if run.inspect(&id, true).0 != 404 {
-        return false;
-    }
-    phase.set(CleanupPhase::PostDeleteNameAbsence);
-    run.inspect(&run.names[index], true).0 == 404
+    remove_lifecycle_container(run, index, phase, None, &mut |_| {})
 }
 
 fn cleanup(run: &mut HealthRun) -> CleanupDisposition {
@@ -833,6 +774,34 @@ fn cleanup_range_after_removals(
     indices: std::ops::Range<usize>,
     closed_prefix: usize,
 ) -> (CleanupDisposition, Option<CleanupPhase>) {
+    cleanup_range_with_retirements(run, indices, |index| index < closed_prefix, None, |_| {})
+}
+
+fn lifecycle_cleanup_plan(
+    attempted: &[bool],
+    indices: std::ops::Range<usize>,
+    removed: impl Fn(usize) -> bool,
+) -> std::vec::IntoIter<LifecycleCleanupStep> {
+    let (removals, census) = lifecycle_cleanup_slots(attempted, indices, removed);
+    let mut plan: Vec<_> = removals
+        .into_iter()
+        .map(LifecycleCleanupStep::Remove)
+        .collect();
+    for _ in 0..2 {
+        plan.push(LifecycleCleanupStep::RoundStart);
+        plan.extend(census.iter().copied().map(LifecycleCleanupStep::Verify));
+        plan.push(LifecycleCleanupStep::RoundFinish);
+    }
+    plan.into_iter()
+}
+
+fn cleanup_range_with_retirements(
+    run: &mut HealthRun,
+    indices: std::ops::Range<usize>,
+    removed: impl Fn(usize) -> bool,
+    strict_image: Option<&str>,
+    mut observe: impl FnMut(LifecycleCleanupEvent<'_>),
+) -> (CleanupDisposition, Option<CleanupPhase>) {
     let phase = Cell::new(CleanupPhase::LookupName);
     let mut verified = true;
     let mut first_unverified = None;
@@ -851,31 +820,62 @@ fn cleanup_range_after_removals(
             first_unverified.get_or_insert(phase.get());
         }
     };
-    for index in indices.clone() {
-        if run.attempted[index] && index >= closed_prefix {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                remove_container_with_phase(run, index, &phase)
-            }))
-            .unwrap_or(false);
-            record(run, result);
-        }
-    }
-    for _ in 0..2 {
-        for index in indices.clone() {
-            if run.attempted[index] {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    for step in lifecycle_cleanup_plan(&run.attempted, indices, removed) {
+        let result = match step {
+            LifecycleCleanupStep::Remove(index) => {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)
+                }))
+                .unwrap_or(false)
+            }
+            LifecycleCleanupStep::RoundStart => {
+                if strict_image.is_some() {
+                    observe(LifecycleCleanupEvent::RoundStarted(Instant::now()));
+                }
+                continue;
+            }
+            LifecycleCleanupStep::RoundFinish => {
+                if strict_image.is_some() {
+                    observe(LifecycleCleanupEvent::RoundFinished(Instant::now()));
+                }
+                continue;
+            }
+            LifecycleCleanupStep::Verify(index) => {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     phase.set(CleanupPhase::ReadbackIdAbsence);
                     run.ids[index].as_ref().is_some_and(|id| {
-                        if run.inspect(id, true).0 != 404 {
+                        let name = &run.names[index];
+                        let before = run.bytes.get();
+                        let id_status = run.inspect(id, true).0;
+                        let after_id = run.bytes.get();
+                        if id_status != 404 {
                             return false;
                         }
                         phase.set(CleanupPhase::ReadbackNameAbsence);
-                        run.inspect(&run.names[index], true).0 == 404
+                        let name_status = run.inspect(name, true).0;
+                        if name_status != 404 {
+                            return false;
+                        }
+                        if strict_image.is_some() {
+                            observe(LifecycleCleanupEvent::Absence(
+                                index,
+                                id,
+                                name,
+                                id_status,
+                                name_status,
+                                after_id - before,
+                                run.bytes.get() - after_id,
+                            ));
+                        }
+                        true
                     })
                 }))
-                .unwrap_or(false);
-                record(run, result);
+                .unwrap_or(false)
             }
+        };
+        record(run, result);
+        if strict_image.is_some() && !result {
+            return (CleanupDisposition::OuterTeardownRequired, Some(phase.get()));
         }
     }
     (cleanup_disposition(verified), first_unverified)
@@ -1605,4 +1605,212 @@ fn lifecycle_timeouts_require_distinct_effects_and_nonoverlapping_windows() {
         value["State"][key] = invalid;
         assert!(!stopped(&value, 41));
     }
+}
+
+enum LifecycleCleanupEvent<'a> {
+    RemovalStarted(usize, Instant),
+    RemovalResponse(CleanupPhase, u16, &'a Value, usize),
+    RemovalFinished(Instant),
+    RoundStarted(Instant),
+    Absence(usize, &'a str, &'a str, u16, u16, usize, usize),
+    RoundFinished(Instant),
+}
+
+fn measured_cleanup_call(
+    run: &HealthRun,
+    phase: CleanupPhase,
+    call: impl FnOnce() -> (u16, Value),
+    observe: &mut impl FnMut(LifecycleCleanupEvent<'_>),
+) -> (u16, Value) {
+    let before = run.bytes.get();
+    let (status, value) = call();
+    observe(LifecycleCleanupEvent::RemovalResponse(
+        phase,
+        status,
+        &value,
+        run.bytes.get() - before,
+    ));
+    (status, value)
+}
+
+fn removal_owned(
+    run: &HealthRun,
+    value: &Value,
+    index: usize,
+    id: Option<&str>,
+    image: Option<&str>,
+) -> bool {
+    owned(run, value, index, id) && image.is_none_or(|image| value["Image"] == image)
+}
+
+fn remove_lifecycle_container(
+    run: &mut HealthRun,
+    index: usize,
+    phase: &Cell<CleanupPhase>,
+    strict_image: Option<&str>,
+    observe: &mut impl FnMut(LifecycleCleanupEvent<'_>),
+) -> bool {
+    remove_lifecycle_container_using(
+        run,
+        index,
+        phase,
+        strict_image,
+        observe,
+        || required("NATIVE_OUTER_CONTAINER_ID"),
+        |run, request| match request {
+            LifecycleRemovalRequest::Inspect(key) => run.inspect(key, true),
+            LifecycleRemovalRequest::Delete(id) => run.api(
+                "DELETE",
+                &format!("/v{}/containers/{id}?force=1", run.api),
+                None,
+                true,
+            ),
+        },
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LifecycleRemovalRequest<'a> {
+    Inspect(&'a str),
+    Delete(&'a str),
+}
+
+fn remove_lifecycle_container_using(
+    run: &mut HealthRun,
+    index: usize,
+    phase: &Cell<CleanupPhase>,
+    strict_image: Option<&str>,
+    observe: &mut impl FnMut(LifecycleCleanupEvent<'_>),
+    outer_id: impl FnOnce() -> String,
+    mut request: impl FnMut(&HealthRun, LifecycleRemovalRequest<'_>) -> (u16, Value),
+) -> bool {
+    let measured = strict_image.is_some();
+    let before = (run.calls.get(), run.bytes.get());
+    if measured {
+        if !run.attempted[index] || !run.ids[index].as_deref().is_some_and(identifier) {
+            return false;
+        }
+        observe(LifecycleCleanupEvent::RemovalStarted(index, Instant::now()));
+    }
+    phase.set(CleanupPhase::LookupName);
+    if let Some(observation) = &run.nofile_command_observation {
+        observation
+            .active_lookup
+            .set(Some(NofileLookupFailure::BeforeCapture));
+    }
+    let (status, value) = measured_cleanup_call(
+        run,
+        phase.get(),
+        || request(run, LifecycleRemovalRequest::Inspect(&run.names[index])),
+        observe,
+    );
+    if matches!(status, 200 | 404)
+        && let Some(observation) = &run.nofile_command_observation
+    {
+        observation.active_lookup.set(None);
+    }
+    if status == 404 {
+        return !measured && run.ids[index].is_some();
+    }
+    if status != 200 {
+        return false;
+    }
+    phase.set(CleanupPhase::NameOwnership);
+    if !removal_owned(run, &value, index, run.ids[index].as_deref(), strict_image) {
+        return false;
+    }
+    let id = value["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("owned cleanup ID"))
+        .to_owned();
+    if id == outer_id()
+        || run
+            .ids
+            .iter()
+            .enumerate()
+            .any(|(other, registered)| other != index && registered.as_deref() == Some(&id))
+    {
+        return false;
+    }
+    if !measured {
+        run.ids[index] = Some(id.clone());
+    }
+    phase.set(CleanupPhase::IdOwnership);
+    let (status, immediate) = measured_cleanup_call(
+        run,
+        phase.get(),
+        || request(run, LifecycleRemovalRequest::Inspect(&id)),
+        observe,
+    );
+    if status != 200 || !removal_owned(run, &immediate, index, Some(&id), strict_image) {
+        return false;
+    }
+    phase.set(CleanupPhase::Delete);
+    if measured_cleanup_call(
+        run,
+        phase.get(),
+        || request(run, LifecycleRemovalRequest::Delete(&id)),
+        observe,
+    )
+    .0 != 204
+    {
+        return false;
+    }
+    phase.set(CleanupPhase::PostDeleteIdAbsence);
+    if measured_cleanup_call(
+        run,
+        phase.get(),
+        || request(run, LifecycleRemovalRequest::Inspect(&id)),
+        observe,
+    )
+    .0 != 404
+    {
+        return false;
+    }
+    phase.set(CleanupPhase::PostDeleteNameAbsence);
+    if measured_cleanup_call(
+        run,
+        phase.get(),
+        || request(run, LifecycleRemovalRequest::Inspect(&run.names[index])),
+        observe,
+    )
+    .0 != 404
+    {
+        return false;
+    }
+    if measured {
+        if run.calls.get().checked_sub(before.0) != Some(5)
+            || !run
+                .bytes
+                .get()
+                .checked_sub(before.1)
+                .is_some_and(|bytes| (1..=5 * (8192 + 2048)).contains(&bytes))
+        {
+            return false;
+        }
+        observe(LifecycleCleanupEvent::RemovalFinished(Instant::now()));
+    }
+    true
+}
+
+fn lifecycle_cleanup_slots(
+    attempted: &[bool],
+    indices: std::ops::Range<usize>,
+    removed: impl Fn(usize) -> bool,
+) -> (Vec<usize>, Vec<usize>) {
+    let census: Vec<_> = indices.filter(|index| attempted[*index]).collect();
+    let removals = census
+        .iter()
+        .copied()
+        .filter(|index| !removed(*index))
+        .collect();
+    (removals, census)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LifecycleCleanupStep {
+    Remove(usize),
+    RoundStart,
+    Verify(usize),
+    RoundFinish,
 }

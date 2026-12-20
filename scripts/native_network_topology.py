@@ -468,7 +468,7 @@ def hold_original_owner():
         signal.pause()
 
 
-def preflight_refusal(phase):
+def preflight_refusal(phase, error=None, peer_refusal=None):
     """Best-effort closed projection; presentation cannot replace the refusal."""
     try:
         if type(phase) is not str or phase not in PREFLIGHT_PHASES:
@@ -477,11 +477,13 @@ def preflight_refusal(phase):
         if stream is None:
             return
         print(f"DOCKERLENS_NATIVE_HOST_NETWORK_PREFLIGHT: phase={phase} result=refused", file=stream, flush=True)
+        if phase == "peer_before" and peer_refusal is not None:
+            peer_refusal(error, stream)
     except BaseException:
         pass  # The original exception and hard owner remain authoritative.
 
 
-def preflight(run, candidate, peer_observer):
+def preflight(run, candidate, peer_observer, *, peer_refusal=None):
     from native_outer_diagnostic_capture import Cancelled, Cancellation, CaptureContext
     launched = False
     held = []
@@ -582,7 +584,7 @@ def preflight(run, candidate, peer_observer):
     except BaseException as error:
         if isinstance(error, _ReservationOverlap) and phase in {"addresses_parse", "routes_parse"}:
             phase = {"addresses_parse": "addresses_overlap", "routes_parse": "routes_overlap"}[phase]
-        preflight_refusal(phase)
+        preflight_refusal(phase, error, peer_refusal)
         if launched:
             hold_original_owner()
         raise

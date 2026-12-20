@@ -1,6 +1,9 @@
 # ADR 0064: Exercise independently authored kernel settings
 
-Status is test-source implementation for #30. Fresh four-lane
+Historical v2 decision for #30. [ADR 0067](0067-kernel-settings-seven-six-one.md)
+supersedes its capture and retirement schedule for private v3 source.
+
+Status was test-source implementation for #30. Fresh four-lane
 qualification and separately reviewed catalogue selection remain pending.
 
 The planner and neutral Service represent NoNewPrivileges and the supported

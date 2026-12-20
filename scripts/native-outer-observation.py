@@ -25,11 +25,14 @@ class Refused(ValueError):
     """Finite, value-free harness refusal."""
 
 
-GROUPS = frozenset({
-    "arguments", "input-json", "operation", "socket-metadata", "peer-connect",
+PEER_GROUPS = frozenset({
+    "socket-metadata", "peer-connect",
     "peer-credentials", "service-state", "systemd-peer", "process-identity",
     "process-uid", "process-executable", "process-root", "socket-aliases",
     "socket-listener", "listener-owner", "process-stability", "peer-close", "socket-stability",
+})
+GROUPS = PEER_GROUPS | frozenset({
+    "arguments", "input-json", "operation",
     "info-storage", "info-security", "info-version", "receipt-input",
     "receipt-versions", "receipt-destination", "receipt-publication",
 })
@@ -49,6 +52,13 @@ class GroupRefused(Refused):
 def need(value):
     if not value:
         raise Refused("outer runtime observation unavailable")
+
+
+def host_network_peer_refusal(error, stream):
+    if type(error) is GroupRefused and (type(error.group) is str and error.group in PEER_GROUPS
+                                        and type(error.category) is str and error.category in {"refused", "io"}):
+        print(f"DOCKERLENS_NATIVE_HOST_NETWORK_PEER_REFUSAL: group={error.group} category={error.category}",
+              file=stream, flush=True)
 
 
 def pairs(items):
@@ -117,7 +127,7 @@ def service_pid(raw):
 
 
 def listener_inode(raw):
-    """One listener grants authority; same-path accepted streams never do."""
+    """Select the sole listener inode from the bounded socket table."""
     need(type(raw) is bytes and 0 < len(raw) <= LIMIT)
     lines = raw.decode("ascii").splitlines()
     need(len(lines) <= 4096 and lines[0].split() == ["Num", "RefCount", "Protocol", "Flags", "Type", "St", "Inode", "Path"])
@@ -132,8 +142,11 @@ def listener_inode(raw):
         need(len(fields) == 8 and fields[7] in paths)
         need(re.fullmatch(r"(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{16}):", fields[0]) is not None
              and re.fullmatch(r"[0-9A-Fa-f]{8}", fields[1]) is not None
-             and fields[2] == "00000000" and fields[4] == "0001"
-             and re.fullmatch(r"[1-9][0-9]{0,19}", fields[6]) is not None
+             and fields[2] == "00000000" and fields[4] == "0001")
+        # A queued stream has no socket inode until accept attaches it.
+        if fields[3] == "00000000" and fields[5] == "02" and fields[6] == "0":
+            continue
+        need(re.fullmatch(r"[1-9][0-9]{0,19}", fields[6]) is not None
              and fields[6] not in seen)
         seen.add(fields[6])
         if fields[3] == "00010000":
@@ -580,7 +593,7 @@ def main(argv):
             # DockerLens native-conformance only: existing consumer closures do
             # not import or acquire this new fixed host-observation authority.
             from native_network_topology import encoded, preflight
-            print(encoded(preflight(*args, docker_peer)).decode(), end="")
+            print(encoded(preflight(*args, docker_peer, peer_refusal=host_network_peer_refusal)).decode(), end="")
         elif command == "prepare-data" and len(args) == 4:
             prepare_data(*args)
         elif command == "check-data" and len(args) == 4:

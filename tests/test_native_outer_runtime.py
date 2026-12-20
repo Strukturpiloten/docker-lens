@@ -231,6 +231,7 @@ class ObservationTests(unittest.TestCase):
         process_stat = b"123 (dockerd) S " + b"0 " * 18 + b"12345\n"
         unix = (b"Num       RefCount Protocol Flags    Type St Inode Path\n"
                 b"0000000000000000: 00000002 00000000 00010000 0001 01 456 /run/docker.sock\n"
+                b"0000000000000000: 00000003 00000000 00000000 0001 02   0 /run/docker.sock\n"
                 b"0000000000000000: 00000003 00000000 00000000 0001 03 789 /run/docker.sock\n")
         service = "MainPID=123\nActiveState=active\nSubState=running"
         paths = {"/proc/123/stat": process_stat, "/proc/123/comm": b"dockerd\n", "/proc/123/status": b"Uid:\t0\t0\t0\t0\n",
@@ -360,8 +361,55 @@ class ObservationTests(unittest.TestCase):
             with self.subTest(case=case), self.assertRaises(OBS.Refused):
                 OBS.listener_inode(header + rows)
 
+    def test_listener_selection_excludes_only_canonical_zero_inode_pending_streams(self):
+        header = b"Num       RefCount Protocol Flags    Type St Inode Path\n"
+        listener = b"0000000000000000: 00000002 00000000 00010000 0001 01 52816832 /run/docker.sock\n"
+        pending = b"0000000000000000: 00000003 00000000 00000000 0001 02     0 /run/docker.sock\n"
+        accepted = b"0000000000000000: 00000003 00000000 00000000 0001 03 52816836 /run/docker.sock\n"
+        pending_alias = pending.replace(b"/run/", b"/var/run/")
+        pending_foreign = pending.replace(b"/run/", b"/foreign/")
+        for rows in (pending + listener, listener + pending_alias, pending + listener + pending + accepted,
+                     pending_foreign + listener, accepted + listener):
+            with self.subTest(rows=rows):
+                self.assertEqual(OBS.listener_inode(header + rows), "52816832")
+        invalid = {
+            "pending-only": pending,
+            "foreign-listener": pending + listener.replace(b"/run/", b"/foreign/"),
+            "pending-and-accepted-only": pending + accepted,
+            "duplicate-listener": pending + listener + listener,
+            "aliased-listener": pending + listener + listener.replace(b"52816832 /run/", b"52816833 /var/run/"),
+            "duplicate-accepted": pending + listener + accepted + accepted,
+            "accepted-equals-listener": pending + listener + accepted.replace(b"52816836", b"52816832"),
+            "missing-inode": listener + pending.replace(b"     0", b""),
+            "extra-field": listener + pending.rstrip() + b" extra\n",
+        }
+        fields = pending.split()
+        for index, values in {
+            0: (b"invalid:",),
+            1: (b"invalid",),
+            2: (b"00000001",),
+            3: (b"00010000", b"00000001"),
+            4: (b"0002",),
+            5: (b"01", b"03", b"04"),
+            6: (b"00", b"+0", b"-0", b"52816832", b"52816836"),
+        }.items():
+            for value in values:
+                changed = fields.copy()
+                changed[index] = value
+                invalid[f"pending-field-{index}-{value!r}"] = listener + b" ".join(changed) + b"\n"
+        for case, rows in invalid.items():
+            with self.subTest(case=case), self.assertRaises(OBS.Refused):
+                OBS.listener_inode(header + rows)
+        table = header + listener + pending
+        for limit, filler in (("bytes", b" " * (OBS.LIMIT - len(table))), ("rows", b"\n" * (4096 - 3))):
+            with self.subTest(limit=limit):
+                bounded = table + filler
+                self.assertEqual(OBS.listener_inode(bounded), "52816832")
+                with self.assertRaises(OBS.Refused):
+                    OBS.listener_inode(bounded + filler[:1])
+
     @unittest.skipUnless(sys.platform == "linux", "Linux procfs socket observation")
-    def test_owned_unix_listener_and_accepted_stream_share_path_but_not_authority(self):
+    def test_owned_unix_listener_through_queue_and_accept(self):
         # A short private path avoids AF_UNIX's pathname limit even under a long gate TMPDIR.
         with tempfile.TemporaryDirectory(prefix="dl-unix-", dir="/tmp") as temporary, \
              socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, \
@@ -371,13 +419,15 @@ class ObservationTests(unittest.TestCase):
             client.settimeout(1)
             listener.bind(path)
             listener.listen(1)
-            client.connect(path)
-            accepted, _ = listener.accept()
-            with accepted:
-                accepted.settimeout(1)
+
+            def inventory():
                 rows = []
                 # Never retain or print unrelated inventory; bound both rows and line length.
-                with Path("/proc/self/net/unix").open("rb") as table:
+                try:
+                    table = Path("/proc/self/net/unix").open("rb")
+                except (FileNotFoundError, PermissionError):
+                    self.skipTest("Linux procfs Unix socket inventory is unavailable")
+                with table:
                     header = table.readline(4097)
                     self.assertLessEqual(len(header), 4096)
                     for _ in range(4096):
@@ -390,21 +440,32 @@ class ObservationTests(unittest.TestCase):
                             rows.append(fields)
                     else:
                         self.fail("bounded synthetic socket inventory exceeded")
-                self.assertEqual(len(rows), 2)
-                self.assertEqual({tuple(fields[2:6]) for fields in rows}, {
-                    (b"00000000", b"00010000", b"0001", b"01"),
-                    (b"00000000", b"00000000", b"0001", b"03"),
-                })
-                canonical = header + b"".join(b" ".join(fields[:7] + [b"/run/docker.sock"]) + b"\n" for fields in rows)
-                selected = OBS.listener_inode(canonical)
-                listener_link = os.readlink(f"/proc/self/fd/{listener.fileno()}")
-                accepted_link = os.readlink(f"/proc/self/fd/{accepted.fileno()}")
-                self.assertTrue(listener_link == f"socket:[{selected}]")
-                self.assertTrue(accepted_link != listener_link)
-                connected_only = header + b"".join(b" ".join(fields[:7] + [b"/run/docker.sock"]) + b"\n"
-                    for fields in rows if fields[3] == b"00000000")
-                with self.assertRaises(OBS.Refused):
-                    OBS.listener_inode(connected_only)
+                return header, rows
+
+            def replay(header, rows):
+                return header + b"".join(b" ".join(fields[:7] + [b"/run/docker.sock"]) + b"\n" for fields in rows)
+
+            def check_inventory(stream_fields=None):
+                header, rows = inventory()
+                self.assertCountEqual([tuple(fields[2:7]) for fields in rows],
+                                      [listener_fields] if stream_fields is None else [listener_fields, stream_fields])
+                self.assertEqual(OBS.listener_inode(replay(header, rows)), listener_inode.decode())
+                if stream_fields is not None:
+                    with self.assertRaises(OBS.Refused):
+                        OBS.listener_inode(replay(header, [fields for fields in rows if fields[3] == b"00000000"]))
+
+            listener_inode = str(os.fstat(listener.fileno()).st_ino).encode()
+            listener_fields = (b"00000000", b"00010000", b"0001", b"01", listener_inode)
+            check_inventory()
+            client.connect(path)
+            check_inventory((b"00000000", b"00000000", b"0001", b"02", b"0"))
+            accepted, _ = listener.accept()
+            with accepted:
+                accepted_inode = str(os.fstat(accepted.fileno()).st_ino).encode()
+                self.assertNotEqual(accepted_inode, listener_inode)
+                check_inventory((b"00000000", b"00000000", b"0001", b"03", accepted_inode))
+        self.assertEqual([stream.fileno() for stream in (listener, client, accepted)], [-1, -1, -1])
+        self.assertFalse(Path(temporary).exists())
 
     def test_identity_normalization_requires_exact_id_name_owner_and_handles_docker_slash(self):
         value = {"Id": "a" * 64, "Name": "/owned", "Config": {"Labels": {"io.dockerlens.native-run": "run"}}}

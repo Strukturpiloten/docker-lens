@@ -65,10 +65,10 @@ class NofileWiringTests(OrderedCaseTest):
         return source[start:end] + "\n"
 
     @staticmethod
-    def cleanup_phase_source(include_steps=False):
+    def cleanup_phase_source():
         source = (ROOT / "src/native_lifecycle_tests.rs").read_text()
         start = source.index("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum CleanupPhase")
-        end = source.index("fn create(" if include_steps else "fn remove_container(", start)
+        end = source.index("fn remove_container(", start)
         return source[start:end]
 
     def test_actual_default_capture_libtest_preserves_marker_record_and_cleanup_order(self):
@@ -294,7 +294,7 @@ exit 1
         self.assertIn('export NATIVE_NOFILE_PROOF_PATH="$run_dir/nofile-v1.json"', source)
         self.assertIn('export NATIVE_NOFILE_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA', source)
 
-    def tail(self, lane, backend, *, failure="", evidence=False, profile=False, proof_mutate=None, device_mutate=None, memory_mutate=None, capabilities_mutate=None, logging_mutate=None):
+    def tail(self, lane, backend, *, failure="", evidence=False, profile=False, proof_mutate=None, device_mutate=None, memory_mutate=None, capabilities_mutate=None, capabilities_missing=False, logging_mutate=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             root.chmod(0o700)
@@ -321,9 +321,10 @@ exit 1
             logging_path = root / "logging-v2.json"
             logging_path.write_text(json.dumps(logging, separators=(",", ":")))
             logging_path.chmod(0o600)
-            cap_path = root / "named-capabilities-v1.json"
-            cap_path.write_text(json.dumps(capabilities))
-            cap_path.chmod(0o600)
+            if not capabilities_missing:
+                cap_path = root / "named-capabilities-v2.json"
+                cap_path.write_text(json.dumps(capabilities))
+                cap_path.chmod(0o600)
             memory_path = root / "memory-limits-v1.json"
             memory_path.write_text(json.dumps(memory))
             memory_path.chmod(0o600)
@@ -794,38 +795,95 @@ fn main() {
 
     def test_actual_inner_cleanup_latches_first_phase_and_keeps_readbacks(self):
         lifecycle = (ROOT / "src/native_lifecycle_tests.rs").read_text()
-        disposition = lifecycle[lifecycle.index("fn cleanup_disposition("):lifecycle.index("fn terminal_cleanup(")]
-        simulation = r'''use std::{cell::{Cell, RefCell}, collections::VecDeque, ops::Index};
+        health = (ROOT / "src/native_health_metadata_tests.rs").read_text()
 
-#[derive(Debug, PartialEq)]
-enum CleanupDisposition { VerifiedAbsent, OuterTeardownRequired }
+        def declaration(source, prefix):
+            start = re.search(rf"(?m)^(?:#\[derive\([^\n]*\)\]\n)?{re.escape(prefix)}", source)
+            self.assertIsNotNone(start, prefix)
+            return source[start.start():source.index("\n}\n", start.end()) + len("\n}\n")]
+
+        # These production items can move independently of the source-derived
+        # diagnostic coordinates. Pull each complete declaration with its derive.
+        cleanup = self.cleanup_phase_source() + "".join(declaration(lifecycle, prefix) for prefix in (
+            "enum CleanupDisposition {", "fn cleanup_disposition(", "fn owned(",
+            "enum LifecycleCleanupEvent<", "fn measured_cleanup_call(", "fn removal_owned(",
+            "fn remove_lifecycle_container(", "enum LifecycleRemovalRequest<",
+            "fn remove_lifecycle_container_using(", "fn cleanup_with_phase(", "fn cleanup_range(",
+            "fn cleanup_range_after_removals(", "fn lifecycle_cleanup_slots(",
+            "enum LifecycleCleanupStep {", "fn lifecycle_cleanup_plan(", "fn cleanup_range_with_retirements(",
+        ))
+        cleanup += declaration(health, "fn identifier(") + declaration(health, "enum NofileLookupFailure {")
+        cleanup += re.search(r"(?m)^const OWNER: [^\n]+$", health)[0] + "\n"
+        simulation = r'''use std::{cell::{Cell, RefCell}, collections::VecDeque, ops::Index, time::Instant};
+
 #[derive(Clone, Copy)]
 enum Reply { Status(u16), OtherOwner, Panic }
 use Reply::{Status, OtherOwner, Panic};
 
-const ID: &str = "inert-bound-identity";
-struct Value { owned: bool }
+const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const IMAGE: &str = "inert-fixture";
+const RUN: &str = "inert-run";
+
+enum Value {
+    Object(Vec<(&'static str, Value)>),
+    Text(String),
+    Null,
+}
+static MISSING: Value = Value::Null;
 impl Value {
-    fn as_str(&self) -> Option<&str> { Some(ID) }
+    fn as_str(&self) -> Option<&str> {
+        match self { Self::Text(value) => Some(value), _ => None }
+    }
+    fn as_bool(&self) -> Option<bool> { None }
 }
 impl Index<&str> for Value {
     type Output = Self;
     fn index(&self, key: &str) -> &Self {
-        assert_eq!(key, "Id");
-        self
+        if let Self::Object(fields) = self {
+            if let Some((_, value)) = fields.iter().find(|(name, _)| *name == key) {
+                return value;
+            }
+        }
+        &MISSING
     }
 }
-fn owned(_: &HealthRun, value: &Value, _: usize, id: Option<&str>) -> bool {
-    assert_eq!(id, Some(ID));
-    value.owned
+impl PartialEq<&str> for Value {
+    fn eq(&self, other: &&str) -> bool { self.as_str() == Some(*other) }
+}
+impl PartialEq<String> for Value {
+    fn eq(&self, other: &String) -> bool { self.as_str() == Some(other.as_str()) }
+}
+fn inspect_reply(key: &str, owner: &str) -> Value {
+    use Value::{Object, Text};
+    let (id, name) = match key {
+        ID | "name" => (ID, "/name"),
+        NEXT | "next" => (NEXT, "/next"),
+        _ => panic!("unexpected inspect identity"),
+    };
+    Object(vec![
+        ("Id", Text(id.into())),
+        ("Name", Text(name.into())),
+        ("Config", Object(vec![
+            ("Image", Text(IMAGE.into())),
+            ("Labels", Object(vec![(OWNER, Text(owner.into()))])),
+        ])),
+    ])
+}
+mod supplementary_diagnostic {
+    pub(super) struct InspectState<'a> {
+        pub status: Option<&'a str>, pub running: Option<bool>, pub dead: Option<bool>,
+        pub oom: Option<bool>, pub error: Option<&'a str>,
+    }
+    pub(super) fn observe_cleanup_inspect(
+        _: usize, _: usize, _: Option<&str>, _: bool, _: InspectState<'_>,
+    ) {}
 }
 fn required(key: &str) -> String {
     assert_eq!(key, "NATIVE_OUTER_CONTAINER_ID");
-    "inert-outer-identity".into()
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc".into()
 }
 type Step = (&'static str, Reply);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NofileLookupFailure { BeforeCapture, HttpStatus, LaterStatus }
 #[derive(Default)]
 struct LookupObservation {
     active_lookup: Cell<Option<NofileLookupFailure>>,
@@ -833,25 +891,27 @@ struct LookupObservation {
 }
 struct HealthRun {
     attempted: Vec<bool>, ids: Vec<Option<String>>, names: Vec<String>, api: &'static str,
+    base: String, run: String, calls: Cell<usize>, bytes: Cell<usize>,
     steps: RefCell<VecDeque<Step>>, unexpected_call: Cell<bool>,
     nofile_command_observation: Option<LookupObservation>,
 }
 impl HealthRun {
     fn next(&self, key: &str) -> (u16, Value) {
+        self.calls.set(self.calls.get() + 1);
         match self.steps.borrow_mut().pop_front() {
             Some((expected, reply)) if expected == key => match reply {
                 Status(code) => {
+                    self.bytes.set(self.bytes.get() + 1);
                     let observation = self.nofile_command_observation.as_ref().unwrap();
                     if observation.active_lookup.get().is_some() {
-                        observation.active_lookup.set(Some(if code == 503 {
-                            NofileLookupFailure::LaterStatus
-                        } else {
-                            NofileLookupFailure::HttpStatus
-                        }));
+                        observation.active_lookup.set(Some(NofileLookupFailure::HttpStatus));
                     }
-                    (code, Value { owned: true })
+                    (code, if code == 200 { inspect_reply(key, RUN) } else { Value::Null })
                 }
-                OtherOwner => (200, Value { owned: false }),
+                OtherOwner => {
+                    self.bytes.set(self.bytes.get() + 1);
+                    (200, inspect_reply(key, "different-run"))
+                }
                 Panic => panic!("inert transport panic"),
             },
             _ => {
@@ -864,7 +924,7 @@ impl HealthRun {
         assert!(cleanup);
         self.next(key)
     }
-    fn api(&mut self, method: &str, path: &str, input: Option<&()>, cleanup: bool) -> (u16, Value) {
+    fn api(&self, method: &str, path: &str, input: Option<&Value>, cleanup: bool) -> (u16, Value) {
         assert!(cleanup && input.is_none());
         assert_eq!(method, "DELETE");
         assert_eq!(path, format!("/v1.41/containers/{ID}?force=1"));
@@ -874,13 +934,14 @@ impl HealthRun {
 fn check(remove: &[Step], rounds: &[Step], expected: Option<CleanupPhase>) {
     let mut run = HealthRun {
         attempted: vec![true], ids: vec![Some(ID.into())], names: vec!["name".into()],
+        base: IMAGE.into(), run: RUN.into(), calls: Cell::new(0), bytes: Cell::new(0),
         api: "1.41", steps: RefCell::new(remove.iter().chain(rounds).copied().collect()),
         unexpected_call: Cell::new(false),
         nofile_command_observation: Some(LookupObservation::default()),
     };
     let (result, phase) = cleanup_with_phase(&mut run);
     assert_eq!(phase, expected);
-    assert_eq!(result, if expected.is_some() {
+    assert!(result == if expected.is_some() {
         CleanupDisposition::OuterTeardownRequired
     } else { CleanupDisposition::VerifiedAbsent });
     let observation = run.nofile_command_observation.as_ref().unwrap();
@@ -897,19 +958,20 @@ fn check(remove: &[Step], rounds: &[Step], expected: Option<CleanupPhase>) {
 }
 
 fn check_later_lookup_does_not_replace_first(first: Reply, expected: Option<NofileLookupFailure>) {
-    const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let rounds = [(ID, Reply::Status(404)), ("name", Reply::Status(404)),
         (NEXT, Reply::Status(404)), ("next", Reply::Status(404))];
     let mut run = HealthRun {
         attempted: vec![true, true], ids: vec![Some(ID.into()), Some(NEXT.into())],
+        base: IMAGE.into(), run: RUN.into(), calls: Cell::new(0), bytes: Cell::new(0),
         names: vec!["name".into(), "next".into()], api: "1.41",
         steps: RefCell::new([("name", first), ("next", Reply::Status(503))].into_iter()
             .chain(rounds).chain(rounds).collect()),
         unexpected_call: Cell::new(false),
         nofile_command_observation: Some(LookupObservation::default()),
     };
-    let (result, _) = cleanup_with_phase(&mut run);
-    assert_eq!(result, CleanupDisposition::OuterTeardownRequired);
+    let (result, phase) = cleanup_with_phase(&mut run);
+    assert!(result == CleanupDisposition::OuterTeardownRequired);
+    assert_eq!(phase, Some(if expected.is_some() { CleanupPhase::LookupName } else { CleanupPhase::NameOwnership }));
     let observer = run.nofile_command_observation.as_ref().unwrap();
     assert_eq!(observer.first_lookup_failure.get(), expected);
     assert_eq!(observer.active_lookup.get(), None);
@@ -941,12 +1003,13 @@ fn main() {
     failed_delete[2].1 = Status(500);
     check(&failed_delete, &id_failure, Some(Delete));
     check_later_lookup_does_not_replace_first(Status(500), Some(NofileLookupFailure::HttpStatus));
+    check_later_lookup_does_not_replace_first(Panic, Some(NofileLookupFailure::BeforeCapture));
     check_later_lookup_does_not_replace_first(OtherOwner, None);
 }
 '''
         with tempfile.TemporaryDirectory(prefix="dl-nofile-cleanup-") as directory:
             root = Path(directory)
-            (root / "cleanup.rs").write_text(simulation + disposition + self.cleanup_phase_source(include_steps=True))
+            (root / "cleanup.rs").write_text(simulation + cleanup)
             built = subprocess.run(["rustc", "--edition=2024", str(root / "cleanup.rs"), "-o", str(root / "cleanup")],
                                    cwd=ROOT, capture_output=True, timeout=30, check=False)
             self.assertEqual(built.returncode, 0, built.stderr)

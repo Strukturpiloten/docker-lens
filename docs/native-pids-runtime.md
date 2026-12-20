@@ -281,6 +281,23 @@ reference Linux/sudo semantics justify this shape independently, but neither the
 rejected vector/ancestor role nor the hosted sudo version is known from the
 `w_anc_uid` record. Fresh exact-source native qualification remains required.
 
+The source retains the original authenticated parent process and its cgroup
+namespace for runtime attribution, along with the previously owned reader
+handles. After the final parent, ancestor process and PPid checks and Unix peer
+pidfd recheck, the owner closes the additional ancestry and time-comparison
+handles acquired after holding that parent. The active time namespace comparison
+and all original startup and final guards remain required. Retirement completes
+before Channel or READY.
+
+The owner blocks SIGINT while removing each handle from custody and closing it
+once, then restores the exact entry signal mask before Channel or READY. A close
+failure remains the first error if restoration delivers a later interrupt. An
+uncertain close is never retried, and teardown handles the still-owned remainder.
+Cumulative opens, reads and bytes remain charged, and the original limit of 256
+live FD reservations remains unchanged. This source change establishes neither
+the cause of a native failure nor native qualification. [ADR 0042](decisions/0042-sudo-monitor-uid-shape.md)
+retains its historical credential and threat-model boundaries.
+
 Bootstrap is exactly `BFPIDS1\n` with one SCM_RIGHTS capture-directory FD, followed
 by `BFREADY\n`. The actual directory must be mode0700 including special-bit
 rejection, owned by the actual original peer UID, and close-on-exec. Split stream

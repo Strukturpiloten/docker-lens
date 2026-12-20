@@ -22,16 +22,17 @@ from test_native_kernel_settings_proof import fixture as kernel_fixture
 from test_native_logging_proof import fixture as logging_fixture
 
 # Literal final counts, by backend then engine: Podman Debian/upstream,
-# Docker Debian/upstream. The selected owner reserves 16 calls for the batch.
+# Docker Debian/upstream.
 # The common context costs 8 upstream calls, plus Debian's package query.
 # ShmSize: 8 fixtures at 8 calls, then 2 final reads.
 # GroupAdd: 10 fixtures at 8 calls, one group-file read, 6 refusal calls,
-# then 2 final reads. Kernel: 14 fixtures at 7 calls, 54 early removal calls,
-# two 16-call batches, one initial namespace read and three final reads.
+# then 2 final reads. Kernel: 14 fixtures at 7 calls, 54 and 9 Work-retirement
+# calls, reservations of 16, 10 and 6, six carry reads and three final reads
+# after the 13/12-call initial context.
 # Docker adds one call at each outer snapshot.
 FAMILIES = ((shm, shm_fixture, "shm_size", (91, 90, 93, 92)),
             (groups, groups_fixture, "supplementary_groups", (114, 113, 116, 115)),
-            (kernel, kernel_fixture, "kernel_settings", (197, 196, 199, 198)))
+            (kernel, kernel_fixture, "kernel_settings", (212, 211, 214, 213)))
 
 
 class SourceAccountingTests(unittest.TestCase):
@@ -47,7 +48,8 @@ class SourceAccountingTests(unittest.TestCase):
             source = (ROOT / "src" / ("native_" + family + "_tests.rs")).read_text()
             self.assertLess(source.index("let outer_backend = source_outer_backend()"), source.index("BoundOuterCleanupOwner::bind(&run)"))
             self.assertIn(f"outer_backend.final_snapshot_room(calls, bytes, {normal})", source)
-            self.assertIn("+ 2 * outer_backend.snapshot_extra_calls()", source)
+            snapshot_backend = "backend" if family == "kernel_settings" else "outer_backend"
+            self.assertIn(f"+ 2 * {snapshot_backend}.snapshot_extra_calls()", source)
             self.assertIn("+ 1 + 2 * outer_backend.snapshot_extra_bytes()", source)
             self.assertLess(source.index(".final_snapshot_room(calls, bytes,"), source.index("run.calls.set(calls)"))
             for forbidden in ("charge_outer_snapshot(", "run.calls.set(0)", "run.bytes.set(0)", "run.deadline ="):
@@ -67,12 +69,14 @@ class SourceAccountingTests(unittest.TestCase):
                 for lane, lane_offset in (("debian11-rootful", 0), ("debian11-rootless", 0),
                                           ("upstream-rootful", 1), ("upstream-rootless", 1)):
                     with self.subTest(family=family, backend=backend, lane=lane):
-                        byte_floor = floor + int(module is kernel)
+                        byte_floor = floor
                         if module is kernel:
                             proof = fixture(lane, outer_backend=backend)
-                            # The v2 ledger separately proves a nonempty retirement
-                            # charge and the final-read envelope.
-                            proof["retirement"]["bytes"] = 1
+                            # Charge each Work retirement and all six reads once.
+                            for retirement in proof["retirement"]:
+                                retirement["bytes"] = 1
+                            proof["continuity"]["bytes"] = 6
+                            byte_floor += 8
                             proof["accounting"]["final_bytes"] = 65537 if backend == "docker" else 1
                             proof["accounting"]["before_cleanup_bytes"] = byte_floor - proof["accounting"]["final_bytes"]
                         else:
@@ -81,6 +85,12 @@ class SourceAccountingTests(unittest.TestCase):
                         proof["accounting"]["ordinary_calls"] = expected_calls
                         proof["accounting"]["ordinary_bytes"] = byte_floor
                         self.assertFalse(validate(proof, proof["context"], outer_backend=backend)["catalogue_admission"])
+                        if module is kernel:
+                            bad = deepcopy(proof)
+                            bad["accounting"]["ordinary_bytes"] -= 1
+                            bad["accounting"]["before_cleanup_bytes"] -= 1
+                            with self.assertRaises(ValueError):
+                                validate(bad, bad["context"], outer_backend=backend)
                         for count in (expected_calls - 1, expected_calls + 1, True):
                             bad = deepcopy(proof)
                             bad["accounting"]["ordinary_calls"] = count

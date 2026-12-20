@@ -22,6 +22,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location("fixture_topology", ROOT / "scripts/native_network_topology.py")
 TOPO = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(TOPO)
+OBS_SPEC = importlib.util.spec_from_file_location("outer_peer_observation", ROOT / "scripts/native-outer-observation.py")
+OBS = importlib.util.module_from_spec(OBS_SPEC)
+OBS_SPEC.loader.exec_module(OBS)
 CANDIDATE = "c" * 40
 NETWORK = "a" * 64
 CANARY = "private-canary /private/socket 10.253.253.7"
@@ -300,7 +303,7 @@ class ParserTests(unittest.TestCase):
 
 
 class PreflightTests(unittest.TestCase):
-    def sample(self, bad_route=False, peer_swap=False, dead=False, malformed=None, capture_failure=None, diagnostic_io_failure=False, diagnostic_override=None, observation=None, parser_failure=None, environment=HOSTED):
+    def sample(self, bad_route=False, peer_swap=False, dead=False, malformed=None, capture_failure=None, diagnostic_io_failure=False, diagnostic_override=None, observation=None, parser_failure=None, environment=HOSTED, peer_failure=None):
         from native_outer_diagnostic_capture import CaptureOutcome
         import native_outer_diagnostic_capture as capture_module
         calls = []
@@ -315,7 +318,7 @@ class PreflightTests(unittest.TestCase):
             flushed = 0
             def flush(self):
                 self.flushed += 1
-                if diagnostic_io_failure:
+                if self.flushed == diagnostic_io_failure:
                     raise OSError(CANARY)
                 super().flush()
         diagnostic = DiagnosticStream() if diagnostic_override is None else diagnostic_override
@@ -328,14 +331,17 @@ class PreflightTests(unittest.TestCase):
             expected_phase = parser_failure[2]
         if capture_failure is not None:
             expected_phase = {"service": "service_before", "version": "version_capture", "addresses": "addresses_capture", "routes": "routes_capture"}[capture_failure[0]]
+        expected_detail = ""
+        if peer_failure is not None:
+            expected_phase, _, expected_detail = peer_failure
         def retain():
             holds.append(True)
             # The production frontend must flush the finite line BEFORE it
             # waits for the original hard owner's KILL, even on cancellation.
             if diagnostic_override is None:
-                self.assertEqual(diagnostic.getvalue(), DIAGNOSTIC + expected_phase + " result=refused\n")
-                self.assertEqual(diagnostic.flushed, 1)
-            if parser_failure is not None:
+                self.assertEqual(diagnostic.getvalue(), DIAGNOSTIC + expected_phase + " result=refused\n" + expected_detail)
+                self.assertEqual(diagnostic.flushed, 2 if expected_detail else 1)
+            if parser_failure is not None or peer_failure is not None:
                 return  # Expose the production bare raise after owner retention.
             raise Retained()
         class FakeCapture:
@@ -375,6 +381,13 @@ class PreflightTests(unittest.TestCase):
                 return root
             return original_stat(path, *args, **kwargs)
         peers = [peer, peer | ({"daemon_starttime": 12} if peer_swap else {})]
+        peer_calls = []
+        def observe_peer(path, service):
+            phase = "peer_after" if peer_calls else "peer_before"
+            peer_calls.append((path, service))
+            if peer_failure is not None and phase == peer_failure[0]:
+                raise peer_failure[1]
+            return peers.pop(0)
         parse_addresses, parse_routes = TOPO.host_addresses, TOPO.host_routes
         with patch.dict(os.environ, environment, clear=True), patch.object(TOPO.os, "geteuid", return_value=0), \
                 patch.object(TOPO, "trusted_tool", side_effect=lambda path, *args: (path, (1, 2), "f" * 64)), \
@@ -390,18 +403,22 @@ class PreflightTests(unittest.TestCase):
                 patch.object(TOPO, "host_routes", side_effect=parser_failure[1] if parser_failure and parser_failure[0] == "routes" else parse_routes), \
                 patch.object(TOPO, "hold_original_owner", side_effect=retain), \
                 patch.object(TOPO.time, "monotonic", return_value=100), redirect_stderr(diagnostic), redirect_stdout(stdout):
-            if parser_failure is not None:
-                with self.assertRaises(type(parser_failure[1])) as caught:
-                    TOPO.preflight("test", CANDIDATE, lambda *_: peers.pop(0))
-                self.assertIs(caught.exception, parser_failure[1])
+            if parser_failure is not None or peer_failure is not None:
+                original = (parser_failure or peer_failure)[1]
+                with self.assertRaises(type(original)) as caught:
+                    TOPO.preflight("test", CANDIDATE, observe_peer, peer_refusal=OBS.host_network_peer_refusal)
+                self.assertIs(caught.exception, original)
             elif bad_route or peer_swap or dead or malformed is not None or capture_failure is not None or observation is not None:
                 with self.assertRaises(Retained):
-                    TOPO.preflight("test", CANDIDATE, lambda *_: peers.pop(0))
+                    TOPO.preflight("test", CANDIDATE, observe_peer, peer_refusal=OBS.host_network_peer_refusal)
             else:
-                result = TOPO.preflight("test", CANDIDATE, lambda *_: peers.pop(0))
+                result = TOPO.preflight("test", CANDIDATE, observe_peer, peer_refusal=OBS.host_network_peer_refusal)
                 self.assertEqual(result["reservation"], "10.253.253.0/24")
                 self.assertTrue(result["disjoint"])
                 self.assertEqual((diagnostic.getvalue(), diagnostic.flushed), ("", 0))
+        if peer_failure is not None or expected_phase is None:
+            self.assertEqual(peer_calls, [("/var/run/docker.sock", "MainPID=5\nActiveState=active\nSubState=running\n")]
+                             * (1 if expected_phase == "peer_before" else 2))
         self.assertNotIn("private-canary", diagnostic.getvalue())
         self.assertNotIn("/private/socket", diagnostic.getvalue())
         self.assertNotIn("10.253.253.7", diagnostic.getvalue())
@@ -409,6 +426,54 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual({deadline for _, deadline in calls}, {107})
         self.assertEqual(len(holds), int(expected_phase is not None))
         return [argv for argv, _ in calls]
+
+    def test_first_peer_refusal_projects_only_fixed_peer_group_and_category(self):
+        for group, category in (("socket-listener", "refused"), ("peer-connect", "io")):
+            with self.subTest(group=group, category=category):
+                detail = f"DOCKERLENS_NATIVE_HOST_NETWORK_PEER_REFUSAL: group={group} category={category}\n"
+                error = OBS.GroupRefused(group, category)
+                calls = self.sample(peer_failure=("peer_before", error, detail))
+                self.assertEqual(len(calls), 1)
+                calls = self.sample(peer_failure=("peer_after", error, ""))
+                self.assertEqual(len(calls), 5)
+
+    def test_first_peer_detail_flush_failure_preserves_hold_and_exception(self):
+        error = OBS.GroupRefused("peer-connect", "io")
+        detail = "DOCKERLENS_NATIVE_HOST_NETWORK_PEER_REFUSAL: group=peer-connect category=io\n"
+        self.assertEqual(len(self.sample(peer_failure=("peer_before", error, detail), diagnostic_io_failure=2)), 1)
+
+    def test_first_peer_refusal_omits_foreign_and_malformed_detail(self):
+        class ForeignRefusal(OBS.GroupRefused):
+            pass
+
+        foreign = OSError(CANARY)
+        foreign.group, foreign.category = "socket-listener", "refused"
+        invalid_group = OBS.GroupRefused("socket-listener", "refused")
+        invalid_group.group = CANARY + "\nextra"
+        invalid_category = OBS.GroupRefused("socket-listener", "refused")
+        invalid_category.category = CANARY + "\nextra"
+        for error in (foreign, ForeignRefusal("socket-listener", "refused"),
+                      OBS.GroupRefused("info-storage", "refused"), invalid_group, invalid_category):
+            with self.subTest(error=type(error)):
+                self.assertEqual(len(self.sample(peer_failure=("peer_before", error, ""))), 1)
+
+    def test_only_network_preflight_cli_wires_the_first_peer_projection(self):
+        error = OBS.GroupRefused("socket-listener", "refused")
+        result = host_record()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, {"native_network_topology": TOPO}), \
+                patch.object(TOPO, "preflight", return_value=result) as preflight, \
+                patch.object(OBS, "docker_peer", side_effect=error) as peer, \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(OBS.main(["network-preflight", "test", CANDIDATE]), 0)
+            preflight.assert_called_once_with("test", CANDIDATE, peer, peer_refusal=OBS.host_network_peer_refusal)
+            peer.assert_not_called()
+            self.assertEqual(stderr.getvalue(), "")
+            self.assertEqual(stdout.getvalue(), TOPO.encoded(result).decode())
+            self.assertEqual(OBS.main(["docker-peer", "/var/run/docker.sock", "service"]), 2)
+            peer.assert_called_once_with("/var/run/docker.sock", "service")
+            self.assertEqual(stderr.getvalue(),
+                             "outer runtime observation unavailable: mode=peer group=socket-listener category=refused\n")
 
     def test_only_actual_overlap_gets_closed_parse_overlap_phase(self):
         for prefix, output, phase in (

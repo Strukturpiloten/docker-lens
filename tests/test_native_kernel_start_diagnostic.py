@@ -14,6 +14,11 @@ spec.loader.exec_module(reader)
 SELECTED = reader.SELECTED
 PANIC = f"thread '{SELECTED}' panicked at {reader.START_SITE}"
 CLEANUP = "DOCKERLENS_NATIVE_CHECK: kernel_settings_cleanup"
+TRANSITION = [
+    "DOCKERLENS_NATIVE_CHECK: kernel_settings_capture",
+    "DOCKERLENS_NATIVE_CHECK: kernel_settings_retire",
+    "DOCKERLENS_NATIVE_CHECK: kernel_settings_effects",
+]
 WAIT_PREFIX = "DOCKERLENS_NATIVE_KERNEL_WAIT"
 
 
@@ -32,7 +37,9 @@ def transcript(index=0, serial=False, optional=True):
         context = f"test {SELECTED} ... " + context
     lines = ["running 1 test", context, "DOCKERLENS_NATIVE_CHECK: kernel_settings_effects"]
     if index >= 7:
-        lines += ["DOCKERLENS_NATIVE_CHECK: kernel_settings_capture", "DOCKERLENS_NATIVE_CHECK: kernel_settings_retire", "DOCKERLENS_NATIVE_CHECK: kernel_settings_effects"]
+        lines += TRANSITION
+    if index == 13:
+        lines += TRANSITION
     lines += [core(index)]
     if optional:
         lines += [detail(index)]
@@ -78,6 +85,7 @@ class KernelStartDiagnosticTests(unittest.TestCase):
             (8, "role=oracle op=create route=cli termination=exit code=3"),
             (9, "role=rendered op=create route=http termination=exit code=3"),
             (10, "role=oracle op=observe route=cli termination=exit code=3"),
+            (13, "role=rendered op=observe route=cli termination=exit code=128"),
         ):
             row = f"{WAIT_PREFIX}: slot={index} {fields} stderr=empty"
             for serial in (False, True):
@@ -243,6 +251,23 @@ class KernelStartDiagnosticTests(unittest.TestCase):
         self.assertIn("required native test passed:", result.stdout)
         for unavailable in ("DOCKERLENS_NATIVE_KERNEL_START", "runtime_detail", "PRIVATE_CANARY"):
             self.assertNotIn(unavailable, result.stdout + result.stderr)
+
+    def test_only_slot_13_requires_the_second_capture_retire_transition(self):
+        extra = "\n".join(TRANSITION) + "\n"
+        for reason, index, wrong in (
+            ("early", 12, transcript(12).replace(core(12), extra + core(12))),
+            ("missing", 13, transcript(13).replace(extra, "", 1)),
+            ("duplicate", 13, transcript(13).replace(extra, extra + TRANSITION[-1] + "\n", 1)),
+            ("out of order", 13, transcript(13).replace(extra, "\n".join(reversed(TRANSITION)) + "\n", 1)),
+        ):
+            with self.subTest(index=index, reason=reason):
+                result = wrapper(wrong.encode())
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("failed (exit 101)", result.stderr)
+                self.assertIn("source=native_lifecycle_tests line=1065 column=5", result.stderr)
+                self.assertIn(CLEANUP, result.stderr)
+                self.assertNotIn("DOCKERLENS_NATIVE_KERNEL_START:", result.stderr)
+                self.assertNotIn("PRIVATE_CANARY", result.stdout + result.stderr)
 
     def test_primary_scope_chronology_panic_and_framing_refusals(self):
         for serial in (False, True):

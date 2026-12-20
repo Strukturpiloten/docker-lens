@@ -346,6 +346,80 @@ impl Resource {
     }
 }
 
+// The extended window spends half a second of the existing final-role margin.
+const RENDERED_SERVER_DELETE_BOUND: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureWindow {
+    Work,
+    Cleanup,
+    RenderedServerDelete { tail_calls: usize },
+}
+impl CaptureWindow {
+    fn standard(cleanup: bool) -> Self {
+        if cleanup { Self::Cleanup } else { Self::Work }
+    }
+
+    fn cleanup_delete(
+        rich: bool,
+        origin: CleanupOrigin,
+        resources: &[Resource],
+        index: usize,
+    ) -> Self {
+        let resource = &resources[index];
+        if !rich
+            || origin != CleanupOrigin::Role
+            || resource.role != "rendered"
+            || resource.slot != "server"
+            || resource.network
+            || !resource.live
+            || resource.deleted
+            || resource.id.is_none()
+        {
+            return Self::Cleanup;
+        }
+        // The loop visits lower indices once. Higher indices have already
+        // been attempted, including a peer that may still be live on failure.
+        let pending = resources[..index]
+            .iter()
+            .filter(|item| item.live && !item.deleted)
+            .count();
+        // Allow both absence rounds for every name and every possible ID,
+        // including IDs the remaining ownership inspections may discover.
+        Self::RenderedServerDelete {
+            tail_calls: 2 * pending + 4 * resources.len(),
+        }
+    }
+
+    fn curl_seconds(self) -> &'static str {
+        match self {
+            Self::Work => "2",
+            Self::Cleanup => "0.5",
+            Self::RenderedServerDelete { .. } => "1",
+        }
+    }
+
+    fn term_after(self) -> &'static str {
+        match self {
+            Self::Work => "3s",
+            Self::Cleanup => "0.75s",
+            Self::RenderedServerDelete { .. } => "1.25s",
+        }
+    }
+
+    fn admits_spawn(self, remaining: impl FnOnce() -> Duration) -> bool {
+        match self {
+            Self::RenderedServerDelete { tail_calls } => {
+                // Reserve the entire TERM/KILL window even if the request
+                // fails, then the original one-second tail and 2s floor.
+                remaining()
+                    > RENDERED_SERVER_DELETE_BOUND + Duration::from_secs(tail_calls as u64 + 2)
+            }
+            Self::Work | Self::Cleanup => true,
+        }
+    }
+}
+
 fn rich_disconnect_allowed(
     network: &Resource,
     resources: &[Resource],
@@ -375,8 +449,9 @@ fn rich_disconnect_allowed(
 
 fn cleanup_reserve(history: usize, outstanding: usize) -> Duration {
     // Each live resource needs ownership + delete; all known ID/name pairs
-    // receive two final absence rounds. Cleanup calls have a 1s outer bound
-    // including KILL grace. Five seconds remain for context and publication.
+    // receive two final absence rounds. Standard cleanup calls have a 1s
+    // outer bound including KILL grace. The rich rendered server DELETE
+    // uses 0.5s of the five-second margin for context and publication.
     Duration::from_secs((2 * outstanding + 4 * history + 5).max(45) as u64)
 }
 
@@ -622,13 +697,14 @@ impl Run {
     }
     fn capture(
         &mut self,
-        cleanup: bool,
+        window: CaptureWindow,
         elevated: bool,
         seconds: u64,
         args: &[String],
         input: Option<&[u8]>,
         cap: usize,
     ) -> std::process::Output {
+        let cleanup = window != CaptureWindow::Work;
         if let Some(failure) = &mut self.rendered_delete_failure {
             *failure = RenderedDeleteFailure::Capture;
         }
@@ -660,13 +736,9 @@ impl Run {
         if elevated {
             command.args(["-n", crate::native_outer_test_command::timeout_program()]);
         }
-        command.args([
-            "--signal=TERM",
-            "--kill-after=0.25s",
-            if cleanup { "0.75s" } else { "3s" },
-        ]);
+        command.args(["--signal=TERM", "--kill-after=0.25s", window.term_after()]);
         // Work callers request only 2s curl/CLI operations, with a 3s outer
-        // bound. Cleanup is 0.5s curl with 0.75s TERM + 0.25s KILL.
+        // bound. KILL grace is 0.25s in every window.
         assert!(seconds <= 3, "closed attachment command bound");
         command
             .args(args)
@@ -680,9 +752,15 @@ impl Run {
         } else {
             self.work_bytes
         };
-        let mut child = with_output_capacity(used, cap, || command.spawn())
-            .unwrap_or_else(|| panic!("closed attachment output capacity"))
-            .unwrap_or_else(|_| panic!("closed attachment command spawn"));
+        let mut child = with_output_capacity(used, cap, || {
+            assert!(
+                window.admits_spawn(|| self.remaining()),
+                "rich rendered server deletion cleanup reserve"
+            );
+            command.spawn()
+        })
+        .unwrap_or_else(|| panic!("closed attachment output capacity"))
+        .unwrap_or_else(|_| panic!("closed attachment command spawn"));
         if let Some(bytes) = input {
             child
                 .stdin
@@ -738,7 +816,14 @@ impl Run {
         }
         let mut command = crate::native_outer_test_command::prefix();
         command.extend_from_slice(args);
-        self.capture(cleanup, self.elevated, 3, &command, None, 64 * 1024)
+        self.capture(
+            CaptureWindow::standard(cleanup),
+            self.elevated,
+            3,
+            &command,
+            None,
+            64 * 1024,
+        )
     }
     fn cli(&mut self, args: &[String], mutation: bool) -> Vec<u8> {
         let previous = self.mutation_uncertain;
@@ -857,6 +942,17 @@ impl Run {
         path: &str,
         body: Option<&Value>,
     ) -> (u16, Vec<u8>) {
+        self.api_with_window(CaptureWindow::standard(cleanup), method, path, body)
+    }
+
+    fn api_with_window(
+        &mut self,
+        window: CaptureWindow,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (u16, Vec<u8>) {
+        let cleanup = window != CaptureWindow::Work;
         assert!(
             self.route_allowed(method, path, body),
             "closed attachment API allowlist"
@@ -873,7 +969,7 @@ impl Run {
             "*".into(),
             "-sS".into(),
             "--max-time".into(),
-            if cleanup { "0.5".into() } else { "2".into() },
+            window.curl_seconds().into(),
             "--max-filesize".into(),
             "16384".into(),
             "--unix-socket".into(),
@@ -893,7 +989,7 @@ impl Run {
             "\n%{http_code}".into(),
             format!("http://localhost{path}"),
         ]);
-        let output = self.capture(cleanup, false, 3, &args, input.as_deref(), 16 * 1024 + 8);
+        let output = self.capture(window, false, 3, &args, input.as_deref(), 16 * 1024 + 8);
         if let Some(failure) = &mut self.rendered_delete_failure {
             *failure = RenderedDeleteFailure::after_capture(output.status);
         }
@@ -1070,7 +1166,9 @@ impl Run {
                         if r.network { "" } else { "?force=1" }
                     );
                     self.cleanup_stage(origin, CleanupOperation::Delete, Some(index));
-                    assert_eq!(self.api(true, "DELETE", &path, None).0, 204);
+                    let window =
+                        CaptureWindow::cleanup_delete(self.rich, origin, &self.resources, index);
+                    assert_eq!(self.api_with_window(window, "DELETE", &path, None).0, 204);
                     self.resources[index].deleted = true;
                 }))
                 .is_ok();
@@ -2794,6 +2892,131 @@ fn attachment_diagnostic_write_failure_does_not_reset_first_failure() {
     );
     assert_eq!(first.work, Some(site));
     assert!(first.cleanup.is_none());
+}
+
+#[test]
+fn rich_rendered_server_delete_uses_only_the_owned_role_window() {
+    let mut server = Resource::new("Ab12Cd34", "rendered", "server", true);
+    server.id = Some("a".repeat(64));
+    server.live = true;
+    let owned = [server.clone()];
+    let window = CaptureWindow::cleanup_delete(true, CleanupOrigin::Role, &owned, 0);
+    assert_eq!(
+        window,
+        CaptureWindow::RenderedServerDelete { tail_calls: 4 }
+    );
+    assert_eq!((window.curl_seconds(), window.term_after()), ("1", "1.25s"));
+
+    for (rich, origin) in [
+        (false, CleanupOrigin::Role),
+        (true, CleanupOrigin::Terminal),
+        (true, CleanupOrigin::Drop),
+    ] {
+        assert_eq!(
+            CaptureWindow::cleanup_delete(rich, origin, &owned, 0),
+            CaptureWindow::Cleanup
+        );
+    }
+    for ineligible in [
+        Resource {
+            role: "oracle".into(),
+            ..server.clone()
+        },
+        Resource {
+            slot: "primary_peer".into(),
+            ..server.clone()
+        },
+        Resource {
+            network: true,
+            ..server.clone()
+        },
+        Resource {
+            id: None,
+            ..server.clone()
+        },
+        Resource {
+            live: false,
+            ..server.clone()
+        },
+        Resource {
+            deleted: true,
+            ..server
+        },
+    ] {
+        assert_eq!(
+            CaptureWindow::cleanup_delete(true, CleanupOrigin::Role, &[ineligible], 0),
+            CaptureWindow::Cleanup
+        );
+    }
+    for (cleanup, curl, term) in [(true, "0.5", "0.75s"), (false, "2", "3s")] {
+        let standard = CaptureWindow::standard(cleanup);
+        assert_eq!(
+            (standard.curl_seconds(), standard.term_after()),
+            (curl, term)
+        );
+        assert!(standard.admits_spawn(|| panic!("standard calls use the existing deadline check")));
+    }
+}
+
+#[test]
+fn rich_rendered_server_delete_reserves_its_tail_before_spawn() {
+    let mut resources = Vec::new();
+    for role in ["oracle", "rendered"] {
+        for (index, slot) in rich::SLOTS.into_iter().enumerate() {
+            let mut item = Resource::new("Ab12Cd34", role, slot, true);
+            item.id = Some(format!("{index:064x}"));
+            item.live = role == "rendered";
+            item.deleted = role == "oracle";
+            resources.push(item);
+        }
+    }
+    let server = 8;
+    let peer = 9;
+    // At most 52 charged one-second slots plus this half-second and the
+    // original publication floor fit under the existing 55s admission.
+    let history = resources.len();
+    let live = history / 2;
+    let first_calls = 2 + 6 * live;
+    let last_calls = 2 + 2 * live + 4 * history;
+    let charged_calls = first_calls + last_calls;
+    let api_calls = charged_calls - 4; // Two outer reads and two Docker charges.
+    let cap = cleanup_reserve(history, live);
+    assert_eq!(cap, Duration::from_secs(55));
+    assert_eq!((first_calls, last_calls), (32, 52));
+    assert!(Duration::from_secs(last_calls as u64 + 2 - 1) + RENDERED_SERVER_DELETE_BOUND < cap);
+    assert!(charged_calls < 160);
+    assert!(api_calls * 2 * (16 * 1024 + 8) + 2 * (2 * 65536 + 65536) < OUTPUT_BUDGET);
+
+    for peer_failed in [false, true] {
+        resources[peer].deleted = !peer_failed;
+        // A failed peer stays live, but its loop iteration has already
+        // passed. A missing bridge ID still needs room for a later ID read.
+        resources[5].id = None;
+        for (already_deleted, tail_calls, boundary_ms) in [(false, 46, 49_500), (true, 44, 47_500)]
+        {
+            resources[6].deleted = already_deleted;
+            let window =
+                CaptureWindow::cleanup_delete(true, CleanupOrigin::Role, &resources, server);
+            assert_eq!(window, CaptureWindow::RenderedServerDelete { tail_calls });
+            let cutoff = Duration::from_millis(boundary_ms);
+            assert!(window.admits_spawn(|| cutoff + Duration::from_millis(1)));
+            assert!(!window.admits_spawn(|| cutoff));
+            assert!(!window.admits_spawn(|| cutoff - Duration::from_millis(1)));
+            assert!(!window.admits_spawn(|| Duration::from_secs(2)));
+            // A successful request or a failure at the hard limit spends
+            // the same reservation. Both leave the full tail plus 2s.
+            assert_eq!(
+                cutoff - RENDERED_SERVER_DELETE_BOUND,
+                Duration::from_secs(tail_calls as u64 + 2)
+            );
+        }
+    }
+    // Even after the extended request has failed, Drop uses the old
+    // standard window, so the extra time cannot be charged twice.
+    assert_eq!(
+        CaptureWindow::cleanup_delete(true, CleanupOrigin::Drop, &resources, server),
+        CaptureWindow::Cleanup
+    );
 }
 
 #[test]

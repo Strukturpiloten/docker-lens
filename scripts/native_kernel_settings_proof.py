@@ -1,17 +1,18 @@
-"""Closed kernel-settings-v2 private proof of diagonal and independent settings."""
+"""Closed kernel-settings-v3 private proof of diagonal and independent settings."""
 
-from hashlib import sha256
-from pathlib import Path
+import os
 import re
 import sys
-import os
+from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
 
-from native_source_accounting import outer_snapshot_cost
 from native_external_network_proof import validate_context
 from native_network_attachment_proof import canonical, keys, read_private_proof
+from native_source_accounting import outer_snapshot_cost
 
-CONTRACT = "kernel-settings-v2"
-FILENAME = "kernel-settings-v2.json"
+CONTRACT = "kernel-settings-v3"
+FILENAME = "kernel-settings-v3.json"
 SCOPE = "diagonal_and_independently_authored_fields"
 CASES = (("omitted", None, None), ("false_zero", False, 0), ("true_one", True, 1),
          ("nnp_false_only", False, None), ("nnp_true_only", True, None),
@@ -19,6 +20,10 @@ CASES = (("omitted", None, None), ("false_zero", False, 0), ("true_one", True, 1
 SECOND = 1_000_000_000
 BODY_ALLOWANCE = 524288
 CLEANUP_SLOT_BYTES = 2 * 65536 + 9 * (8192 + 2048)
+INSPECT_BYTES = 65550 + 8192
+ACQUISITION_GROUPS = ((7, 16), (6, 10), (1, 6))
+RETIREMENT_SLOTS = (range(6), range(7, 8))
+CONTINUITY_SLOTS = (6, 8, 9, 10, 11, 12)
 
 
 def fail():
@@ -35,7 +40,7 @@ def exact(value, expected):
     elif isinstance(expected, list):
         if len(value) != len(expected):
             fail()
-        for child, other in zip(value, expected):
+        for child, other in zip(value, expected, strict=True):
             exact(child, other)
     elif value != expected:
         fail()
@@ -53,17 +58,18 @@ def verify_accounting(proof, expected_context, extra_calls, extra_bytes):
                   "cleanup_calls", "cleanup_bytes", "final_calls", "final_bytes", "work_ns", "cleanup_ns",
                   "final_ns", "elapsed_ns", "deadline_ns", "cleanup_reserve_seconds",
                   "final_reserve_seconds", "initial_context_acquisition"))
-    ordinary_calls = (197 if expected_context["lane"].startswith("debian11-") else 196) + 2 * extra_calls
+    ordinary_calls = (212 if expected_context["lane"].startswith("debian11-") else 211) + 2 * extra_calls
     final_calls = 3 + extra_calls
     for key, value in (("ordinary_calls", ordinary_calls), ("before_cleanup_calls", ordinary_calls - final_calls),
-                       ("cleanup_calls", 72), ("final_calls", final_calls),
+                       ("cleanup_calls", 63), ("final_calls", final_calls),
                        ("cleanup_reserve_seconds", 46), ("final_reserve_seconds", 22)):
         exact(budget[key], value)
     ordinary_bytes = integer(budget["ordinary_bytes"], BODY_ALLOWANCE + 1 + 2 * extra_bytes, 2097152)
-    final_bytes = integer(budget["final_bytes"], extra_bytes + 1, extra_bytes + 3 * 73742)
-    before_bytes = integer(budget["before_cleanup_bytes"], BODY_ALLOWANCE + extra_bytes, 2097152 - 3 * 73742 - extra_bytes)
+    final_bytes = integer(budget["final_bytes"], extra_bytes + 1, extra_bytes + 3 * INSPECT_BYTES)
+    before_bytes = integer(budget["before_cleanup_bytes"], BODY_ALLOWANCE + extra_bytes,
+                           2097152 - 3 * INSPECT_BYTES - extra_bytes)
     exact(before_bytes + final_bytes, ordinary_bytes)
-    integer(budget["cleanup_bytes"], 1, 8 * CLEANUP_SLOT_BYTES)
+    integer(budget["cleanup_bytes"], 1, 7 * CLEANUP_SLOT_BYTES)
     deadline = integer(budget["deadline_ns"], 68 * SECOND + 1, 180 * SECOND)
     work = integer(budget["work_ns"], 1, deadline - 68 * SECOND)
     cleanup = integer(budget["cleanup_ns"], 1, 46 * SECOND)
@@ -72,50 +78,118 @@ def verify_accounting(proof, expected_context, extra_calls, extra_bytes):
     exact(work + cleanup + final, total)
     exact(budget["initial_context_acquisition"], {"max_requests": 16, "max_body_bytes": 2097152,
           "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"})
-    retirement = proof["retirement"]
-    keys(retirement, ("calls", "bytes", "started_ns", "finished_ns"))
-    exact(retirement["calls"], 54)
-    integer(retirement["bytes"], 1, min(6 * CLEANUP_SLOT_BYTES, before_bytes - BODY_ALLOWANCE - extra_bytes))
-    start = integer(retirement["started_ns"], 1, work)
-    end = integer(retirement["finished_ns"], start + 1, work)
-    return work, start, end, deadline - 68 * SECOND
+    return work, deadline - 68 * SECOND, before_bytes - BODY_ALLOWANCE - extra_bytes
 
 
-def verify_acquisitions(acquisitions, context, bridge_id, work_ns, work_cutoff_ns):
-    if type(acquisitions) is not list or len(acquisitions) != 2:
+def minimum_acquisition_body_bytes(count, engine_release, daemon_mode):
+    # Each successful exchange has a JSON object body. Count a compact subset
+    # of the mandatory fields, allowing the release to appear in either daemon
+    # object and an explicit Rootless boolean as the shortest mode evidence.
+    version = len(b'{"ApiVersion":"1.41","Version":""}') + len(engine_release)
+    if daemon_mode == "rootless_observed":
+        info = len(b'{"Rootless":true}')
+    elif daemon_mode == "rootful_observed":
+        info = len(b'{"Rootless":false}')
+    else:
+        info = len(b'{}')
+    container = len(b'{"Id":"","Image":"sha256:","State":{"Pid":1,"StartedAt":"1970-01-01T00:00:01Z"},'
+                    b'"NetworkSettings":{"Networks":{"bridge":{"NetworkID":""}}}}') + 3 * 64
+    bridge = len(b'{"Id":"","Name":"bridge","Driver":"bridge"}') + 64
+    return version + info + count * container + bridge
+
+
+def verify_acquisitions(acquisitions, limits, context, bridge_id, work_ns, work_cutoff_ns):
+    if type(acquisitions) is not list or len(acquisitions) != len(ACQUISITION_GROUPS):
         fail()
+    exact(limits, {"max_expansions": 8, "route": "explicit_unix_socket",
+                   "decoded": "effective_security_and_sysctls_agree", "byte_scope": "decoded_response_bodies_only",
+                   "separate_transport_bounds": {"response_header_bytes": 16384, "chunk_line_bytes": 64,
+                       "chunk_payload_crlf_bytes": 2, "final_trailer_line_bytes": 16384,
+                       "actual_wire_bytes": "not_measured"}})
     body, time = BODY_ALLOWANCE, 10 * SECOND
     windows = []
     if not canonical(bridge_id):
         fail()
-    count = len(CASES)
-    for acquired in acquisitions:
-        keys(acquired, ("selected_ids", "route", "api", "daemon_mode_evidence", "reserved_calls", "reserved_body_bytes",
+    for acquired, (count, calls) in zip(acquisitions, ACQUISITION_GROUPS, strict=True):
+        keys(acquired, ("selected_ids", "api", "daemon_mode_evidence", "reserved_calls", "reserved_body_bytes",
                         "actual_requests", "actual_body_bytes", "started_ns", "elapsed_ns", "elapsed_limit_ns",
-                        "decoded", "byte_scope", "limits", "separate_transport_bounds",
-                        "joined_ids_sha256", "bridge_id"))
-        for key, value in (("selected_ids", count), ("route", "explicit_unix_socket"), ("api", context["acquisition_api"]),
-                           ("reserved_calls", 16), ("reserved_body_bytes", body), ("decoded", "effective_security_and_sysctls_agree"),
-                           ("byte_scope", "decoded_response_bodies_only"), ("bridge_id", bridge_id),
-                           ("actual_requests", count + 3)):
+                        "max_response_bytes", "actual_expansions", "joined_ids_sha256", "bridge_id"))
+        for key, value in (("selected_ids", count), ("api", context["acquisition_api"]),
+                           ("reserved_calls", calls), ("reserved_body_bytes", body), ("bridge_id", bridge_id),
+                           ("actual_requests", count + 3), ("actual_expansions", count + 1),
+                           ("max_response_bytes", min(131072, body))):
             exact(acquired[key], value)
         modes = ("rootless_observed",) if context["mode"] == "rootless" else (
             "rootful_observed", "unknown_with_independent_rootful_context")
-        if acquired["daemon_mode_evidence"] not in modes:
+        daemon_mode = acquired["daemon_mode_evidence"]
+        if daemon_mode not in modes:
             fail()
         if not canonical(acquired["joined_ids_sha256"]):
             fail()
         started = integer(acquired["started_ns"], 1, work_ns)
-        limit = integer(acquired["elapsed_limit_ns"], 1, min(time, work_cutoff_ns - started - SECOND))
-        elapsed = integer(acquired["elapsed_ns"], 1, min(limit, work_ns - started))
-        exact(acquired["limits"], {"max_requests": 16, "max_selected_resources": count, "max_expansions": 8,
-              "max_response_bytes": min(131072, body), "max_total_body_bytes": body})
-        exact(acquired["separate_transport_bounds"], {"response_header_bytes": 16384, "chunk_line_bytes": 64,
-              "chunk_payload_crlf_bytes": 2, "final_trailer_line_bytes": 16384, "actual_wire_bytes": "not_measured"})
-        body -= integer(acquired["actual_body_bytes"], 1, body)
+        elapsed = integer(acquired["elapsed_ns"], 1, min(time, work_ns - started))
+        finished = started + elapsed
+        # The producer samples the Work timer inside this measured interval.
+        # Remaining shared time is fixed until it charges the whole interval.
+        grace_cutoff = work_cutoff_ns - SECOND
+        integer(acquired["elapsed_limit_ns"], max(elapsed, min(time, grace_cutoff - finished)),
+                min(time, grace_cutoff - started))
+        minimum_body = minimum_acquisition_body_bytes(count, context["engine_release"], daemon_mode)
+        body -= integer(acquired["actual_body_bytes"], minimum_body, body)
         time -= elapsed
-        windows.append((started, started + elapsed))
+        windows.append((started, finished))
     return windows
+
+
+def verify_retirements(retirements, windows, available_bytes):
+    if type(retirements) is not list or len(retirements) != len(RETIREMENT_SLOTS):
+        fail()
+    ends = []
+    for index, (retirement, slots) in enumerate(zip(retirements, RETIREMENT_SLOTS, strict=True)):
+        keys(retirement, ("calls", "bytes", "started_ns", "finished_ns"))
+        exact(retirement["calls"], len(slots) * 9)
+        used = integer(retirement["bytes"], 1, min(len(slots) * CLEANUP_SLOT_BYTES, available_bytes))
+        available_bytes -= used
+        start = integer(retirement["started_ns"], windows[index][1], windows[index + 1][0] - 1)
+        ends.append(integer(retirement["finished_ns"], start + 1, windows[index + 1][0] - 1))
+    return ends, available_bytes
+
+
+def verify_started_at(value):
+    if type(value) is not str:
+        fail()
+    match = re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z",
+                         value)
+    if match is None:
+        fail()
+    year, month, day, hour, minute, second, fraction = match.groups()
+    moment = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second))
+    epoch = datetime(1970, 1, 1)
+    if moment < epoch or (moment == epoch and int(fraction or "0") == 0):
+        fail()
+
+
+def verify_continuity(continuity, last_capture_end, work_ns, available_bytes):
+    keys(continuity, ("rows", "bytes"))
+    count = len(CONTINUITY_SLOTS)
+    integer(continuity["bytes"], count, min(count * INSPECT_BYTES, available_bytes))
+    rows = continuity["rows"]
+    if type(rows) is not list or len(rows) != count:
+        fail()
+    previous = last_capture_end - 1
+    pids = set()
+    for row in rows:
+        if type(row) is not list or len(row) != 5:
+            fail()
+        acquired_pid, acquired_started_at, observed_pid, observed_started_at, checked_ns = row
+        pid = integer(acquired_pid, 1, 2**64 - 1)
+        if pid in pids:
+            fail()
+        pids.add(pid)
+        verify_started_at(acquired_started_at)
+        exact(observed_pid, pid)
+        exact(observed_started_at, acquired_started_at)
+        previous = integer(checked_ns, previous + 1, work_ns)
 
 
 def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
@@ -126,8 +200,8 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
             fail()
         keys(proof, ("schema_version", "contract", "scope", "capability_admission", "catalogue_admission", "context",
                      "borrowed_image", "outer_namespaces", "default_bridge_id", "cases", "acquisition",
-                     "accounting", "retirement", "cleanup"))
-        for key, value in (("schema_version", 2), ("contract", CONTRACT), ("scope", SCOPE),
+                     "acquisition_limits", "accounting", "retirement", "continuity", "cleanup"))
+        for key, value in (("schema_version", 3), ("contract", CONTRACT), ("scope", SCOPE),
                            ("capability_admission", []), ("catalogue_admission", False), ("context", expected_context)):
             exact(proof[key], value)
         validate_context(proof["context"])
@@ -143,34 +217,44 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
         exact(outer["unchanged"], True)
         outer_net = integer(outer["net"], 1, 2**64 - 1)
         outer_pid = integer(outer["pid"], 1, 2**64 - 1)
-        work, retirement_start, retirement_end, work_cutoff = verify_accounting(proof, expected_context, extra_calls, extra_bytes)
-        first, second = verify_acquisitions(proof["acquisition"], expected_context, proof["default_bridge_id"], work, work_cutoff)
-        if not first[1] <= retirement_start < retirement_end < second[0]:
-            fail()
+        work, work_cutoff, available_bytes = verify_accounting(proof, expected_context, extra_calls, extra_bytes)
+        windows = verify_acquisitions(proof["acquisition"], proof["acquisition_limits"], expected_context,
+                                      proof["default_bridge_id"], work, work_cutoff)
+        retirement_ends, available_bytes = verify_retirements(proof["retirement"], windows, available_bytes)
         if type(proof["cases"]) is not list or len(proof["cases"]) != len(CASES):
             fail()
         ids = {expected_context["outer"]["id"]}
-        joined = [sha256(), sha256()]
+        joined = [sha256() for _ in ACQUISITION_GROUPS]
         nets, pids = {outer_net}, {outer_pid}
+        live = {}
+        group = 0
+        next_group = ACQUISITION_GROUPS[0][0]
         previous_effect = 0
-        for index, (case, (name, flag, authored_forwarding)) in enumerate(zip(proof["cases"], CASES)):
+        for index, (case, (name, flag, authored_forwarding)) in enumerate(zip(proof["cases"], CASES, strict=True)):
             keys(case, ("case", "authored_nnp", "authored_forwarding", "containers"))
             exact(case["case"], name)
             exact(case["authored_nnp"], flag)
             exact(case["authored_forwarding"], authored_forwarding)
             if type(case["containers"]) is not list or len(case["containers"]) != 2:
                 fail()
-            for offset, (item, role) in enumerate(zip(case["containers"], ("oracle", "rendered"))):
+            for offset, (item, role) in enumerate(zip(case["containers"], ("oracle", "rendered"), strict=True)):
                 slot = index * 2 + offset
                 keys(item, ("role", "id", "name", "owner", "image_id", "wire", "security_availability", "sysctls_availability",
                             "effect", "effect_complete_ns", "running_after", "restart_count", "oom_killed", "cleanup"))
-                floor = 0 if slot < len(CASES) else retirement_end
-                ceiling = first[0] if slot < len(CASES) else second[0]
+                if slot == next_group:
+                    for retired in RETIREMENT_SLOTS[group]:
+                        net, pid = live.pop(retired)
+                        nets.remove(net)
+                        pids.remove(pid)
+                    group += 1
+                    next_group += ACQUISITION_GROUPS[group][0]
+                floor = 0 if group == 0 else retirement_ends[group - 1]
+                ceiling = windows[group][0] - 1
                 previous_effect = integer(item["effect_complete_ns"], max(previous_effect, floor) + 1, ceiling)
                 if not canonical(item["id"]) or item["id"] in ids:
                     fail()
                 ids.add(item["id"])
-                joined[slot // len(CASES)].update((item["id"] + "\n").encode("ascii"))
+                joined[group].update((item["id"] + "\n").encode("ascii"))
                 for key, value in (("role", role), ("name", f"dl-ks-{expected_context['run_id']}-{name}-{role}"),
                                    ("owner", expected_context["run_id"]), ("image_id", image["id"]),
                                    ("wire", "independent_cli" if role == "oracle" else "literal_rendered"),
@@ -201,11 +285,11 @@ def validate_kernel_settings_proof(proof, expected_context, *, outer_backend):
                     fail()
                 nets.add(net)
                 pids.add(pid)
-                if slot + 1 == len(CASES):
-                    # The last fixture in the first acquisition stays live.
-                    nets, pids = {outer_net, net}, {outer_pid, pid}
-        for digest, acquired in zip(joined, proof["acquisition"]):
+                live[slot] = (net, pid)
+        exact(list(live), [*CONTINUITY_SLOTS, 13])
+        for digest, acquired in zip(joined, proof["acquisition"], strict=True):
             exact(acquired["joined_ids_sha256"], digest.hexdigest())
+        verify_continuity(proof["continuity"], windows[-1][1], work, available_bytes)
         return {"contract": CONTRACT, "capability_admission": [], "catalogue_admission": False}
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, IndexError):
         fail()

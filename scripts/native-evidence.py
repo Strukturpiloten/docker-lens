@@ -13,7 +13,7 @@ from native_logging_proof import (
     CONTRACT as LOGGING_CONTRACT, FILENAME as LOGGING_FILENAME, read_logging_proof,
 )
 from native_capabilities_proof import (
-    CONTRACT as CAPABILITIES_CONTRACT, FILENAME as CAPABILITIES_FILENAME, read_capabilities_proof,
+    CONTRACT as CAPABILITIES_PROOF_CONTRACT, FILENAME as CAPABILITIES_FILENAME, read_capabilities_proof,
 )
 from native_memory_proof import (
     CONTRACT as MEMORY_CONTRACT, FILENAME as MEMORY_FILENAME, read_memory_proof,
@@ -84,6 +84,9 @@ from native_external_network_proof import (
     read_external_network_proof,
 )
 
+
+# ADR 0062's public outcome is independent of the private proof version.
+CAPABILITIES_RAW_CONTRACT = "named-capabilities-v1"
 
 CAPABILITIES = (
     "StandaloneContainer", "NamedVolume", "BridgeNetwork", "PortPublish",
@@ -667,7 +670,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     require_nonadmitting_resource_result(memory, MEMORY_CONTRACT)
     capabilities = read_capabilities_proof(
         capture_dir / CAPABILITIES_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
-    require_nonadmitting_resource_result(capabilities, CAPABILITIES_CONTRACT)
+    require_nonadmitting_resource_result(capabilities, CAPABILITIES_PROOF_CONTRACT)
 
     logging = read_logging_proof(
         capture_dir / LOGGING_FILENAME, capture_dir, external_context, outer_backend=outer_backend)
@@ -877,7 +880,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
                 "explicit": "authored_value_matches_configuration_and_process",
             },
             "named_capabilities": {
-                "contract": CAPABILITIES_CONTRACT,
+                "contract": CAPABILITIES_RAW_CONTRACT,
                 "add": "NET_BIND_SERVICE", "drop": "SYS_ADMIN",
                 "rendered_cases": ["add_only", "drop_only", "add_and_drop"],
                 "outcome": "configured_retention_namespace_local_pid1_matches_default",

@@ -606,7 +606,7 @@ class NativeEvidenceTests(unittest.TestCase):
         for family_fixture, family_name, override, missing in (
             (shm_size_fixture, "shm-size-v2", shm_size, shm_size_missing),
             (supplementary_groups_fixture, "supplementary-groups-v2", supplementary_groups, supplementary_groups_missing),
-            (kernel_settings_fixture, "kernel-settings-v2", kernel_settings, kernel_settings_missing),
+            (kernel_settings_fixture, "kernel-settings-v3", kernel_settings, kernel_settings_missing),
         ):
             if family_fixture is kernel_settings_fixture:
                 payload = family_fixture(lane, outer_backend=outer_backend)
@@ -618,7 +618,9 @@ class NativeEvidenceTests(unittest.TestCase):
             payload["context"].update(external["context"])
             if not missing:
                 family_path = root / (family_name + ".json")
-                family_path.write_text(json.dumps(payload if override is None else override), encoding="utf-8")
+                separators = (",", ":") if family_fixture is kernel_settings_fixture else None
+                family_path.write_text(json.dumps(payload if override is None else override, separators=separators),
+                                       encoding="utf-8")
                 family_path.chmod(0o600)
         if not nofile_missing:
             payload = nofile_fixture(lane, outer_backend=outer_backend if outer_backend in ("podman", "docker") else "podman")
@@ -642,7 +644,7 @@ class NativeEvidenceTests(unittest.TestCase):
             memory_path.chmod(0o600)
         if not capabilities_missing:
             payload = bind_capabilities_context(capabilities_fixture(lane, outer_backend=outer_backend if outer_backend in ("podman", "docker") else "podman"), external["context"])
-            cap_path = root / "named-capabilities-v1.json"
+            cap_path = root / "named-capabilities-v2.json"
             cap_path.write_text(json.dumps(payload if capabilities is None else capabilities), encoding="utf-8")
             cap_path.chmod(0o600)
         if not logging_missing:

@@ -294,32 +294,47 @@ class KernelCleanupTests(unittest.TestCase):
     def test_unknown_created_ids_never_authorize_expected_inner_callback(self):
         # Independent expected guard control, pinned to the production Rust
         # predicate/call ordering by test_native_kernel_settings_source.
-        def expected_guard(attempted, identifiers, callback):
-            if (len(attempted) != 6 or len(identifiers) != 6
-                    or any(tried and (type(value) is not str or re.fullmatch(r"[0-9a-f]{64}", value) is None)
-                           for tried, value in zip(attempted, identifiers))):
+        def expected_guard(attempted, identifiers, outer_id, callback):
+            aliases = [outer_id] + [value for value in identifiers if value is not None]
+            if (len(attempted) != 14 or len(identifiers) != 14
+                    or any(value is None and tried for tried, value in zip(attempted, identifiers))
+                    or any(type(value) is not str or re.fullmatch(r"[0-9a-f]{64}", value) is None for value in aliases)
+                    or len(set(aliases)) != len(aliases)):
                 return "outer_teardown_required"
             return callback()
-        valid = [f"{i:064x}" for i in range(1, 7)]
-        for wrong in (None, "lost", "A" * 64, "a" * 63):
-            identifiers = valid.copy()
-            identifiers[2] = wrong
-            calls = []
-            self.assertEqual(expected_guard([True] * 6, identifiers, lambda: calls.append("inner")), "outer_teardown_required")
-            self.assertEqual(calls, [])
+        valid = [f"{i:064x}" for i in range(1, 15)]
+        outer_id = "f" * 64
+        for index in (0, 6, 7, 12, 13):
+            for wrong in (None, "lost", "A" * 64, "a" * 63):
+                with self.subTest(index=index, wrong=wrong):
+                    identifiers = valid.copy()
+                    identifiers[index] = wrong
+                    calls = []
+                    self.assertEqual(expected_guard([True] * 14, identifiers, outer_id, lambda: calls.append("inner")),
+                                     "outer_teardown_required")
+                    self.assertEqual(calls, [])
         calls = []
-        self.assertEqual(expected_guard([True] * 6, valid, lambda: calls.append("inner") or "verified_absent"), "verified_absent")
+        attempted = [False] * 6 + [True, False] + [True] * 6
+        self.assertEqual(expected_guard(attempted, valid, outer_id, lambda: calls.append("inner") or "verified_absent"),
+                         "verified_absent")
         self.assertEqual(calls, ["inner"])
+        for alias in (valid[0], valid[6], valid[7], valid[12], outer_id):
+            with self.subTest(alias=alias):
+                calls.clear()
+                identifiers = valid[:-1] + [alias]
+                self.assertEqual(expected_guard(attempted, identifiers, outer_id, lambda: calls.append("inner")),
+                                 "outer_teardown_required")
+                self.assertEqual(calls, [])
 
-    def test_individual_body_success_cannot_bypass_unchanged_whole_proof_cleanup_cap(self):
+    def test_individual_body_success_cannot_bypass_seven_slot_terminal_byte_limit(self):
         import native_kernel_settings_proof as reader
         from test_native_kernel_settings_proof import fixture
         value = fixture()
         raw = encoded(native())
         full = raw + b" " * (65536 - len(raw))
         projected = helper.encode(helper.project(200, full))
-        value["accounting"]["cleanup_bytes"] = 16 * (len(full) + len(projected)) + 72 * 10240
-        self.assertGreater(value["accounting"]["cleanup_bytes"], 1785856)
+        value["accounting"]["cleanup_bytes"] = 14 * (len(full) + len(projected)) + 63 * 10240
+        self.assertGreater(value["accounting"]["cleanup_bytes"], 1562624)
         with self.assertRaisesRegex(ValueError, "^invalid private kernel settings proof$"):
             reader.validate_kernel_settings_proof(value, value["context"], outer_backend="podman")
 

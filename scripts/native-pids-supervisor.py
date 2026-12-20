@@ -768,6 +768,7 @@ def guard_parent(source, peer, supervisor_pid):
         require(boundary.identity(source.reader_cgroup_namespace) == boundary.identity(parent.namespaces[2]))
     source.authenticated_parent_process = parent
     source.authenticated_parent_cgroup_namespace = parent.namespaces[2]
+    retained = source.owned.copy()
     with _STARTUP.scope("parent_time"):
         own_time = source.open("self/ns/time", source.proc, magic=True)
         parent_time = source.open("ns/time", parent.directory, magic=True)
@@ -787,6 +788,27 @@ def guard_parent(source, peer, supervisor_pid):
                             if line.startswith(b"PPid:")]
                     require(rows == [[str(ppid).encode()]])
                 locator.live(pidfd)
+            # The original parent remains the runtime attribution witness.
+            # The additional ancestry and comparison handles served startup only.
+            retiring = sorted(source.owned - retained)
+            with boundary.startup_cleanup():
+                # As in pidfd acquisition, arrange restoration before masking
+                # Python cancellation across the ownership transfer and syscall.
+                previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+                retirement_failed = False
+                try:
+                    signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT,))
+                    for fd in retiring:
+                        source.close_fd(fd)
+                except BaseException:
+                    retirement_failed = True
+                    raise
+                finally:
+                    try:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                    except BaseException:
+                        if not retirement_failed:
+                            raise
             return parent
         with _STARTUP.scope("anc_load"):
             start = boundary.start_from_stat(source.read(source.proc, str(current) + "/stat", 1024), current)

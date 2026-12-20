@@ -2,6 +2,10 @@
 
 Status: accepted test-only implementation contract; native qualification pending.
 
+[ADR 0068](0068-named-capabilities-private-retirement.md) defines the
+private v2 schedule for evaluation. This decision retains the original v1
+schedule and historical boundaries below.
+
 ## Decision
 
 Append only capabilities31 after the unchanged thirty invocation prefix and all

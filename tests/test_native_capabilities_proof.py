@@ -16,6 +16,8 @@ LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-
 ROLES = ("default-cli", "add-cli", "add-rendered", "drop-cli", "drop-rendered", "both-cli", "both-rendered", "drop-all-cli", "netbind-only-cli", "all-cli", "all-minus-sysadmin-cli")
 CONFIGS = ((None, []), (["NET_BIND_SERVICE"], []), (["NET_BIND_SERVICE"], None), ([], ["SYS_ADMIN"]), (None, ["SYS_ADMIN"]), (["NET_BIND_SERVICE"], ["SYS_ADMIN"]), (["NET_BIND_SERVICE"], ["SYS_ADMIN"]), (None, ["ALL"]), (["NET_BIND_SERVICE"], ["ALL"]), (["ALL"], []), (["ALL"], ["SYS_ADMIN"]))
 ZERO = "0001-01-01T00:00:00Z"
+RETIRED = (1, 2, 3, 4)
+TERMINAL = (0, 5, 6, 7, 8, 9, 10)
 
 
 def packet(raw):
@@ -26,6 +28,13 @@ def report(index, effective):
     # Literal UAPI bit10 / bit21 masks, independent of all production parsing.
     context = f"1 {1000+index} 42 {2000+index} user:[{3000+index}] user:[{3000+index}] held_current_pid1 sleep\nuid 0 0 0 0\nCapInh 0000000000000000\nCapPrm {effective:016x}\nCapEff {effective:016x}\nCapBnd {effective:016x}\nCapAmb 0000000000000000\n"
     return packet(f"named-capabilities-v1\nhostname {index+1:012x}\nbefore " + context + "after " + context)
+
+
+def removal(index, record, start):
+    owned = [200, record["id"], "/" + record["name"], record["created"]["config_image"], record["owner"], 1500]
+    return {"slot": index, "started_ns": start, "finished_ns": start + 40_000_000,
+            "name_lookup": owned, "id_lookup": owned.copy(), "delete": [204, 100],
+            "id_absence": [404, 100], "name_absence": [404, 100]}
 
 
 def fixture(lane="upstream-rootful", *, outer_backend="podman"):
@@ -39,10 +48,42 @@ def fixture(lane="upstream-rootful", *, outer_backend="podman"):
         created = {"id": f"{i+1:012x}" + "0"*52, "name": "/" + name, "image": image, "config_image": c["fixture_image"], "owner": c["run_id"], "hostname": f"{i+1:012x}", "cmd": ["sleep", "180"], "entrypoint": None, "user": "", "init": None, "running": False, "pid": 0, "started_at": ZERO, "finished_at": ZERO, "oom": False, "exit": 0, "status": "created", "restarts": 0, "error": "", "restarting": False, "paused": False, "dead": False, "privileged": False, "cap_add": deepcopy(caps[0]), "cap_drop": deepcopy(caps[1]), "mounts": [], "devices": [], "ports": {}}
         running = deepcopy(created)
         running.update(running=True, pid=100+i, started_at="2026-09-01T10:00:01.000000000Z", status="running")
-        records.append({"role": role, "id": created["id"], "name": name, "owner": c["run_id"], "wire": "literal_rendered" if role.endswith("-rendered") else "independent_cli", "created": created, "running": running, "after": deepcopy(running), "effect": report(i, mask), "cleanup": "absent"})
+        started = (i + 1) * 100_000_000 + (500_000_000 if i >= 7 else 0)
+        records.append({"role": role, "id": created["id"], "name": name, "owner": c["run_id"],
+                        "wire": "literal_rendered" if role.endswith("-rendered") else "independent_cli",
+                        "created": created, "running": running, "after": deepcopy(running), "effect": report(i, mask),
+                        "cleanup": "absent", "work_started_ns": started, "after_inspect_ns": started + 50_000_000,
+                        "capture_bytes": [1000] * 8})
     extra = {"podman": 0, "docker": 1}[outer_backend]
     calls = (9 if lane.startswith("debian11-") else 8) + extra
-    return {"schema_version": 1, "contract": "named-capabilities-v1", "context": c, "outer_backend": outer_backend, "capability_admission": [], "catalogue_admission": False, "scope": "cli_causal_transitions_and_rendered_retention_namespace_local", "normalization": "four_profiles_named_optional_CAP_prefix_ALL_literal", "borrowed_image": {"id": image, "identity": "unchanged", "removal": "not_owned"}, "containers": records, "daemon_health": "version_matches_after_controls", "accounting": {"context_calls": calls, "slot_calls": [8]*11, "daemon_health_calls": 1, "final_readback_calls": 2+extra, "ordinary_calls": calls+91+extra, "ordinary_bytes": 1000000+2*65536*extra, "small_calls": 88, "small_bytes": 200000, "cleanup_calls": 99, "cleanup_bytes": 200000, "deadline_seconds": 180, "cleanup_reserve_seconds": 46, "ordinary_elapsed_ns": 5_000_000_000, "cleanup_elapsed_ns": 2_000_000_000, "elapsed_ns": 8_000_000_000, "initial_context_acquisition": {"max_requests": 16, "max_total_bytes": 2097152, "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"}}, "cleanup": {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False}}
+    retirement = [removal(i, records[i], 750_000_000 + i * 50_000_000) for i in RETIRED]
+    terminal = [removal(i, records[i], 2_000_000_000 + n * 50_000_000) for n, i in enumerate(TERMINAL)]
+    rounds = [
+        {"started_ns": start, "finished_ns": start + 100_000_000,
+         "rows": [[i, record["id"], record["name"], 404, 404, 100, 100] for i, record in enumerate(records)]}
+        for start in (2_400_000_000, 2_600_000_000)]
+    return {
+        "schema_version": 2, "contract": "named-capabilities-v2", "context": c, "outer_backend": outer_backend,
+        "capability_admission": [], "catalogue_admission": False,
+        "scope": "cli_causal_transitions_and_rendered_retention_namespace_local",
+        "normalization": "four_profiles_named_optional_CAP_prefix_ALL_literal",
+        "borrowed_image": {"id": image, "identity": "unchanged", "removal": "not_owned"},
+        "containers": records, "retirements": retirement, "daemon_health": "version_matches_after_controls",
+        "accounting": {"context_calls": calls, "slot_calls": [8] * 11, "daemon_health_calls": 1,
+                       "final_readback_calls": 2 + extra, "ordinary_calls": calls + 111 + extra,
+                       "ordinary_bytes": 128200 + 2 * 65536 * extra, "small_calls": 88, "small_bytes": 88000,
+                       "context_bytes": 16000 + 65536 * extra, "retirement_calls": 20, "retirement_bytes": 13200,
+                       "daemon_health_bytes": 1000, "final_readback_bytes": 10000 + 65536 * extra,
+                       "cleanup_calls": 79, "cleanup_bytes": 27500, "deadline_seconds": 180,
+                       "cleanup_reserve_seconds": 46, "ordinary_elapsed_ns": 5_000_000_000,
+                       "cleanup_elapsed_ns": 2_000_000_000, "elapsed_ns": 7_000_000_000,
+                       "deadline_ns": 180_000_000_000,
+                       "initial_context_acquisition": {"max_requests": 16, "max_total_bytes": 2097152,
+                           "max_elapsed_seconds": 15, "accounting": "separate_existing_bound"}},
+        "cleanup": {"containers": "absent", "rounds": 2, "outstanding": 0, "uncertain": False,
+                    "started_ns": 2_000_000_000, "finished_ns": 4_000_000_000, "removals": terminal,
+                    "absence_rounds": rounds},
+    }
 
 
 def bind_context(proof, context):
@@ -55,6 +96,13 @@ def bind_context(proof, context):
             item[phase]["owner"] = context["run_id"]
             item[phase]["name"] = "/" + item["name"]
             item[phase]["config_image"] = context["fixture_image"]
+    for row in (*proof["retirements"], *proof["cleanup"]["removals"]):
+        record = proof["containers"][row["slot"]]
+        for key in ("name_lookup", "id_lookup"):
+            row[key][2:5] = ["/" + record["name"], context["fixture_image"], context["run_id"]]
+    for round_record in proof["cleanup"]["absence_rounds"]:
+        for row in round_record["rows"]:
+            row[2] = proof["containers"][row[0]]["name"]
     return proof
 
 
@@ -105,7 +153,7 @@ class CapabilitiesProofTests(unittest.TestCase):
             for backend in ("podman", "docker"):
                 p = fixture(lane, outer_backend=backend)
                 self.assertLess(len(json.dumps(p).encode()),65536)
-                self.assertEqual(reader.validate_capabilities_proof(p, p["context"], outer_backend=backend), {"contract":"named-capabilities-v1","capability_admission":[],"catalogue_admission":False})
+                self.assertEqual(reader.validate_capabilities_proof(p, p["context"], outer_backend=backend), {"contract":"named-capabilities-v2","capability_admission":[],"catalogue_admission":False})
                 with self.assertRaises(ValueError):
                     reader.validate_capabilities_proof(p, p["context"], outer_backend="docker" if backend == "podman" else "podman")
 
@@ -149,12 +197,214 @@ class CapabilitiesProofTests(unittest.TestCase):
         del record["created"]["init"]
         self.reject(p)
 
+    def test_literal_v1_lf_witness_and_distinct_short_ids_survive_v2(self):
+        baseline = fixture()
+        for separator in ("\r\n", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"):
+            p = deepcopy(baseline)
+            raw = p["containers"][0]["effect"]["raw"]
+            p["containers"][0]["effect"]["raw"] = raw.replace("\n", separator, 1)
+            rebind(p)
+            self.reject(p)
+        p = deepcopy(baseline)
+        p["containers"][0]["effect"]["raw"] = p["containers"][0]["effect"]["raw"].replace(
+            "named-capabilities-v1", "named-capabilities-v2", 1)
+        rebind(p)
+        self.reject(p)
+        p = deepcopy(baseline)
+        source, target = p["containers"][1:3]
+        target["id"] = source["id"][:12] + "3" * 52
+        target["effect"] = deepcopy(source["effect"])
+        for phase in ("created", "running", "after"):
+            target[phase].update(id=target["id"], hostname=target["id"][:12])
+        for key in ("name_lookup", "id_lookup"):
+            p["retirements"][1][key][1] = target["id"]
+        for round_record in p["cleanup"]["absence_rounds"]:
+            round_record["rows"][2][1] = target["id"]
+        self.reject(p)
+        # Neither the numeric process identity nor the original StartedAt
+        # policy is a cross-role lifetime or uniqueness check.
+        p = deepcopy(baseline)
+        source, target = p["containers"][1:3]
+        for phase in ("running", "after"):
+            target[phase].update(pid=source[phase]["pid"], started_at="1970-01-01T00:00:00Z")
+        target["effect"] = packet(source["effect"]["raw"].replace(source["id"][:12], target["id"][:12], 1))
+        reader.validate_capabilities_proof(p, p["context"], outer_backend="podman")
+
+    def test_wire_requires_exact_retirement_transactions_and_all_terminal_rounds(self):
+        for field, column, wrong in (
+                ("name_lookup", 0, 404), ("id_lookup", 0, 404), ("name_lookup", 1, "f" * 64),
+                ("id_lookup", 1, "e" * 64), ("name_lookup", 2, "/other"), ("id_lookup", 2, "/other"),
+                ("name_lookup", 3, "other:image"), ("id_lookup", 4, "Other123"),
+                ("delete", 0, 404), ("id_absence", 0, 200), ("name_absence", 0, 200),
+                ("name_lookup", 5, True), ("delete", 1, 10241)):
+            for terminal in (False, True):
+                with self.subTest(field=field, column=column, wrong=wrong, terminal=terminal):
+                    p = fixture()
+                    rows = p["cleanup"]["removals"] if terminal else p["retirements"]
+                    rows[-1][field][column] = wrong
+                    self.reject(p)
+        for area in ("retirements", "removals", "rounds", "census"):
+            for change in ("missing", "duplicate", "reordered"):
+                with self.subTest(area=area, change=change):
+                    p = fixture()
+                    cleanup = p["cleanup"]
+                    rows = {"retirements": p["retirements"], "removals": cleanup["removals"],
+                            "rounds": cleanup["absence_rounds"], "census": cleanup["absence_rounds"][1]["rows"]}[area]
+                    if change == "missing":
+                        rows.pop()
+                    elif change == "duplicate":
+                        rows[-1] = deepcopy(rows[0])
+                    else:
+                        rows.reverse()
+                    self.reject(p)
+        for column, wrong in ((0, True), (1, "f" * 64), (2, "/wrong"), (3, 200), (4, 200), (5, 10241), (6, -1)):
+            p = fixture()
+            p["cleanup"]["absence_rounds"][1]["rows"][1][column] = wrong
+            self.reject(p)
+        context = fixture()["context"]
+        context["run_id"] = "Rebind12"
+        context["outer"].update(name="dl-native-Rebind12", owner="Rebind12", data_volume="dl-native-data-Rebind12")
+        p = bind_context(fixture(), context)
+        reader.validate_capabilities_proof(p, p["context"], outer_backend="podman")
+
+    def test_chronology_requires_both_sides_of_the_retirement_barrier(self):
+        p = fixture()
+        p["retirements"][0]["started_ns"] = p["containers"][6]["after_inspect_ns"]
+        p["retirements"][-1]["finished_ns"] = p["containers"][7]["work_started_ns"]
+        reader.validate_capabilities_proof(p, p["context"], outer_backend="podman")
+        for target, key, change in (
+                (p["retirements"][0], "started_ns", -1), (p["retirements"][-1], "finished_ns", 1),
+                (p["retirements"][1], "started_ns", -20_000_000),
+                (p["containers"][5], "work_started_ns", -60_000_000),
+                (p["cleanup"]["removals"][-1], "finished_ns", 100_000_000),
+                (p["cleanup"]["absence_rounds"][1], "started_ns", -110_000_000)):
+            original = target[key]
+            with self.subTest(key=key, change=change):
+                target[key] += change
+                self.reject(p)
+                target[key] = original
+        p["containers"][1]["after_inspect_ns"] = p["containers"][1]["work_started_ns"]
+        self.reject(p)
+
+    def test_same_origin_work_cleanup_final_and_inherited_deadline(self):
+        p = fixture()
+        cleanup, budget = p["cleanup"], p["accounting"]
+        for row in (*cleanup["removals"], *cleanup["absence_rounds"]):
+            row["started_ns"] += 110_000_000_000
+            row["finished_ns"] += 110_000_000_000
+        cleanup.update(started_ns=112_000_000_000, finished_ns=158_000_000_000)
+        budget.update(elapsed_ns=180_000_000_000, ordinary_elapsed_ns=134_000_000_000,
+                      cleanup_elapsed_ns=46_000_000_000)
+        reader.validate_capabilities_proof(p, p["context"], outer_backend="podman")
+        for changed, key, value in (("cleanup", "started_ns", 112_000_000_001),
+                                    ("cleanup", "finished_ns", 158_000_000_001),
+                                    ("accounting", "elapsed_ns", 180_000_000_001),
+                                    ("accounting", "deadline_ns", 179_999_999_999),
+                                    ("accounting", "ordinary_elapsed_ns", 1),
+                                    ("accounting", "cleanup_elapsed_ns", 1)):
+            bad = deepcopy(p)
+            bad[changed][key] = value
+            self.reject(bad)
+        p = fixture()
+        p["accounting"]["deadline_ns"] = 70_000_000_000
+        reader.validate_capabilities_proof(p, p["context"], outer_backend="podman")
+        p["accounting"]["deadline_ns"] -= 1
+        self.reject(p)
+        p = fixture()
+        # This leaves Work and terminal admissible. It exceeds Final alone.
+        p["accounting"].update(elapsed_ns=26_000_000_001, ordinary_elapsed_ns=24_000_000_001)
+        self.reject(p)
+
+    def test_ledger_sums_actual_rows_and_counts_both_backend_supplements(self):
+        for lane, backend, maximum in (
+                ("debian11-rootful", "podman", 1810600), ("debian11-rootless", "docker", 1941672),
+                ("upstream-rootful", "podman", 1736858), ("upstream-rootless", "docker", 1867930)):
+            with self.subTest(lane=lane, backend=backend):
+                p = fixture(lane, outer_backend=backend)
+                budget, cleanup = p["accounting"], p["cleanup"]
+                extra = 65536 if backend == "docker" else 0
+                for record in p["containers"]:
+                    record["capture_bytes"] = [8192] * 8
+                for row in (*p["retirements"], *cleanup["removals"]):
+                    for field in ("name_lookup", "id_lookup", "delete", "id_absence", "name_absence"):
+                        row[field][-1] = 10240
+                for round_record in cleanup["absence_rounds"]:
+                    for row in round_record["rows"]:
+                        row[-2:] = [10240, 10240]
+                budget.update(context_bytes=(9 if lane.startswith("debian11-") else 8) * 73742 + extra,
+                              small_bytes=720896, retirement_bytes=204800, daemon_health_bytes=73742,
+                              final_readback_bytes=147484 + extra, cleanup_bytes=808960, ordinary_bytes=maximum)
+                reader.validate_capabilities_proof(p, p["context"], outer_backend=backend)
+                for key in ("context_bytes", "small_bytes", "retirement_bytes", "daemon_health_bytes",
+                            "final_readback_bytes", "cleanup_bytes", "ordinary_bytes"):
+                    bad = deepcopy(p)
+                    bad["accounting"][key] += 1
+                    with self.assertRaises(ValueError):
+                        reader.validate_capabilities_proof(bad, p["context"], outer_backend=backend)
+                if extra:
+                    for key in ("context_bytes", "final_readback_bytes"):
+                        bad = deepcopy(p)
+                        bad["accounting"][key] = extra - 1
+                        bad["accounting"]["ordinary_bytes"] -= budget[key] - (extra - 1)
+                        with self.assertRaises(ValueError):
+                            reader.validate_capabilities_proof(bad, p["context"], outer_backend=backend)
+        p = fixture()
+        record = p["containers"][0]
+        raw_size = len(record["effect"]["raw"].encode())
+        record["capture_bytes"][6] = raw_size
+        p["accounting"]["small_bytes"] -= 1000 - raw_size
+        p["accounting"]["ordinary_bytes"] -= 1000 - raw_size
+        reader.validate_capabilities_proof(p, p["context"], outer_backend="podman")
+        record["capture_bytes"][6] -= 1
+        p["accounting"]["small_bytes"] -= 1
+        p["accounting"]["ordinary_bytes"] -= 1
+        self.reject(p)
+
+    def test_private_version_does_not_fall_back_to_v1(self):
+        for key, wrong in (("schema_version", 1), ("schema_version", True), ("contract", "named-capabilities-v1")):
+            p = fixture()
+            p[key] = wrong
+            self.reject(p)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "named-capabilities-v1.json"
+            proof = fixture()
+            path.write_text(json.dumps(proof))
+            path.chmod(0o600)
+            with self.assertRaises(ValueError):
+                reader.read_capabilities_proof(path, root, proof["context"], outer_backend="podman")
+
+    def test_exact_held_file_byte_cap_and_independent_cli_context(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proof = fixture("debian11-rootless", outer_backend="docker")
+            context = proof["context"]
+            context["outer"]["socket_source"] = str(root / "socket")
+            payload = json.dumps(proof, separators=(",", ":")).encode()
+            payload += b" " * (65536 - len(payload))
+            self.assertEqual(len(payload), 65536)
+            path = root / reader.FILENAME
+            path.write_bytes(payload)
+            path.chmod(0o600)
+            arguments = [directory, context["candidate_sha"], context["run_id"], context["lane"], context["engine_release"],
+                         context["rendering_api"], context["mode"], context["docker_package"], context["fixture_image"],
+                         context["outer"]["image"], context["outer"]["id"], str(context["daemon_uid"])]
+            with patch.dict(os.environ, {"NATIVE_OUTER_ENGINE": "docker"}):
+                self.assertIsNone(reader.main(arguments))
+                arguments[1] = "e" * 40
+                with self.assertRaises(ValueError):
+                    reader.main(arguments)
+                arguments[1] = context["candidate_sha"]
+                path.write_bytes(payload + b" ")
+                with self.assertRaises(ValueError):
+                    reader.main(arguments)
+
     def test_private_custody_malformed_and_substitution_controls(self):
         for mutation in ("valid","duplicate","malformed","oversize","mode","dir-mode","symlink","hardlink","missing","fifo","replaced"):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
                 root=Path(directory);root.chmod(0o700);p=fixture();path=root/reader.FILENAME
                 path.write_text(json.dumps(p));path.chmod(0o600)
-                if mutation=="duplicate":path.write_text('{"contract":"named-capabilities-v1",'+json.dumps(p)[1:])
+                if mutation=="duplicate":path.write_text('{"contract":"named-capabilities-v2",'+json.dumps(p)[1:])
                 if mutation=="malformed":path.write_text('{')
                 if mutation=="oversize":path.write_text(' '*65537)
                 if mutation=="mode":path.chmod(0o644)

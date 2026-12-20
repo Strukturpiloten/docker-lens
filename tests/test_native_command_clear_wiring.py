@@ -352,6 +352,7 @@ else:
             for fault in ("none", "hostname_missing", "hostname_context", "command_missing",
                           "command_effect", "command_cleanup", "native_failure",
                           "shm_size_missing", "supplementary_groups_missing", "kernel_settings_missing",
+                          "kernel_settings_legacy", "kernel_settings_continuity",
                           "pids_prebuild_failure", "pids_native_failure", "pids_reader_failure", "nofile_missing"):
                 with self.subTest(lane=lane, fault=fault), tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)
@@ -457,14 +458,19 @@ else:
                                     item["name"] = f"dl-device-{context['run_id']}-{item['role']}"
                             filename = {
                                 "memory": "memory-limits-v1.json",
-                                "capabilities": "named-capabilities-v1.json",
+                                "capabilities": "named-capabilities-v2.json",
                                 "shm_size": "shm-size-v2.json",
                                 "supplementary_groups": "supplementary-groups-v2.json",
-                                "kernel_settings": "kernel-settings-v2.json",
+                                "kernel_settings": "kernel-settings-v3.json",
                                 "logging": "logging-v2.json",
                             }.get(family, family.replace("_", "-") + "-v1.json")
+                            if fault == "kernel_settings_legacy" and family == "kernel_settings":
+                                filename = "kernel-settings-v2.json"
+                            if fault == "kernel_settings_continuity" and family == "kernel_settings":
+                                proof["continuity"]["rows"][5][3] = SECRET
                             path = root / filename
-                            path.write_text(json.dumps(proof, separators=(",", ":") if family == "logging" else None))
+                            separators = (",", ":") if family in ("kernel_settings", "logging") else None
+                            path.write_text(json.dumps(proof, separators=separators))
                             path.chmod(0o600)
                     script = ('set -euo pipefail\ncommand_wrapper() {\n'
                               '  if [[ $1 == native_command_clear ]]; then\n'
@@ -483,7 +489,7 @@ else:
                                             capture_output=True, text=True, timeout=5)
                     events = trace.read_text().splitlines() if trace.exists() else []
                     expected = [] if fault.startswith("hostname_") else [f"{TARGET} {TEST}"]
-                    if fault == "none" or fault.startswith(("pids_", "nofile_")) or fault in ("shm_size_missing", "supplementary_groups_missing", "kernel_settings_missing"):
+                    if fault == "none" or fault.startswith(("pids_", "nofile_", "kernel_settings_")) or fault in ("shm_size_missing", "supplementary_groups_missing"):
                         for family, test in (("shm_size", "live_shm_size_effects_match_engine"),
                                              ("supplementary_groups", "live_supplementary_groups_match_engine"),
                                              ("kernel_settings", "live_kernel_settings_match_engine")):
@@ -512,6 +518,9 @@ else:
                         self.assertEqual(result.returncode, 42)
                     elif fault == "pids_reader_failure":
                         self.assertEqual(result.returncode, 43)
+                    elif fault.startswith("kernel_settings_"):
+                        self.assertEqual((result.returncode, result.stderr),
+                                         (1, "invalid private kernel settings proof\n"))
                     self.assertEqual(result.stdout, "")
                     self.assertNotIn(SECRET, result.stderr)
 

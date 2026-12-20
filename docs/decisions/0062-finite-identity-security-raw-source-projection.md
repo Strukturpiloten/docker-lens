@@ -3,6 +3,10 @@
 Status is test-source implementation. Fresh four-lane qualification and
 independent catalogue selection are pending.
 
+[ADR 0068](0068-named-capabilities-private-retirement.md) versions only the
+private named-capabilities proof for evaluation. This raw contract and its
+finite projected semantics remain unchanged.
+
 The [standalone migration ledger](../standalone-migration-ledger.md) calls for
 finite identity and process-security settings with independent effect evidence.
 The current raw manifest projects these complete ordered groups once the

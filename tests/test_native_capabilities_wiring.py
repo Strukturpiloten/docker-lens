@@ -73,7 +73,7 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
         self.assertEqual(positions,sorted(positions));self.assertEqual(source.count(stages[-2]),1)
         command=shlex.split(source[positions[-2]:source.index('\n\n',positions[-2])].replace('\\\n',' '))
         self.assertEqual(command[2:],["$run_dir","$NATIVE_CAPABILITIES_CANDIDATE_SHA","$run_id","$lane","$server_version","$api_version","$expected_mode","$installed_docker_package","$NATIVE_FIXTURE_IMAGE","$image","$NATIVE_OUTER_CONTAINER_ID","$NATIVE_BIND_RELABEL_DAEMON_UID"])
-        self.assertIn('export NATIVE_CAPABILITIES_PROOF_PATH="$run_dir/named-capabilities-v1.json"',source)
+        self.assertIn('export NATIVE_CAPABILITIES_PROOF_PATH="$run_dir/named-capabilities-v2.json"',source)
         self.assertIn('export NATIVE_CAPABILITIES_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA',source)
 
     def test_real_capabilities_reader_is_required_without_public_emission(self):
@@ -100,6 +100,23 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
                     self.assertEqual(events[9]["owner"], "native_conformance_outer_v1")
                     self.assertEqual(events[10]["backend"], backend)
 
+    def test_missing_legacy_or_out_of_order_private_proof_stops_before_logging(self):
+        controls = {
+            "missing": {"capabilities_missing": True},
+            "legacy": {"capabilities_mutate": lambda proof: proof.update(
+                schema_version=1, contract="named-capabilities-v1")},
+            "reordered": {"capabilities_mutate": lambda proof: proof["retirements"].reverse()},
+        }
+        for case, options in controls.items():
+            with self.subTest(case=case):
+                result, events, _ = self.tail("upstream-rootless", "docker", **options)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, b"", b"invalid private named capabilities proof\n"))
+                event_names = [event["event"] for event in events]
+                self.assertEqual(event_names[-3:], ["capabilities_child", "capabilities_reader", "teardown"])
+                self.assertNotIn("logging_child", event_names)
+                self.assertNotIn("emitter", event_names)
+
     def test_every_prefix_failure_and_capability_failure_retains_exit_teardown(self):
         sequence=["prebuild","pids_child","pids_reader","nofile_child","nofile_reader","device_child","device_reader","memory_child","memory_reader","capabilities_child","capabilities_reader", "logging_child", "logging_reader"]
         with ordered_case_calls(self, sequence, lambda failure: self.tail(
@@ -112,21 +129,71 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
     def test_exact_small_accounting_and_unknown_id_guard(self):
         source=(ROOT/'src/native_capabilities_tests.rs').read_text()
         compact=re.sub(r'\s+','',source)
-        for token in ('BoundOuterCleanupOwner::bind','terminal_cleanup(&mut run','require_verified_result(result,disposition)','publish_bounded(&proof,65536)','meter.calls.get()==88','cleanup_calls==99','99*(8192+2048)','88*SMALL+3*FULL+backend.snapshot_extra_bytes()'):
+        for token in ('BoundOuterCleanupOwner::bind', 'terminal_cleanup(&mut run',
+                      'require_verified_result(result,disposition)', 'publish_bounded(&proof,65536)',
+                      'meter.calls.get()==88', 'BorrowedOwnerPhase::WorkRetirement',
+                      'cleanup_calls==TERMINAL_CALLS', 'cleaned.rounds.len()==2',
+                      'const RETIRE_SLOTS: [usize; 4] = [1, 2, 3, 4]',
+                      'const TERMINAL_CALLS: usize = ORIGINAL_TERMINAL_CALLS - RETIRE_CALLS',
+                      'retirements_due * DISPOSAL_CALLS * DISPOSAL_CAPTURE',
+                      'pending_bytes = envelope + 3 * FULL + backend.snapshot_extra_bytes()',
+                      'pending_capability_room(&run, backend, ROLES.len() - 7, 0, TERMINAL_CALLS)',
+                      'cleanup_range_with_retirements(&mut run, 0..ROLES.len(), |index| retirement.verified[index]'):
             self.assertIn(re.sub(r'\s+','',token),compact)
+        final_stages = ('terminal_cleanup(&mutrun,', 'require_verified_result(result,disposition)',
+                        'begin_borrowed_final(', 'observe_command(("final","none","image_inspect","http")',
+                        'observe_command(("final","none","outer_inspect","outer")',
+                        'publish_bounded(&proof,65536)')
+        positions = [compact.index(stage) for stage in final_stages]
+        self.assertEqual(positions, sorted(positions))
         self.assertLess(source.index('run.attempted[index] = true'),source.index('let (status, value) = small'))
+        self.assertEqual(re.findall(r"run\.attempted\[\w+\]\s*=\s*(true|false)", source), ["true"])
         for forbidden in ('run.calls.set(','run.bytes.set(','"--privileged"','"setns"','"capsh"','run.cleanup()'):
             self.assertNotIn(forbidden,source)
+
+    def test_schedule_preserves_all_roles_and_both_global_rounds(self):
+        source = (ROOT / "src/native_capabilities_tests.rs").read_text()
+        roster = source[source.index("const ROLES:"):source.index("const SMALL:")]
+        self.assertEqual(re.findall(r'"([a-z-]+)"', roster), [
+            "default-cli", "add-cli", "add-rendered", "drop-cli", "drop-rendered",
+            "both-cli", "both-rendered", "drop-all-cli", "netbind-only-cli", "all-cli", "all-minus-sysadmin-cli",
+        ])
+        self.assertIn(
+            "(0..7).map(CapabilityStep::Role).chain(std::iter::once(CapabilityStep::Retirement))"
+            ".chain((7..ROLES.len()).map(CapabilityStep::Role))",
+            re.sub(r"\s+", "", source),
+        )
+        lifecycle = re.sub(r"\s+", "", (ROOT / "src/native_lifecycle_tests.rs").read_text())
+        self.assertIn("indices.filter(|index|attempted[*index]).collect()", lifecycle)
+        self.assertIn("for_in0..2{plan.push(LifecycleCleanupStep::RoundStart);"
+                      "plan.extend(census.iter().copied().map(LifecycleCleanupStep::Verify));"
+                      "plan.push(LifecycleCleanupStep::RoundFinish);}", lifecycle)
+
+    def test_retirement_keeps_the_original_disposal_and_capture_limits(self):
+        terminal_calls = 7 * 5 + 2 * 11 * 2
+        retirement_calls = 4 * 5
+        self.assertEqual((retirement_calls, terminal_calls, retirement_calls + terminal_calls),
+                         (20, 79, 99))
+        cleanup_bytes = terminal_calls * (8192 + 2048)
+        self.assertEqual(cleanup_bytes, 808960)
         for lane in LANES:
-            for backend in ('podman','docker'):
-                extra=0 if backend=='podman' else 1
-                context=(9 if lane.startswith('debian11-') else 8)+extra
-                full=12 if lane.startswith('debian11-') else 11
-                self.assertLessEqual(context+91+extra,300)
-                # Even immediately before the final full capture there is room
-                # for the generic capture precheck (full envelope).
-                self.assertLessEqual(full*73742+88*8192+2*65536*extra,2097152)
-        self.assertEqual(11*9,99);self.assertEqual(99*(8192+2048),1013760)
+            for backend in ("podman", "docker"):
+                with self.subTest(lane=lane, backend=backend):
+                    extra = int(backend == "docker")
+                    debian = lane.startswith("debian11-")
+                    full = 12 if debian else 11
+                    # The final full captures and both backend supplements remain ordinary.
+                    calls = full + 88 + retirement_calls + 2 * extra
+                    byte_reserve = full * 73742 + 88 * 8192 + retirement_calls * 10240 + 2 * 65536 * extra
+                    expected = {
+                        (True, "podman"): (120, 1810600), (True, "docker"): (122, 1941672),
+                        (False, "podman"): (119, 1736858), (False, "docker"): (121, 1867930),
+                    }
+                    self.assertEqual((calls, byte_reserve), expected[debian, backend])
+                    self.assertLessEqual(calls, 300)
+                    self.assertLessEqual(byte_reserve, 2097152)
+                    self.assertLessEqual(calls + terminal_calls, 400)
+                    self.assertLessEqual(byte_reserve + cleanup_bytes, 4194304)
 
     def test_only_init_uses_optional_host_config_lookup(self):
         for fixture in ("memory", "capabilities"):
