@@ -231,7 +231,8 @@ project_shm_refusal() {
     index($0, start_family) {
       start_seen++
       if (state == "body" && seed && !started && length($0) <= 128 &&
-          ($0 ~ /^DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=(oversized|empty|invalid_json|invalid_shape) report=unrecognised$/ ||
+          ($0 ~ /^DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=(oversized|empty|invalid_json|invalid_shape|strict_refusal|blank_message|message_layout|other_text) report=unrecognised$/ ||
+           $0 == start_family ": envelope=message_layout report=shim_reexec_eagain" ||
            $0 ~ /^DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=message report=(unrecognised|init_spawn|final_pid_eof|final_pid_reset|final_pid_read|mount_shm|mount_other|setup_cgroup|setup_network|setup_shim|oci_start|oci_create)$/)) {
         start_detail=$0; start_detail_line=NR
       }

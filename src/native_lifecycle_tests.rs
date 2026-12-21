@@ -746,14 +746,6 @@ fn remove_container(run: &mut HealthRun, index: usize) -> bool {
     remove_container_with_phase(run, index, &Cell::new(CleanupPhase::LookupName))
 }
 
-fn remove_container_with_phase(
-    run: &mut HealthRun,
-    index: usize,
-    phase: &Cell<CleanupPhase>,
-) -> bool {
-    remove_lifecycle_container(run, index, phase, None, &mut |_| {})
-}
-
 fn cleanup(run: &mut HealthRun) -> CleanupDisposition {
     cleanup_with_phase(run).0
 }
@@ -795,12 +787,14 @@ fn lifecycle_cleanup_plan(
     plan.into_iter()
 }
 
-fn cleanup_range_with_retirements(
+// The stock and selector-local paths share this single cleanup executor.
+fn cleanup_range_with_io(
     run: &mut HealthRun,
     indices: std::ops::Range<usize>,
     removed: impl Fn(usize) -> bool,
     strict_image: Option<&str>,
     mut observe: impl FnMut(LifecycleCleanupEvent<'_>),
+    mut io: Option<&mut dyn LifecycleCleanupIo>,
 ) -> (CleanupDisposition, Option<CleanupPhase>) {
     let phase = Cell::new(CleanupPhase::LookupName);
     let mut verified = true;
@@ -821,10 +815,26 @@ fn cleanup_range_with_retirements(
         }
     };
     for step in lifecycle_cleanup_plan(&run.attempted, indices, removed) {
+        if let Some(io) = io.as_deref_mut() {
+            io.begin_step(step);
+        }
         let result = match step {
             LifecycleCleanupStep::Remove(index) => {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)
+                    if let Some(io) = io.as_deref_mut() {
+                        let outer_id = io.outer_id();
+                        remove_lifecycle_container_using(
+                            run,
+                            index,
+                            &phase,
+                            strict_image,
+                            &mut observe,
+                            || outer_id,
+                            |run, request| io.request(run, phase.get(), request),
+                        )
+                    } else {
+                        remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)
+                    }
                 }))
                 .unwrap_or(false)
             }
@@ -832,47 +842,37 @@ fn cleanup_range_with_retirements(
                 if strict_image.is_some() {
                     observe(LifecycleCleanupEvent::RoundStarted(Instant::now()));
                 }
-                continue;
+                true
             }
             LifecycleCleanupStep::RoundFinish => {
                 if strict_image.is_some() {
                     observe(LifecycleCleanupEvent::RoundFinished(Instant::now()));
                 }
-                continue;
+                true
             }
             LifecycleCleanupStep::Verify(index) => {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    phase.set(CleanupPhase::ReadbackIdAbsence);
-                    run.ids[index].as_ref().is_some_and(|id| {
-                        let name = &run.names[index];
-                        let before = run.bytes.get();
-                        let id_status = run.inspect(id, true).0;
-                        let after_id = run.bytes.get();
-                        if id_status != 404 {
-                            return false;
-                        }
-                        phase.set(CleanupPhase::ReadbackNameAbsence);
-                        let name_status = run.inspect(name, true).0;
-                        if name_status != 404 {
-                            return false;
-                        }
-                        if strict_image.is_some() {
-                            observe(LifecycleCleanupEvent::Absence(
-                                index,
-                                id,
-                                name,
-                                id_status,
-                                name_status,
-                                after_id - before,
-                                run.bytes.get() - after_id,
-                            ));
-                        }
-                        true
-                    })
+                    verify_lifecycle_absence(
+                        run,
+                        index,
+                        &phase,
+                        strict_image,
+                        &mut observe,
+                        &mut io,
+                    )
                 }))
                 .unwrap_or(false)
             }
         };
+        if let Some(io) = io.as_deref_mut() {
+            io.finish_step();
+        }
+        if matches!(
+            step,
+            LifecycleCleanupStep::RoundStart | LifecycleCleanupStep::RoundFinish
+        ) {
+            continue;
+        }
         record(run, result);
         if strict_image.is_some() && !result {
             return (CleanupDisposition::OuterTeardownRequired, Some(phase.get()));
@@ -1657,16 +1657,28 @@ fn remove_lifecycle_container(
         strict_image,
         observe,
         || required("NATIVE_OUTER_CONTAINER_ID"),
-        |run, request| match request {
-            LifecycleRemovalRequest::Inspect(key) => run.inspect(key, true),
-            LifecycleRemovalRequest::Delete(id) => run.api(
-                "DELETE",
-                &format!("/v{}/containers/{id}?force=1", run.api),
-                None,
-                true,
-            ),
-        },
+        stock_lifecycle_request,
     )
+}
+
+fn remove_container_with_phase(
+    run: &mut HealthRun,
+    index: usize,
+    phase: &Cell<CleanupPhase>,
+) -> bool {
+    remove_lifecycle_container(run, index, phase, None, &mut |_| {})
+}
+
+fn stock_lifecycle_request(run: &HealthRun, request: LifecycleRemovalRequest<'_>) -> (u16, Value) {
+    match request {
+        LifecycleRemovalRequest::Inspect(key) => run.inspect(key, true),
+        LifecycleRemovalRequest::Delete(id) => run.api(
+            "DELETE",
+            &format!("/v{}/containers/{id}?force=1", run.api),
+            None,
+            true,
+        ),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1813,4 +1825,67 @@ enum LifecycleCleanupStep {
     RoundStart,
     Verify(usize),
     RoundFinish,
+}
+
+trait LifecycleCleanupIo {
+    fn begin_step(&mut self, step: LifecycleCleanupStep);
+    fn finish_step(&mut self);
+    fn outer_id(&self) -> String;
+    fn request(
+        &mut self,
+        run: &HealthRun,
+        phase: CleanupPhase,
+        request: LifecycleRemovalRequest<'_>,
+    ) -> (u16, Value);
+}
+
+fn cleanup_range_with_retirements(
+    run: &mut HealthRun,
+    indices: std::ops::Range<usize>,
+    removed: impl Fn(usize) -> bool,
+    strict_image: Option<&str>,
+    observe: impl FnMut(LifecycleCleanupEvent<'_>),
+) -> (CleanupDisposition, Option<CleanupPhase>) {
+    cleanup_range_with_io(run, indices, removed, strict_image, observe, None)
+}
+
+fn verify_lifecycle_absence(
+    run: &HealthRun,
+    index: usize,
+    phase: &Cell<CleanupPhase>,
+    strict_image: Option<&str>,
+    observe: &mut impl FnMut(LifecycleCleanupEvent<'_>),
+    io: &mut Option<&mut dyn LifecycleCleanupIo>,
+) -> bool {
+    let mut inspect = |key| match io.as_deref_mut() {
+        Some(io) => io.request(run, phase.get(), LifecycleRemovalRequest::Inspect(key)),
+        None => run.inspect(key, true),
+    };
+    phase.set(CleanupPhase::ReadbackIdAbsence);
+    run.ids[index].as_ref().is_some_and(|id| {
+        let name = &run.names[index];
+        let before = run.bytes.get();
+        let id_status = inspect(id.as_str()).0;
+        let after_id = run.bytes.get();
+        if id_status != 404 {
+            return false;
+        }
+        phase.set(CleanupPhase::ReadbackNameAbsence);
+        let name_status = inspect(name.as_str()).0;
+        if name_status != 404 {
+            return false;
+        }
+        if strict_image.is_some() {
+            observe(LifecycleCleanupEvent::Absence(
+                index,
+                id,
+                name,
+                id_status,
+                name_status,
+                after_id - before,
+                run.bytes.get() - after_id,
+            ));
+        }
+        true
+    })
 }

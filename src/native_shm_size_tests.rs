@@ -676,7 +676,7 @@ fn live_shm_size_effects_match_engine() {
         &mut run,
         diagnostic.selected,
         || eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_cleanup"),
-        cleanup_with_phase,
+        shm_cleanup_with_phase,
     );
     let cleanup_elapsed = cleanup_started.elapsed();
     terminal_cleanup(&mut run, &owner, disposition);
@@ -713,7 +713,7 @@ fn live_shm_size_effects_match_engine() {
             && work_bytes >= ACQUISITION_BYTES + 1 + 2 * outer_backend.snapshot_extra_bytes()
             && work_bytes <= MAX_BYTES - CLEANUP_BYTES
             && cleanup_calls == OWNER_SLOTS * 9
-            && cleanup_bytes <= CLEANUP_BYTES,
+            && cleanup_bytes <= SHM_CLEANUP_BYTES,
         "closed positive shm accounting"
     );
     assert!(
@@ -885,7 +885,7 @@ fn shm_start_detail(body: &[u8]) -> ShmStartDetail {
     }
     let Ok(payload) = pids::unique_json(body) else {
         return unavailable(if serde_json::from_slice::<Value>(body).is_ok() {
-            "invalid_shape"
+            "strict_refusal"
         } else {
             "invalid_json"
         });
@@ -895,10 +895,37 @@ fn shm_start_detail(body: &[u8]) -> ShmStartDetail {
         .filter(|fields| fields.len() == 1)
         .and_then(|fields| fields.get("message"))
         .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty() && text.bytes().all(|b| matches!(b, b' '..=b'~')))
     else {
         return unavailable("invalid_shape");
     };
+    if message.trim().is_empty() {
+        return unavailable("blank_message");
+    }
+
+    let mut has_layout = false;
+    for byte in message.bytes() {
+        match byte {
+            b' '..=b'~' => {}
+            b'\r' | b'\n' | b'\t' => has_layout = true,
+            _ => return unavailable("other_text"),
+        }
+    }
+    if has_layout {
+        // The pinned v2 shim launcher prints one line, exits 1, and
+        // containerd wraps its complete output without trimming the LF.
+        const SHIM_REEXEC_EAGAIN: &str = concat!(
+            "io.containerd.runc.v2: fork/exec /usr/bin/containerd-shim-runc-v2: ",
+            "resource temporarily unavailable\n: exit status 1: unknown",
+        );
+        return ShmStartDetail {
+            envelope: "message_layout",
+            report: if message == SHIM_REEXEC_EAGAIN {
+                "shim_reexec_eagain"
+            } else {
+                "unrecognised"
+            },
+        };
+    }
     ShmStartDetail {
         envelope: "message",
         report: shm_legacy_report(message).unwrap_or("unrecognised"),
@@ -1386,20 +1413,36 @@ fn shm_private_start_detail_preserves_envelope_and_scope_bounds() {
     for (body, envelope) in [
         (&b" \n\t"[..], "empty"),
         (&br#"{"message":"x"}{}"#[..], "invalid_json"),
-        (&br#"{"message":"x","message":"y"}"#[..], "invalid_shape"),
+        (&b"{\"message\":\"x\ny\"}"[..], "invalid_json"),
+        (&br#"{"message":"x","message":"y"}"#[..], "strict_refusal"),
+        (&br#"{"message":1.5}"#[..], "strict_refusal"),
         (&br#"{"message":"x","extra":0}"#[..], "invalid_shape"),
         (&br#"{"message":false}"#[..], "invalid_shape"),
-        (&br#"{"message":"x\ny"}"#[..], "invalid_shape"),
-        (&br#"{"message":"\u00e9"}"#[..], "invalid_shape"),
-        (&br#"{"message":" "}"#[..], "invalid_shape"),
+        (&br#"{"other":"x"}"#[..], "invalid_shape"),
+        (&br#"["message"]"#[..], "invalid_shape"),
+        (&br#"{"message":""}"#[..], "blank_message"),
+        (&br#"{"message":" \r\n\t"}"#[..], "blank_message"),
+        (&br#"{"message":"\u00a0"}"#[..], "blank_message"),
+        (&br#"{"message":"x\ny"}"#[..], "message_layout"),
+        (&br#"{"message":"x\r\ny\t "}"#[..], "message_layout"),
+        (&br#"{"message":"x\r"}"#[..], "message_layout"),
+        (&br#"{"message":"x\t"}"#[..], "message_layout"),
+        (&br#"{"message":"\u00e9"}"#[..], "other_text"),
+        (&br#"{"message":"x\n\u00e9"}"#[..], "other_text"),
+        (&br#"{"message":"x\t\u0000"}"#[..], "other_text"),
+        (&br#"{"message":"x\u007f"}"#[..], "other_text"),
+        (&br#"{"message":"opaque"}"#[..], "message"),
     ] {
+        let detail = shm_start_detail(body);
         assert_eq!(
-            shm_start_detail(body),
+            detail,
             ShmStartDetail {
                 envelope,
                 report: "unrecognised"
             }
         );
+        assert_eq!(start_reason(body), "unknown");
+        assert!(detail.to_string().len() <= 128);
     }
     let mut at_limit = br#"{"message":"opaque"}"#.to_vec();
     at_limit.resize(8192, b' ');
@@ -1505,6 +1548,85 @@ fn shm_private_start_detail_preserves_envelope_and_scope_bounds() {
         "unknown"
     );
     assert!(observation.selected);
+}
+
+#[test]
+fn shm_private_start_detail_requires_the_complete_shim_reexec_report() {
+    let launcher = "io.containerd.runc.v2: fork/exec /usr/bin/containerd-shim-runc-v2: resource temporarily unavailable";
+    let exact = format!("{launcher}\n: exit status 1: unknown");
+    let encode = |message: &str| serde_json::to_vec(&json!({"message":message})).unwrap();
+    let mut body = encode(&exact);
+    let detail = shm_start_detail(&body);
+    assert_eq!(
+        detail.to_string(),
+        "DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=message_layout report=shim_reexec_eagain"
+    );
+    assert!(detail.to_string().len() <= 128);
+    assert_eq!(start_reason(&body), "unknown");
+    body.resize(8192, b' ');
+    assert_eq!(shm_start_detail(&body), detail);
+    body.push(b' ');
+    assert_eq!(shm_start_detail(&body).envelope, "oversized");
+
+    for message in [
+        format!("OCI runtime create failed: {exact}"),
+        format!("OCI runtime start failed: {exact}"),
+        exact.replace("/usr/bin/containerd-shim-runc-v2", "/proc/self/exe"),
+        exact.replace("io.containerd.runc.v2", "io.containerd.runc.v1"),
+        exact.replace("unavailable", "Unavailable"),
+        exact.replace("resource temporarily unavailable", "permission denied"),
+        exact.replace("exit status 1", "exit status 2"),
+        exact.replace('\n', "\r\n"),
+        format!("{exact}\n"),
+        format!("{exact}: unknown"),
+        format!("opaque\n{exact}"),
+        "runtime: failed to create new OS thread\nfatal error: newosproc".to_owned(),
+        "OCI runtime create failed: blocked\nopaque".to_owned(),
+    ] {
+        let body = encode(&message);
+        assert_eq!(
+            shm_start_detail(&body),
+            ShmStartDetail {
+                envelope: "message_layout",
+                report: "unrecognised",
+            }
+        );
+        assert_eq!(start_reason(&body), "unknown");
+    }
+    for (message, envelope) in [
+        (exact.replace('\n', ""), "message"),
+        (format!("{exact}\u{1b}"), "other_text"),
+    ] {
+        let body = encode(&message);
+        assert_eq!(
+            shm_start_detail(&body),
+            ShmStartDetail {
+                envelope,
+                report: "unrecognised",
+            }
+        );
+        assert_eq!(start_reason(&body), "unknown");
+    }
+    let quoted = serde_json::to_string(&exact).unwrap();
+    for (body, envelope) in [
+        (
+            format!("{{\"message\":{quoted},\"message\":{quoted}}}"),
+            "strict_refusal",
+        ),
+        (
+            format!("{{\"message\":{quoted},\"extra\":null}}"),
+            "invalid_shape",
+        ),
+        (format!("{{\"message\":{quoted}"), "invalid_json"),
+    ] {
+        assert_eq!(
+            shm_start_detail(body.as_bytes()),
+            ShmStartDetail {
+                envelope,
+                report: "unrecognised",
+            }
+        );
+    }
 }
 
 #[test]
@@ -1758,4 +1880,848 @@ fn shm_private_cleanup_row_allows_only_the_first_lookup_band() {
             assert!(output.len() <= 129);
         }
     }
+}
+
+const SHM_CLEANUP_STREAM_BYTES: usize = 8192 + 2048;
+const SHM_CLEANUP_BODY_BYTES: usize = 65_536;
+const SHM_CLEANUP_BYTES: usize = 737_280;
+
+struct ShmCleanup<T> {
+    transport: T,
+    outer_id: String,
+    original_ids: [Option<String>; OWNER_SLOTS],
+    before_calls: usize,
+    before_bytes: usize,
+    max_calls: usize,
+    stock_left: usize,
+    step: Option<LifecycleCleanupStep>,
+    step_stock_left: usize,
+    valid: bool,
+}
+
+trait ShmCleanupTransport {
+    fn stock(&mut self, run: &HealthRun, request: LifecycleRemovalRequest<'_>) -> (u16, Value);
+    fn project(&mut self, run: &HealthRun, path: &str) -> Vec<u8>;
+}
+
+struct NativeShmCleanup;
+
+impl ShmCleanupTransport for NativeShmCleanup {
+    fn stock(&mut self, run: &HealthRun, request: LifecycleRemovalRequest<'_>) -> (u16, Value) {
+        stock_lifecycle_request(run, request)
+    }
+
+    fn project(&mut self, run: &HealthRun, path: &str) -> Vec<u8> {
+        run.capture_timed(
+            &[
+                "python3",
+                "-IB",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/native_shm_cleanup.py"),
+                "--socket",
+                &run.socket,
+                "--path",
+                path,
+            ],
+            None,
+            true,
+            false,
+        )
+    }
+}
+
+fn shm_cleanup_with_phase(run: &mut HealthRun) -> (CleanupDisposition, Option<CleanupPhase>) {
+    let mut io = ShmCleanup::new(run, required("NATIVE_OUTER_CONTAINER_ID"), NativeShmCleanup);
+    io.execute(run)
+}
+
+impl<T: ShmCleanupTransport> ShmCleanup<T> {
+    fn new(run: &HealthRun, outer_id: String, transport: T) -> Self {
+        let original_ids = std::array::from_fn(|index| {
+            run.ids[index]
+                .as_ref()
+                .filter(|id| {
+                    run.attempted[index]
+                        && identifier(id)
+                        && id.as_str() != outer_id
+                        && run.ids.iter().enumerate().all(|(other, registered)| {
+                            other == index || registered.as_ref() != Some(*id)
+                        })
+                })
+                .cloned()
+        });
+        let attempted = run.attempted.iter().filter(|attempt| **attempt).count();
+        let bound = original_ids.iter().flatten().count();
+        Self {
+            transport,
+            outer_id,
+            original_ids,
+            before_calls: run.calls.get(),
+            before_bytes: run.bytes.get(),
+            max_calls: 9 * attempted,
+            stock_left: 9 * attempted - 2 * bound,
+            step: None,
+            step_stock_left: 0,
+            valid: true,
+        }
+    }
+
+    fn execute(&mut self, run: &mut HealthRun) -> (CleanupDisposition, Option<CleanupPhase>) {
+        let result =
+            cleanup_range_with_io(run, 0..OWNER_SLOTS, |_| false, None, |_| {}, Some(self));
+        if self.valid && self.stock_left == 0 && self.byte_room(run.bytes.get(), false) {
+            result
+        } else {
+            (CleanupDisposition::OuterTeardownRequired, result.1)
+        }
+    }
+
+    fn byte_room(&self, bytes: usize, projection: bool) -> bool {
+        bytes
+            .checked_sub(self.before_bytes)
+            .zip(self.stock_left.checked_mul(SHM_CLEANUP_STREAM_BYTES))
+            .and_then(|(spent, stock)| spent.checked_add(stock))
+            .and_then(|needed| {
+                if projection {
+                    needed.checked_add(SHM_CLEANUP_BODY_BYTES + SHM_CLEANUP_STREAM_BYTES)
+                } else {
+                    Some(needed)
+                }
+            })
+            .is_some_and(|needed| needed <= SHM_CLEANUP_BYTES)
+    }
+
+    fn projection_path(
+        &self,
+        run: &HealthRun,
+        phase: CleanupPhase,
+        request: LifecycleRemovalRequest<'_>,
+    ) -> Option<String> {
+        let (Some(LifecycleCleanupStep::Remove(index)), LifecycleRemovalRequest::Inspect(key)) =
+            (self.step, request)
+        else {
+            return None;
+        };
+        let original = self.original_ids[index].as_deref()?;
+        let expected = match phase {
+            CleanupPhase::LookupName => run.names[index].as_str(),
+            CleanupPhase::IdOwnership => original,
+            _ => return None,
+        };
+        let path = format!("/v{}/containers/{key}/json", run.api);
+        assert!(
+            key == expected
+                && run.ids[index].as_deref() == Some(original)
+                && matches!(run.api.as_str(), "1.41" | "1.56")
+                && run.request_allowed("GET", &path),
+            "exact bound shm cleanup GET authorization"
+        );
+        Some(path)
+    }
+
+    fn reconcile(
+        run: &HealthRun,
+        before: (usize, usize),
+        predebited: usize,
+        measured_body: Option<usize>,
+    ) -> bool {
+        let (calls, bytes) = before;
+        if run.calls.get() == calls && measured_body.is_none() && run.bytes.get() == predebited {
+            // The common capture increments its call counter before spawn.
+            run.bytes.set(bytes);
+            return true;
+        }
+        let streams = run.bytes.get().checked_sub(predebited);
+        if calls.checked_add(1) != Some(run.calls.get())
+            || streams.is_none_or(|size| size > SHM_CLEANUP_STREAM_BYTES)
+        {
+            return false;
+        }
+        let settled = match (measured_body, streams) {
+            (Some(body), Some(streams)) => bytes.checked_add(body + streams),
+            _ => predebited.checked_add(SHM_CLEANUP_STREAM_BYTES),
+        };
+        if let Some(settled) = settled {
+            run.bytes.set(settled);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl<T: ShmCleanupTransport> LifecycleCleanupIo for ShmCleanup<T> {
+    fn begin_step(&mut self, step: LifecycleCleanupStep) {
+        self.step = Some(step);
+        self.step_stock_left = match step {
+            LifecycleCleanupStep::Remove(index) if self.original_ids[index].is_some() => 3,
+            LifecycleCleanupStep::Remove(_) => 5,
+            LifecycleCleanupStep::Verify(_) => 2,
+            LifecycleCleanupStep::RoundStart | LifecycleCleanupStep::RoundFinish => 0,
+        };
+    }
+
+    fn finish_step(&mut self) {
+        // Even an unverified Remove leaves both global census reservations intact.
+        if let Some(left) = self.stock_left.checked_sub(self.step_stock_left) {
+            self.stock_left = left;
+        } else {
+            self.valid = false;
+        }
+        self.step_stock_left = 0;
+        self.step = None;
+    }
+
+    fn outer_id(&self) -> String {
+        self.outer_id.clone()
+    }
+
+    fn request(
+        &mut self,
+        run: &HealthRun,
+        phase: CleanupPhase,
+        request: LifecycleRemovalRequest<'_>,
+    ) -> (u16, Value) {
+        let path = self.projection_path(run, phase, request);
+        let projected = path.is_some();
+        let before = (run.calls.get(), run.bytes.get());
+        let predebited = before
+            .1
+            .checked_add(if projected { SHM_CLEANUP_BODY_BYTES } else { 0 })
+            .expect("bounded shm cleanup reservation");
+        assert!(
+            self.valid
+                && before
+                    .0
+                    .checked_sub(self.before_calls)
+                    .is_some_and(|calls| calls < self.max_calls)
+                && self.byte_room(before.1, projected)
+                && (projected || (self.step_stock_left > 0 && self.stock_left > 0))
+                && shm_cleanup_launch_room(run, Instant::now(), before.0, predebited),
+            "reserved shm cleanup request budget"
+        );
+        if !projected {
+            self.stock_left -= 1;
+            self.step_stock_left -= 1;
+        }
+        run.bytes.set(predebited);
+        let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(path) = path {
+                decode_shm_cleanup(&self.transport.project(run, &path))
+                    .expect("closed private shm cleanup projection")
+            } else {
+                let (status, object) = self.transport.stock(run, request);
+                (status, object, 0)
+            }
+        }));
+        self.valid = Self::reconcile(
+            run,
+            before,
+            predebited,
+            response.as_ref().ok().map(|(_, _, body)| *body),
+        ) && self.byte_room(run.bytes.get(), false);
+        match response {
+            Err(error) => std::panic::resume_unwind(error),
+            Ok((status, object, _)) => {
+                assert!(self.valid, "settled shm cleanup counters");
+                (status, object)
+            }
+        }
+    }
+}
+
+fn shm_cleanup_launch_room(run: &HealthRun, now: Instant, calls: usize, bytes: usize) -> bool {
+    if !matches!(
+        run.borrowed_owner_phase,
+        Some(BorrowedOwnerPhase::Cleanup(_))
+    ) || !run.command_capture_room(calls, bytes, true)
+    {
+        return false;
+    }
+    let (remaining, reserve) = run.timer_budget(now, true);
+    native_timer_seconds(remaining, reserve).is_some()
+}
+
+fn decode_shm_cleanup(output: &[u8]) -> Option<(u16, Value, usize)> {
+    if output.len() > 8192 {
+        return None;
+    }
+    let line = output.strip_suffix(b"\n")?;
+    if !line.starts_with(b"{")
+        || !line.ends_with(b"}")
+        || line.contains(&b'\n')
+        || line.contains(&b'\r')
+    {
+        return None;
+    }
+    let frame = pids::unique_json(line).ok()?;
+    if frame.as_object()?.len() != 3 {
+        return None;
+    }
+    let status = match frame.get("status")?.as_u64()? {
+        200 => 200,
+        404 => 404,
+        _ => return None,
+    };
+    let body_bytes = usize::try_from(frame.get("body_bytes")?.as_u64()?).ok()?;
+    if !(1..=SHM_CLEANUP_BODY_BYTES).contains(&body_bytes) {
+        return None;
+    }
+    let object = frame.get("object")?;
+    if status == 404 {
+        return object
+            .is_null()
+            .then_some((status, Value::Null, body_bytes));
+    }
+    let config = object.get("Config")?;
+    let labels = config.get("Labels")?;
+    let name = object.get("Name")?.as_str()?;
+    let image = config.get("Image")?.as_str()?;
+    let safe_text =
+        |text: &str| !text.is_empty() && !text.bytes().any(|byte| byte.is_ascii_control());
+    if object.as_object()?.len() != 3
+        || !identifier(object.get("Id")?.as_str()?)
+        || name.strip_prefix('/')?.is_empty()
+        || !safe_text(name)
+        || config.as_object()?.len() != 2
+        || !safe_text(image)
+        || labels.as_object()?.len() != 1
+    {
+        return None;
+    }
+    let token = labels.get(OWNER)?.as_str()?;
+    (token.len() == 8 && token.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then(|| (status, object.clone(), body_bytes))
+}
+
+#[derive(Clone, Copy)]
+enum ShmCleanupFault {
+    Missing,
+    Status(u16),
+    WrongField(&'static str),
+    InvalidFrame,
+    BeforeLaunch,
+    Uncertain,
+}
+
+struct ShmCleanupTrace {
+    present: [bool; OWNER_SLOTS],
+    calls: Vec<(bool, bool, String)>,
+    faults: Vec<(usize, ShmCleanupFault)>,
+    body_bytes: usize,
+    retained_streams: usize,
+}
+
+impl ShmCleanupTrace {
+    fn new() -> Self {
+        Self {
+            present: [true; OWNER_SLOTS],
+            calls: Vec::new(),
+            faults: Vec::new(),
+            body_bytes: 8192,
+            retained_streams: 0,
+        }
+    }
+
+    fn answer(
+        &mut self,
+        run: &HealthRun,
+        key: &str,
+        projected: bool,
+        delete: bool,
+    ) -> (u16, Value, bool) {
+        let ordinal = self.calls.len();
+        let fault = self
+            .faults
+            .iter()
+            .position(|(at, _)| *at == ordinal)
+            .map(|position| self.faults.remove(position).1);
+        assert!(
+            !matches!(fault, Some(ShmCleanupFault::BeforeLaunch)),
+            "inert launch timer refusal"
+        );
+        self.calls.push((projected, delete, key.into()));
+        run.calls.set(run.calls.get() + 1);
+        if matches!(fault, Some(ShmCleanupFault::Uncertain)) {
+            run.bytes.set(run.bytes.get() + 17);
+            panic!("inert uncertainty after call counter");
+        }
+        let index = (0..OWNER_SLOTS)
+            .find(|&slot| key == run.names[slot] || key == shm_trace_id(slot))
+            .expect("exact inert fixture key");
+        if let Some(ShmCleanupFault::Status(status)) = fault {
+            return (status, Value::Null, false);
+        }
+        if delete {
+            assert!(
+                key == shm_trace_id(index),
+                "exact full-ID mutation in trace"
+            );
+            self.present[index] = false;
+            return (204, Value::Null, false);
+        }
+        if matches!(fault, Some(ShmCleanupFault::Missing)) {
+            self.present[index] = false;
+        }
+        if !self.present[index] {
+            return (404, Value::Null, false);
+        }
+        let mut object = json!({
+            "Id": shm_trace_id(index),
+            "Name": format!("/{}", run.names[index]),
+            "Config": {"Image": run.base, "Labels": {(OWNER): run.run}},
+        });
+        if let Some(ShmCleanupFault::WrongField(field)) = fault {
+            match field {
+                "cross_slot" => object["Id"] = json!(shm_trace_id((index + 1) % OWNER_SLOTS)),
+                "outer" => object["Id"] = json!("f".repeat(64)),
+                "name" => object["Name"] = json!("/foreign"),
+                "image" => object["Config"]["Image"] = json!("foreign"),
+                "label" => object["Config"]["Labels"][OWNER] = json!("FFAA1199"),
+                _ => panic!("closed inert test field"),
+            }
+        }
+        (
+            200,
+            object,
+            matches!(fault, Some(ShmCleanupFault::InvalidFrame)),
+        )
+    }
+}
+
+impl ShmCleanupTransport for ShmCleanupTrace {
+    fn stock(&mut self, run: &HealthRun, request: LifecycleRemovalRequest<'_>) -> (u16, Value) {
+        let (key, delete) = match request {
+            LifecycleRemovalRequest::Inspect(key) => (key, false),
+            LifecycleRemovalRequest::Delete(key) => (key, true),
+        };
+        let (status, object, _) = self.answer(run, key, false, delete);
+        run.bytes.set(run.bytes.get() + 128);
+        self.retained_streams += 128;
+        (status, object)
+    }
+
+    fn project(&mut self, run: &HealthRun, path: &str) -> Vec<u8> {
+        let key = path
+            .strip_prefix(&format!("/v{}/containers/", run.api))
+            .and_then(|path| path.strip_suffix("/json"))
+            .expect("exact inert projection route");
+        let (status, object, invalid) = self.answer(run, key, true, false);
+        let frame = if invalid {
+            b"{}\n".to_vec()
+        } else {
+            format!(
+                "{}\n",
+                json!({"status": status, "body_bytes": self.body_bytes, "object": object})
+            )
+            .into_bytes()
+        };
+        run.bytes.set(run.bytes.get() + frame.len() + 19);
+        self.retained_streams += frame.len() + 19;
+        frame
+    }
+}
+
+fn shm_trace_id(slot: usize) -> String {
+    format!("{:064x}", slot + 1)
+}
+
+fn shm_trace_run(lane: &str, count: usize) -> HealthRun {
+    let mut run = super::default_effect::allowlist_fixture(lane);
+    run.names = CASES
+        .into_iter()
+        .flat_map(|(case, _)| {
+            ["oracle", "rendered"].map(|role| format!("dl-shm-{}-{case}-{role}", run.run))
+        })
+        .collect();
+    run.ids = (0..OWNER_SLOTS)
+        .map(|slot| (slot < count).then(|| shm_trace_id(slot)))
+        .collect();
+    run.attempted = (0..OWNER_SLOTS).map(|slot| slot < count).collect();
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(Instant::now()));
+    run.calls.set(90);
+    run.bytes.set(512 * 1024);
+    run
+}
+
+#[test]
+fn shm_cleanup_tight_trace_retains_exact_removal_and_census_on_all_profiles() {
+    for lane in [
+        "debian11-rootless",
+        "debian11-rootful",
+        "upstream-rootless",
+        "upstream-rootful",
+    ] {
+        let mut run = shm_trace_run(lane, OWNER_SLOTS);
+        let mut io = ShmCleanup::new(&run, "f".repeat(64), ShmCleanupTrace::new());
+        assert_eq!(io.stock_left, 56);
+        let (disposition, phase) = io.execute(&mut run);
+        assert!(disposition == CleanupDisposition::VerifiedAbsent && phase.is_none());
+        assert_eq!(io.stock_left, 0);
+        let calls = &io.transport.calls;
+        assert_eq!(calls.len(), 72);
+        for (index, group) in calls[..40].as_chunks::<5>().0.iter().enumerate() {
+            let id = shm_trace_id(index);
+            let name = &run.names[index];
+            assert_eq!(
+                group,
+                &[
+                    (true, false, name.clone()),
+                    (true, false, id.clone()),
+                    (false, true, id.clone()),
+                    (false, false, id),
+                    (false, false, name.clone()),
+                ]
+            );
+        }
+        let census: Vec<_> = (0..OWNER_SLOTS)
+            .flat_map(|index| {
+                [
+                    (false, false, shm_trace_id(index)),
+                    (false, false, run.names[index].clone()),
+                ]
+            })
+            .collect();
+        assert_eq!(&calls[40..56], census.as_slice());
+        assert_eq!(&calls[56..72], census.as_slice());
+        let bytes = 16 * io.transport.body_bytes + io.transport.retained_streams;
+        assert_eq!(
+            run.begin_borrowed_final(Instant::now(), io.before_calls, io.before_bytes),
+            (72, bytes)
+        );
+    }
+}
+
+#[test]
+fn shm_cleanup_tight_uses_stock_for_unbound_recovery_and_preserves_known_404() {
+    let mut run = shm_trace_run("debian11-rootless", 2);
+    run.ids[1] = None;
+    let mut trace = ShmCleanupTrace::new();
+    trace.faults.push((0, ShmCleanupFault::Missing));
+    let mut io = ShmCleanup::new(&run, "f".repeat(64), trace);
+    assert_eq!(io.stock_left, 16);
+    assert!(io.execute(&mut run).0 == CleanupDisposition::VerifiedAbsent);
+    assert_eq!(run.ids[1].as_deref(), Some(shm_trace_id(1).as_str()));
+    let calls = &io.transport.calls;
+    assert_eq!(calls.len(), 14);
+    assert_eq!(calls[0], (true, false, run.names[0].clone()));
+    assert_eq!(
+        &calls[1..4],
+        &[
+            (false, false, run.names[1].clone()),
+            (false, false, shm_trace_id(1)),
+            (false, true, shm_trace_id(1)),
+        ]
+    );
+    assert!(!calls[1..].iter().any(|(projected, _, _)| *projected));
+    assert_eq!(&calls[6..10], &calls[10..14]);
+    assert_eq!(
+        run.bytes.get() - io.before_bytes,
+        io.transport.body_bytes + io.transport.retained_streams
+    );
+}
+
+#[test]
+fn shm_cleanup_tight_refuses_custody_and_continues_both_census_rounds() {
+    for (ordinal, fault, first, expected_deletes, unbind) in [
+        (
+            0,
+            ShmCleanupFault::WrongField("cross_slot"),
+            CleanupPhase::NameOwnership,
+            1,
+            true,
+        ),
+        (
+            0,
+            ShmCleanupFault::WrongField("outer"),
+            CleanupPhase::NameOwnership,
+            1,
+            true,
+        ),
+        (
+            0,
+            ShmCleanupFault::WrongField("label"),
+            CleanupPhase::NameOwnership,
+            1,
+            false,
+        ),
+        (
+            1,
+            ShmCleanupFault::WrongField("name"),
+            CleanupPhase::IdOwnership,
+            1,
+            false,
+        ),
+        (
+            1,
+            ShmCleanupFault::WrongField("image"),
+            CleanupPhase::IdOwnership,
+            1,
+            false,
+        ),
+        (
+            2,
+            ShmCleanupFault::Status(500),
+            CleanupPhase::Delete,
+            2,
+            false,
+        ),
+        (
+            3,
+            ShmCleanupFault::Status(200),
+            CleanupPhase::PostDeleteIdAbsence,
+            2,
+            false,
+        ),
+        (
+            4,
+            ShmCleanupFault::Status(200),
+            CleanupPhase::PostDeleteNameAbsence,
+            2,
+            false,
+        ),
+        (
+            10,
+            ShmCleanupFault::Status(200),
+            CleanupPhase::ReadbackIdAbsence,
+            2,
+            false,
+        ),
+        (
+            17,
+            ShmCleanupFault::Status(200),
+            CleanupPhase::ReadbackNameAbsence,
+            2,
+            false,
+        ),
+    ] {
+        let mut run = shm_trace_run("upstream-rootless", 2);
+        if unbind {
+            run.ids[0] = None;
+        }
+        let mut trace = ShmCleanupTrace::new();
+        trace.faults.push((ordinal, fault));
+        let mut io = ShmCleanup::new(&run, "f".repeat(64), trace);
+        let (disposition, phase) = io.execute(&mut run);
+        assert!(disposition == CleanupDisposition::OuterTeardownRequired);
+        assert_eq!(phase, Some(first));
+        assert_eq!(io.stock_left, 0);
+        let calls = &io.transport.calls;
+        assert_eq!(
+            calls.iter().filter(|(_, delete, _)| *delete).count(),
+            expected_deletes
+        );
+        let final_name = &run.names[1];
+        assert_eq!(
+            calls.iter().rev().take(2).next_back(),
+            Some(&(false, false, shm_trace_id(1)))
+        );
+        assert_eq!(calls.last(), Some(&(false, false, final_name.clone())));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(p, d, key)| !p && !d && key == final_name)
+                .count(),
+            3
+        );
+        let proof = std::panic::catch_unwind(|| require_verified_result(Ok(7), disposition));
+        assert!(proof.is_err());
+    }
+}
+
+#[test]
+fn shm_cleanup_tight_reconciles_launch_and_uncertain_failures_without_retry() {
+    for (fault, charge, launched) in [
+        (ShmCleanupFault::BeforeLaunch, 0, 0),
+        (
+            ShmCleanupFault::Uncertain,
+            SHM_CLEANUP_BODY_BYTES + SHM_CLEANUP_STREAM_BYTES,
+            1,
+        ),
+        (
+            ShmCleanupFault::InvalidFrame,
+            SHM_CLEANUP_BODY_BYTES + SHM_CLEANUP_STREAM_BYTES,
+            1,
+        ),
+    ] {
+        let mut run = shm_trace_run("debian11-rootless", 1);
+        let mut trace = ShmCleanupTrace::new();
+        trace.faults.push((0, fault));
+        let mut io = ShmCleanup::new(&run, "f".repeat(64), trace);
+        let work: std::thread::Result<()> = std::panic::catch_unwind(|| assert_shm_started(500));
+        let (marker, disposition, phase, _) = finish_shm_cleanup(
+            &mut run,
+            true,
+            || panic!("inert later marker failure"),
+            |run| io.execute(run),
+        );
+        assert_eq!(phase, Some(CleanupPhase::LookupName));
+        let owner = BoundOuterCleanupOwner {
+            snapshot: Value::Null,
+        };
+        terminal_cleanup(&mut run, &owner, disposition);
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            require_verified_result(first_shm_failure(work, marker), disposition)
+        }))
+        .unwrap_err();
+        assert_eq!(
+            first.downcast_ref::<&str>().copied(),
+            Some("shm START requires HTTP 204")
+        );
+        assert!(run.cleaned && disposition == CleanupDisposition::OuterTeardownRequired);
+        assert_eq!(run.calls.get() - io.before_calls, launched + 2);
+        assert_eq!(run.bytes.get() - io.before_bytes, charge + 2 * 128);
+        assert_eq!(io.stock_left, 0);
+        assert_eq!(
+            &io.transport.calls[launched..],
+            &[
+                (false, false, shm_trace_id(0)),
+                (false, false, shm_trace_id(0)),
+            ]
+        );
+    }
+}
+
+#[test]
+fn shm_cleanup_tight_guard_refuses_without_spending_protected_census_room() {
+    let mut run = shm_trace_run("upstream-rootful", OWNER_SLOTS);
+    let mut io = ShmCleanup::new(&run, "f".repeat(64), ShmCleanupTrace::new());
+    let exact = io.before_bytes + SHM_CLEANUP_BYTES
+        - io.stock_left * SHM_CLEANUP_STREAM_BYTES
+        - SHM_CLEANUP_BODY_BYTES
+        - SHM_CLEANUP_STREAM_BYTES;
+    assert!(io.byte_room(exact, true));
+    assert!(!io.byte_room(exact + 1, true));
+    io.transport.body_bytes = SHM_CLEANUP_BODY_BYTES;
+    let (disposition, first) = io.execute(&mut run);
+    assert!(disposition == CleanupDisposition::OuterTeardownRequired);
+    assert_eq!(first, Some(CleanupPhase::LookupName));
+    assert_eq!(io.stock_left, 0);
+    assert!(run.bytes.get() - io.before_bytes <= SHM_CLEANUP_BYTES);
+    assert_eq!(io.transport.calls.iter().filter(|(p, _, _)| *p).count(), 5);
+    assert_eq!(
+        io.transport
+            .calls
+            .iter()
+            .filter(|(p, d, _)| !p && !d)
+            .count(),
+        // The successful first slot has two immediate reads. Each census
+        // reads that slot's ID/name and the other seven IDs, which still exist.
+        2 + 2 * (2 + 7)
+    );
+    let now = run.deadline - Duration::from_secs(60);
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(now - Duration::from_secs(44)));
+    assert!(shm_cleanup_launch_room(
+        &run,
+        now,
+        0,
+        MAX_BYTES - SHM_CLEANUP_STREAM_BYTES
+    ));
+    assert!(!shm_cleanup_launch_room(
+        &run,
+        now,
+        0,
+        MAX_BYTES - SHM_CLEANUP_STREAM_BYTES + 1
+    ));
+    assert!(!shm_cleanup_launch_room(&run, now, MAX_CALLS, 0));
+    assert!(!shm_cleanup_launch_room(
+        &run,
+        now + Duration::from_nanos(1),
+        0,
+        0
+    ));
+    let inherited_cutoff = run.deadline - BorrowedOwnerPhase::FINAL;
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Cleanup(inherited_cutoff));
+    assert!(!shm_cleanup_launch_room(&run, inherited_cutoff, 0, 0));
+    run.borrowed_owner_phase = Some(BorrowedOwnerPhase::WorkRetirement);
+    assert!(!shm_cleanup_launch_room(&run, now, 0, 0));
+}
+
+#[test]
+fn shm_cleanup_tight_no_new_authority_for_wrong_key_alias_or_phase() {
+    let mut run = shm_trace_run("upstream-rootful", 2);
+    let mut io = ShmCleanup::new(&run, "f".repeat(64), ShmCleanupTrace::new());
+    io.begin_step(LifecycleCleanupStep::Remove(0));
+    let wrong = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        io.request(
+            &run,
+            CleanupPhase::IdOwnership,
+            LifecycleRemovalRequest::Inspect(&shm_trace_id(1)),
+        )
+    }));
+    assert!(wrong.is_err() && io.transport.calls.is_empty());
+    io.finish_step();
+
+    run.ids[0] = run.ids[1].clone();
+    let mut io = ShmCleanup::new(&run, "f".repeat(64), ShmCleanupTrace::new());
+    assert!(io.original_ids.iter().all(Option::is_none));
+    assert!(io.execute(&mut run).0 == CleanupDisposition::OuterTeardownRequired);
+    assert!(
+        !io.transport
+            .calls
+            .iter()
+            .any(|(projected, delete, _)| *projected || *delete)
+    );
+
+    let expired = BorrowedOwnerPhase::Cleanup(Instant::now() - BorrowedOwnerPhase::CLEANUP);
+    for phase in [BorrowedOwnerPhase::WorkRetirement, expired] {
+        let mut run = shm_trace_run("debian11-rootless", 1);
+        run.borrowed_owner_phase = Some(phase);
+        let mut io = ShmCleanup::new(&run, "f".repeat(64), ShmCleanupTrace::new());
+        assert!(io.execute(&mut run).0 == CleanupDisposition::OuterTeardownRequired);
+        assert!(io.transport.calls.is_empty());
+        assert_eq!(
+            (run.calls.get(), run.bytes.get()),
+            (io.before_calls, io.before_bytes)
+        );
+    }
+}
+
+#[test]
+fn shm_cleanup_tight_spends_stock_envelope_on_uncertain_delete_without_retry() {
+    let mut run = shm_trace_run("upstream-rootful", 1);
+    let mut trace = ShmCleanupTrace::new();
+    trace.faults.push((2, ShmCleanupFault::Uncertain));
+    let mut io = ShmCleanup::new(&run, "f".repeat(64), trace);
+    let (disposition, first) = io.execute(&mut run);
+    assert!(disposition == CleanupDisposition::OuterTeardownRequired);
+    assert_eq!(first, Some(CleanupPhase::Delete));
+    assert_eq!(run.calls.get() - io.before_calls, 5);
+    assert_eq!(
+        run.bytes.get() - io.before_bytes,
+        2 * io.transport.body_bytes + io.transport.retained_streams + SHM_CLEANUP_STREAM_BYTES
+    );
+    assert_eq!(
+        &io.transport.calls[2..],
+        &[
+            (false, true, shm_trace_id(0)),
+            (false, false, shm_trace_id(0)),
+            (false, false, shm_trace_id(0)),
+        ]
+    );
+}
+
+#[test]
+fn shm_cleanup_tight_projection_receiver_requires_exact_complete_frame() {
+    for count in [8188, 8189, 65_536] {
+        let frame = format!("{{\"status\":404,\"body_bytes\":{count},\"object\":null}}\n");
+        assert_eq!(
+            decode_shm_cleanup(frame.as_bytes()),
+            Some((404, Value::Null, count))
+        );
+    }
+    for bytes in [
+        b"{\"status\":404,\"body_bytes\":65537,\"object\":null}\n".as_slice(),
+        b"{\"status\":404,\"body_bytes\":0,\"object\":null}\n",
+        b"{\"status\":404,\"body_bytes\":1,\"object\":{}}\n",
+        b"{\"status\":200,\"body_bytes\":1,\"object\":null}\n",
+        b"{\"status\":404,\"status\":404,\"body_bytes\":1,\"object\":null}\n",
+        b"{\"status\":404,\"body_bytes\":1.0,\"object\":null}\n",
+        b"{\"status\":404,\"body_bytes\":1,\"object\":null}\r\n",
+        b"{\"status\":404,\"body_bytes\":1,\"object\":null}",
+        b"{\"status\":404,\"body_bytes\":1,\"object\":null}\n\n",
+        b"{\"status\":404,\"body_bytes\":1,\"object\":null,\"extra\":null}\n",
+    ] {
+        assert!(decode_shm_cleanup(bytes).is_none());
+    }
+    assert!(decode_shm_cleanup(&vec![b' '; 8193]).is_none());
 }

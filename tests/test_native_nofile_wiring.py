@@ -811,6 +811,8 @@ fn main() {
             "fn remove_lifecycle_container_using(", "fn cleanup_with_phase(", "fn cleanup_range(",
             "fn cleanup_range_after_removals(", "fn lifecycle_cleanup_slots(",
             "enum LifecycleCleanupStep {", "fn lifecycle_cleanup_plan(", "fn cleanup_range_with_retirements(",
+            "trait LifecycleCleanupIo {", "fn cleanup_range_with_io(", "fn verify_lifecycle_absence(",
+            "fn stock_lifecycle_request(",
         ))
         cleanup += declaration(health, "fn identifier(") + declaration(health, "enum NofileLookupFailure {")
         cleanup += re.search(r"(?m)^const OWNER: [^\n]+$", health)[0] + "\n"

@@ -354,6 +354,34 @@ else:
                 (detail,),
             )
 
+    def test_shm_response_envelopes_keep_report_pairs_closed(self):
+        classified = f"{START_DETAIL} envelope=message_layout report=shim_reexec_eagain"
+        unrecognised = f"{START_DETAIL} envelope=message_layout report=unrecognised"
+        cleanup = f"{CLEANUP_DETAIL} phase=lookup_name lookup_failure=stdout_limit"
+        new_envelopes = ("strict_refusal", "blank_message", "message_layout", "other_text")
+        for layout in ("captured", "direct"):
+            for envelope in new_envelopes:
+                row = f"{START_DETAIL} envelope={envelope} report=unrecognised"
+                with self.subTest(layout=layout, accepted=row):
+                    output = self.failure_frame(layout, start_detail=row, cleanup_detail=cleanup)
+                    self.assert_shm_projection(output, (row, cleanup))
+            output = self.failure_frame(layout, start_detail=classified, cleanup_detail=cleanup)
+            self.assert_shm_projection(output, (classified, cleanup))
+            invalid = (
+                classified.replace("message_layout", envelope)
+                for envelope in ("oversized", "empty", "invalid_json", "invalid_shape", "message",
+                                 "strict_refusal", "blank_message", "other_text")
+            )
+            for row in (
+                *invalid,
+                *(f"{START_DETAIL} envelope={envelope} report=final_pid_eof" for envelope in new_envelopes),
+                classified + " PRIVATE_SHM_CANARY",
+                classified + "\nPRIVATE_SHM_CANARY",
+                classified + "\n" + unrecognised,
+            ):
+                with self.subTest(layout=layout, refused=row):
+                    self.assert_shm_projection(output.replace(classified, row), (cleanup,))
+
     def test_early_shm_cleanup_row_before_caught_panic_preserves_start_detail(self):
         detail = START_DETAIL + " envelope=message report=final_pid_eof"
         cleanup = CLEANUP_DETAIL + " phase=lookup_name lookup_failure=process"
@@ -507,9 +535,15 @@ else:
                      'let owner = BoundOuterCleanupOwner::bind(&run)', 'image_snapshot(&run)',
                      'outer_context(&run)', '!run.image_attempted && run.derived_id.is_none()'):
             self.assertIn(text, source)
-        self.assertEqual(source.count('cleanup_with_phase,'), 1)
+        self.assertEqual(source.count('shm_cleanup_with_phase,'), 1)
         self.assertIn('finish_shm_cleanup( &mut run, diagnostic.selected, '
-                      '|| eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_cleanup"), cleanup_with_phase, )', source)
+                      '|| eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_cleanup"), shm_cleanup_with_phase, )', source)
+        cleanup_entry = source.split('fn shm_cleanup_with_phase(', 1)[1].split('impl<T:', 1)[0]
+        self.assertIn('let mut io = ShmCleanup::new(run, required("NATIVE_OUTER_CONTAINER_ID"), NativeShmCleanup); '
+                      'io.execute(run)', cleanup_entry)
+        execute = source.split('fn execute(&mut self, run: &mut HealthRun)', 1)[1].split('fn byte_room(', 1)[0]
+        self.assertEqual(execute.count('cleanup_range_with_io('), 1)
+        self.assertIn('cleanup_range_with_io(run, 0..OWNER_SLOTS, |_| false, None, |_| {}, Some(self))', execute)
         finish, first_failure = source.split('fn finish_shm_cleanup(', 1)[1].split('fn first_shm_failure', 1)
         self.assertEqual(finish.count('|| cleanup(run)'), 1)
         self.assertLess(finish.index('let marker = std::panic::catch_unwind(std::panic::AssertUnwindSafe(marker));'),
@@ -600,8 +634,29 @@ else:
         self.assertIn('wire.line(64)?', transport)
         self.assertIn('wire.line(MAX_HEADER_BYTES)?', transport)
 
+    def assert_shm_accounting_never_resets(self, source):
+        for counter in ('calls', 'bytes'):
+            self.assertNotRegex(source, rf'\brun\s*\.\s*{counter}\s*\.\s*set\s*\(\s*0\s*\)',
+                                f'SHM {counter} counter reset')
+
+        self.assertNotRegex(source, r'\brun\s*\.\s*deadline\s*(?:[+*/%&|^-]|<<|>>)?=(?!=)',
+                            'SHM deadline assignment')
+
+    def test_appended_shm_budget_resets_are_refused(self):
+        source = (ROOT / 'src/native_shm_size_tests.rs').read_text()
+        for statement, reason in (
+            ('run.calls.set(0);', 'SHM calls counter reset'),
+            ('run.bytes.set(0);', 'SHM bytes counter reset'),
+            ('run.deadline = now + Duration::from_secs(60);', 'SHM deadline assignment'),
+        ):
+            with self.subTest(statement=statement):
+                appended = f'\nfn appended_budget_regression(run: &mut HealthRun, now: Instant) {{\n    {statement}\n}}\n'
+                with self.assertRaisesRegex(AssertionError, reason):
+                    self.assert_shm_accounting_never_resets(source + appended)
+
     def test_original_budgets_remain_closed_and_initial_context_is_separate(self):
-        source = self.source()
+        raw_source = (ROOT / 'src/native_shm_size_tests.rs').read_text()
+        source = re.sub(r'\s+', ' ', raw_source)
         parent = (ROOT / "src/native_health_metadata_tests.rs").read_text()
         for text in ('const MAX_CALLS: usize = 400', 'const MAX_BYTES: usize = 4 * 1024 * 1024',
                      'const CLEANUP_CALLS: usize = 100', 'const CLEANUP_BYTES: usize = 2 * 1024 * 1024'):
@@ -611,9 +666,9 @@ else:
         self.assertIn('started.elapsed() <= Duration::from_secs(180)', source)
         self.assertIn('"accounting":"separate_existing_bound"', source)
         self.assertIn('"max_requests":16,"max_total_bytes":2*1024*1024,"max_elapsed_seconds":15', source)
-        self.assertNotIn('run.calls.set(0)', source)
-        self.assertNotIn('run.bytes.set(0)', source)
-        self.assertNotIn('run.deadline =', source)
+        self.assertIn('const SHM_CLEANUP_BYTES: usize = 737_280;', source)
+        self.assertIn('needed <= SHM_CLEANUP_BYTES', source)
+        self.assert_shm_accounting_never_resets(raw_source)
 
     def test_proof_is_private_source_only_and_closed_diagnostics_have_no_dynamic_payload(self):
         source = self.source()

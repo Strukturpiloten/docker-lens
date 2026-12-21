@@ -77,6 +77,8 @@ class RuntimeCohortWiringTests(unittest.TestCase):
             "cleanup_range": "cleanup_range_after_removals(run, indices, 0)",
             "cleanup_range_after_removals":
                 "cleanup_range_with_retirements(run, indices, |index| index < closed_prefix, None, |_| {})",
+            "cleanup_range_with_retirements":
+                "cleanup_range_with_io(run, indices, removed, strict_image, observe, None)",
             "cleanup_disposition": """
                 if verified { CleanupDisposition::VerifiedAbsent }
                 else { CleanupDisposition::OuterTeardownRequired }
@@ -100,36 +102,57 @@ class RuntimeCohortWiringTests(unittest.TestCase):
         }.items():
             self.assertEqual(compact(body(name)), compact(expected), name)
 
-        execute = body("cleanup_range_with_retirements")
+        execute = body("cleanup_range_with_io")
+        self.assertEqual(execute.count("lifecycle_cleanup_plan("), 1)
         self.assertIn("for step in lifecycle_cleanup_plan(&run.attempted, indices, removed) {", execute)
         self.assertIn(compact("""
             LifecycleCleanupStep::Remove(index) => {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)
+                    if let Some(io) = io.as_deref_mut() {
+                        let outer_id = io.outer_id();
+                        remove_lifecycle_container_using(
+                            run, index, &phase, strict_image, &mut observe,
+                            || outer_id, |run, request| io.request(run, phase.get(), request),
+                        )
+                    } else {
+                        remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)
+                    }
                 })).unwrap_or(false)
             }
         """), compact(execute))
-        verify_arm = "LifecycleCleanupStep::Verify(index) => {"
-        self.assertIn(verify_arm, execute)
-        verify = execute.split(verify_arm, 1)[1]
         self.assertIn(compact("""
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                phase.set(CleanupPhase::ReadbackIdAbsence);
-                run.ids[index].as_ref().is_some_and(|id| {
-                    let name = &run.names[index];
-                    let before = run.bytes.get();
-                    let id_status = run.inspect(id, true).0;
-                    let after_id = run.bytes.get();
-                    if id_status != 404 { return false; }
-                    phase.set(CleanupPhase::ReadbackNameAbsence);
-                    let name_status = run.inspect(name, true).0;
-                    if name_status != 404 { return false; }
-        """), compact(verify))
-        self.assertTrue(compact(verify).endswith(compact("""
-            true
-                })
-            })).unwrap_or(false)
-        }};
+            LifecycleCleanupStep::Verify(index) => {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    verify_lifecycle_absence(run, index, &phase, strict_image, &mut observe, &mut io,)
+                })).unwrap_or(false)
+            }
+        """), compact(execute))
+        verify = body("verify_lifecycle_absence")
+        self.assertEqual(compact(verify), compact("""
+            let mut inspect = |key| match io.as_deref_mut() {
+                Some(io) => io.request(run, phase.get(), LifecycleRemovalRequest::Inspect(key)),
+                None => run.inspect(key, true),
+            };
+            phase.set(CleanupPhase::ReadbackIdAbsence);
+            run.ids[index].as_ref().is_some_and(|id| {
+                let name = &run.names[index];
+                let before = run.bytes.get();
+                let id_status = inspect(id.as_str()).0;
+                let after_id = run.bytes.get();
+                if id_status != 404 { return false; }
+                phase.set(CleanupPhase::ReadbackNameAbsence);
+                let name_status = inspect(name.as_str()).0;
+                if name_status != 404 { return false; }
+                if strict_image.is_some() {
+                    observe(LifecycleCleanupEvent::Absence(
+                        index, id, name, id_status, name_status,
+                        after_id - before, run.bytes.get() - after_id,
+                    ));
+                }
+                true
+            })
+        """))
+        self.assertTrue(compact(execute).endswith(compact("""
         record(run, result);
         if strict_image.is_some() && !result {
             return (CleanupDisposition::OuterTeardownRequired, Some(phase.get()));
@@ -141,13 +164,19 @@ class RuntimeCohortWiringTests(unittest.TestCase):
             if !step_verified { first_unverified.get_or_insert(phase.get()); }
         """), compact(execute))
         self.assertNotIn("run.cleaned=true", compact(execute))
-        self.assertIn("LifecycleRemovalRequest::Inspect(key) => run.inspect(key, true)",
-                      body("remove_lifecycle_container"))
+        self.assertEqual(compact(body("remove_lifecycle_container")), compact("""
+            remove_lifecycle_container_using(
+                run, index, phase, strict_image, observe,
+                || required("NATIVE_OUTER_CONTAINER_ID"), stock_lifecycle_request,
+            )
+        """))
+        stock = body("stock_lifecycle_request")
+        self.assertIn("LifecycleRemovalRequest::Inspect(key) => run.inspect(key, true)", stock)
         self.assertIn(compact("""
             LifecycleRemovalRequest::Delete(id) => run.api(
                 "DELETE", &format!("/v{}/containers/{id}?force=1", run.api), None, true,
             ),
-        """), compact(body("remove_lifecycle_container")))
+        """), compact(stock))
         remove = body("remove_lifecycle_container_using")
         self.assertEqual(re.findall(r"\|\| request\(run, LifecycleRemovalRequest::(\w+)\(([^)]+)\)\)", remove),
                          [("Inspect", "&run.names[index]"), ("Inspect", "&id"), ("Delete", "&id"),
@@ -372,8 +401,11 @@ sys.exit(int(os.environ["STATUS"]))
              "census.iter().copied().take(1).map(LifecycleCleanupStep::Verify)"),
             ("let mut plan: Vec<_> = removals", "let mut plan: Vec<_> = census.clone()"),
             ("remove_lifecycle_container(run, index, &phase, strict_image, &mut observe)", "true"),
-            ("let id_status = run.inspect(id, true).0;", "let id_status = run.inspect(name, true).0;"),
-            ("let name_status = run.inspect(name, true).0;", "let name_status = 404;"),
+            ("cleanup_range_with_io(run, indices, removed, strict_image, observe, None)",
+             "cleanup_range_with_io(run, indices, removed, strict_image, observe, Some(io))"),
+            ("None => run.inspect(key, true)", "None => run.inspect(key, false)"),
+            ("let id_status = inspect(id.as_str()).0;", "let id_status = inspect(name.as_str()).0;"),
+            ("let name_status = inspect(name.as_str()).0;", "let name_status = 404;"),
             ("if strict_image.is_some() && !result {", "if !result {"),
             ("first_unverified.get_or_insert(phase.get());", "first_unverified = Some(phase.get());"),
             ("|| request(run, LifecycleRemovalRequest::Delete(&id))",

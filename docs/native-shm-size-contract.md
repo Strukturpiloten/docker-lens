@@ -21,6 +21,18 @@ It can print closed labels in the job log from that original response. The
 response itself stays private. The original 204 assertion and first failure
 remain authoritative.
 
+A Docker JSON error can encode a newline as an escape. The decoded message can
+then contain a line break. A raw newline inside a JSON string is invalid. The
+diagnostic separates blank messages, messages with line breaks or tabs, and
+other text from wrong JSON shape. A strict-refusal label requires acceptance by
+the generic parser and refusal by the strict parser. Existing printable labels
+remain available only for printable input. Non-message and layout labels carry no
+reported classification except for the exact source-bound shim self-reexec
+EAGAIN wording with a newline. Its closed label describes reported wording only
+and identifies no exhausted resource or cause. The held response remains private
+and each diagnostic row stays within 128 bytes. Response inspection retains
+the inclusive 8,192-byte bound and publishes no path or response text.
+
 When inner cleanup is unverified, a separate label can identify its first
 refused check and, for a name lookup, a failure band if available. This label
 does not prove whether resources are finally absent. A missing or malformed
@@ -33,7 +45,8 @@ establish the failing operation, a task-limit cause or native compatibility. The
 retained failure evidence did not identify the cause. The
 [experiment decision](https://github.com/Strukturpiloten/docker-lens/issues/354#issuecomment-7892677693)
 and [qualification decision](https://github.com/Strukturpiloten/docker-lens/issues/31#issuecomment-7892678188)
-keep fresh native qualification pending. The diagnostic adds no requests, task
+retain their original scope. The [latest outcome](https://github.com/Strukturpiloten/docker-lens/issues/354#issuecomment-7898712385)
+keeps fresh native qualification pending. The diagnostic adds no requests, task
 sampling or retry, and does not change the eight simultaneous canaries, proof,
 limits or cleanup ownership.
 
@@ -224,3 +237,21 @@ and outer readbacks follow verified cleanup and share the 22-second final
 window with proof publication. Every window stays within the invocation
 deadline, including the one-second command kill grace. Prior v1 proof files
 cannot qualify the new scope.
+
+For slots already bound to their original full IDs at terminal cleanup entry,
+the two pre-delete ownership inspections use a bounded projection of the
+original name and ID reads. Each complete response is limited to 65,536 body
+bytes, with up to 8,192 bytes of stdout and 2,048 bytes of stderr. The owner
+reserves the next full response and all still-reachable stock cleanup captures
+before each projected read. It reconciles validated actual bytes once and keeps the full
+charge when completion is uncertain. Insufficient room refuses that read and
+preserves the remaining census allowance. The 737,280-byte ceiling includes
+response bodies and streams, so individually valid maximum-sized responses need
+not all fit together.
+
+An unbound slot keeps the original recovery or handoff path throughout its
+removal. Name and ID ownership checks precede the one exact-ID deletion, and
+the immediate checks and two ordered absence rounds remain required. Uncertain
+removal is not retried. The first failure and bound outer handoff remain in
+force. The original 72-call successful cleanup, 46-second cleanup window,
+22-second final window and inherited 180-second deadline are unchanged.
