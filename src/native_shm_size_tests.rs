@@ -623,13 +623,15 @@ fn live_shm_size_effects_match_engine() {
             create_shm(&mut run, index);
             start_shm(&run, index, &mut diagnostic);
             let configured = configured_shm(&run, index, &image);
+            configured_sizes.push(configured);
+        }
+        for (index, &configured) in configured_sizes.iter().enumerate() {
             let observed = seed_shm(&run, index);
             assert!(
                 expected_capacity(configured, observed.unit, CASES[index / 2].0)
                     == Some(observed.capacity),
                 "configured and measured shm capacity match the exact case"
             );
-            configured_sizes.push(configured);
             assert!(
                 namespaces.insert(observed.ipc),
                 "eight distinct private IPC namespaces"

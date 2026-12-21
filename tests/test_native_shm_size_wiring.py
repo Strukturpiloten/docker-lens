@@ -609,6 +609,142 @@ else:
         self.assertIn('if failure=$(dd ', source)
         self.assertIn('if authored.is_some()', source)
 
+    def assert_shm_configured_inspect_is_read_only(self, source):
+        helper = source.split('fn configured_shm(', 1)[1].split('fn seed_shm(', 1)[0].strip()
+        read = ('run: &HealthRun, index: usize, image: &Value) -> u64 { '
+                'let id = run.ids[index].as_deref().unwrap(); let (status, value) = run.inspect(id, false); ')
+        predicates = (
+            'status == 200 && owned(run, &value, index, Some(id))',
+            'value["Image"] == image["id"] && value["Config"]["Cmd"] == json!(SHM_COMMAND)',
+            'value["Config"]["Entrypoint"].is_null() || value["Config"]["Entrypoint"] == json!([])',
+            'value["Path"] == "sleep" && value["Args"] == json!(["180"])',
+            'running(&value)',
+            'value["Mounts"].as_array().is_some_and(Vec::is_empty)',
+            'value["HostConfig"]["IpcMode"] == "private"',
+        )
+        checks = ''.join(rf'assert!\( {re.escape(predicate)}, "[^"]+" \); ' for predicate in predicates)
+        size = ('let size = value["HostConfig"]["ShmSize"] .as_u64() '
+                '.filter(|size| *size > 0 && *size <= i64::MAX as u64) '
+                '.unwrap_or_else(|| panic!("positive native shm size")); ')
+        authored = re.escape('CASES[index / 2].1.is_none_or(|authored| size == authored)')
+        self.assertRegex(helper, rf'^{re.escape(read)}{checks}{re.escape(size)}'
+                                 rf'assert!\( {authored}, "[^"]+" \); size \}}$')
+
+    def assert_two_pass_seed_schedule(self, source):
+        self.assertIn('const CASES: [(&str, Option<u64>); 4] = [ ("omitted", None), '
+                      '("one_mib", Some(1_048_576)), ("two_mib", Some(2_097_152)), '
+                      '("one_mib_plus_byte", Some(1_048_577)), ];', source)
+        self.assertIn('const OWNER_SLOTS: usize = CASES.len() * 2;', source)
+        self.assert_shm_configured_inspect_is_read_only(source)
+        # The checked pass and the helper declaration own both references.
+        self.assertEqual(len(re.findall(r'\bseed_shm\b', source)), 2, 'seed outside the ordered pass')
+        live = source.split(f'fn {TEST}()', 1)[1].split('#[test]', 1)[0]
+        self.assertIn('run.names = CASES .into_iter() .flat_map(|(case, _)| { '
+                      '["oracle", "rendered"].map(|role| format!("dl-shm-{}-{case}-{role}", run.run)) '
+                      '}) .collect();', live)
+        seed_marker = f'eprintln!("{SEED}");'
+        effects_marker = 'eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_effects");'
+        self.assertEqual(live.count(seed_marker), 1)
+        self.assertEqual(live.count(effects_marker), 1)
+        _, _, work = live.partition(seed_marker)
+        passes, _, effects = work.partition(effects_marker)
+        expected = """
+            let mut configured_sizes = Vec::new();
+            for index in 0..OWNER_SLOTS {
+                create_shm(&mut run, index);
+                start_shm(&run, index, &mut diagnostic);
+                let configured = configured_shm(&run, index, &image);
+                configured_sizes.push(configured);
+            }
+            for (index, &configured) in configured_sizes.iter().enumerate() {
+                let observed = seed_shm(&run, index);
+                assert!(
+                    expected_capacity(configured, observed.unit, CASES[index / 2].0)
+                        == Some(observed.capacity),
+                    "configured and measured shm capacity match the exact case"
+                );
+                assert!(
+                    namespaces.insert(observed.ipc),
+                    "eight distinct private IPC namespaces"
+                );
+                measured.push(observed);
+            }
+            assert!(
+                measured[0].capacity == measured[1].capacity && measured[0].capacity >= CONTROL_BYTES,
+                "observed comparative omission default"
+            );
+        """
+        self.assertEqual(passes.strip(), re.sub(r'\s+', ' ', expected).strip())
+        effect_loop = effects.split('eprintln!("DOCKERLENS_NATIVE_CHECK: shm_size_capture");', 1)[0]
+        before_receipt, _, receipt = effect_loop.partition('containers.push(json!({')
+        expected_effects = """
+            let mut cases = Vec::new();
+            for (case, (name, authored)) in CASES.into_iter().enumerate() {
+                let mut containers = Vec::new();
+                for (role_index, role) in ["oracle", "rendered"].into_iter().enumerate() {
+                    let index = 2 * case + role_index;
+                    let observed = &measured[index];
+                    effect_shm(&run, index, observed);
+                    assert!(
+                        configured_shm(&run, index, &image) == configured_sizes[index],
+                        "stable native shm size after effects"
+                    );
+        """
+        self.assertEqual(before_receipt.strip(), re.sub(r'\s+', ' ', expected_effects).strip())
+        _, _, after_receipt = receipt.partition('}));')
+        self.assertEqual(after_receipt.strip(),
+                         '} cases.push(json!({"case":name,"authored_size_bytes":authored,"containers":containers})); }')
+        for call, count in (('create_shm(', 1), ('start_shm(', 1), ('configured_shm(', 2), ('effect_shm(', 1)):
+            self.assertEqual(live.count(call), count, call)
+
+    def test_seed_pass_starts_only_after_all_eight_owned_starts_and_configured_reads(self):
+        self.assert_two_pass_seed_schedule(self.source())
+
+    def test_two_pass_seed_schedule_refuses_order_and_barrier_regressions(self):
+        source = self.source()
+        start = source.index(f'fn {TEST}()')
+        end = source.index('#[test]', start)
+        live = source[start:end]
+        for old, new in (
+            ('configured_sizes.push(configured); } for (index, &configured) in configured_sizes.iter().enumerate() {',
+             'configured_sizes.push(configured);'),
+            (f'eprintln!("{SEED}");', f'seed_shm(&run, 0); eprintln!("{SEED}");'),
+            ('for index in 0..OWNER_SLOTS {', 'for index in 0..OWNER_SLOTS - 1 {'),
+            ('for index in 0..OWNER_SLOTS {', 'for index in (0..OWNER_SLOTS).rev() {'),
+            ('["oracle", "rendered"].map(|role|', '["rendered", "oracle"].map(|role|'),
+            ('let configured = configured_shm(&run, index, &image);', 'let configured = 1;'),
+            ('start_shm(&run, index, &mut diagnostic); let configured = configured_shm(&run, index, &image);',
+             'let configured = configured_shm(&run, index, &image); start_shm(&run, index, &mut diagnostic);'),
+            ('in configured_sizes.iter().enumerate() {', 'in configured_sizes.iter().enumerate().skip(1) {'),
+            ('in configured_sizes.iter().enumerate() {', 'in configured_sizes.iter().enumerate().rev() {'),
+            ('let observed = seed_shm(&run, index);', 'let observed = seed_shm(&run, 0);'),
+            ('expected_capacity(configured, observed.unit, CASES[index / 2].0)',
+             'expected_capacity(configured_sizes[0], observed.unit, CASES[index / 2].0)'),
+            ('measured.push(observed);', 'effect_shm(&run, index, &observed); measured.push(observed);'),
+            ('for (case, (name, authored)) in CASES.into_iter().enumerate() {',
+             'for (case, (name, authored)) in CASES.into_iter().take(3).enumerate() {'),
+            ('for (role_index, role) in ["oracle", "rendered"].into_iter().enumerate() {',
+             'for (role_index, role) in ["oracle", "rendered"].into_iter().take(1).enumerate() {'),
+        ):
+            with self.subTest(mutation=new):
+                self.assertEqual(live.count(old), 1)
+                with self.assertRaises(AssertionError):
+                    self.assert_two_pass_seed_schedule(source[:start] + live.replace(old, new) + source[end:])
+
+    def test_seed_schedule_refuses_mutating_or_unchecked_setup_helpers(self):
+        source = self.source()
+        for old, new in (
+            ('size } fn seed_shm(', 'let _early = seed_shm(run, index); size } fn seed_shm('),
+            ('assert!( running(&value), "running shm fixture without OOM or restart" );',
+             'assert!( true, "running shm fixture without OOM or restart" );'),
+            ('bind(run, index, id); return; } let container',
+             'bind(run, index, id); let _early = seed_shm(run, index); return; } let container'),
+        ):
+            with self.subTest(mutation=new):
+                self.assertEqual(source.count(old), 1)
+                with self.assertRaises(AssertionError):
+                    self.assert_two_pass_seed_schedule(source.replace(old, new))
+
     def test_one_batched_product_capture_charges_before_io_and_checks_decoded_evidence(self):
         source = self.source()
         capture = source.split('fn acquire_shm(', 1)[1].split('#[test]', 1)[0]

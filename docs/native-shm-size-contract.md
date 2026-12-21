@@ -45,7 +45,7 @@ establish the failing operation, a task-limit cause or native compatibility. The
 retained failure evidence did not identify the cause. The
 [experiment decision](https://github.com/Strukturpiloten/docker-lens/issues/354#issuecomment-7892677693)
 and [qualification decision](https://github.com/Strukturpiloten/docker-lens/issues/31#issuecomment-7892678188)
-retain their original scope. The [latest outcome](https://github.com/Strukturpiloten/docker-lens/issues/354#issuecomment-7898712385)
+retain their original scope. The [follow-up outcome](https://github.com/Strukturpiloten/docker-lens/issues/354#issuecomment-7903096014)
 keeps fresh native qualification pending. The diagnostic adds no requests, task
 sampling or retry, and does not change the eight simultaneous canaries, proof,
 limits or cleanup ownership.
@@ -227,6 +227,28 @@ original six-ID acquisition is unchanged and proves the original decoder cases.
 The unaligned pair uses direct exact inspect, independent guest measurements
 and saturation. Product-decoder coverage of the unaligned case and effects
 for arbitrary sizes, zero and other IPC modes remain deferred.
+
+The selector 24 schedule comparison runs two serial passes. In the first,
+each CLI oracle is still followed by its rendered counterpart, in authored
+case order. Each fixture completes its once-only CREATE and full-ID binding,
+the original HTTP START that must return 204, and its immediate owned running
+and configured inspect. All eight complete those checks before the first seed
+exec. The second pass seeds the same eight IDs in order, compares each
+measurement to its own saved configured size, and keeps every distinct
+same-path canary until all eight seed writes have finished. The effect loop
+still reads back each canary before removing it and retains the original
+capacity and saturation checks, post-effect readbacks and acquisition.
+
+The comparison removes seven completed seed execs from the eighth START
+prefix and runs every seed with all eight fixtures intended to be live.
+Timing changes as well. The canaries witness retention across seed writes.
+They no longer witness whether subsequent container launches disturbed
+earlier canaries. A repeated eighth START refusal can establish that the
+prior seed execs were unnecessary for that observed failure. A passing START
+alone does not identify a cause. Any later failure still blocks qualification.
+The comparison preserves the v2 proof, all four profiles and their mandatory
+readers. One hosted attempt requires separate approval after independent
+review, renewed signed authority and the exact gates.
 
 The v2 totals are 91 Debian / 90 upstream ordinary calls on Podman and 93 / 92
 on Docker, plus 72 owned cleanup captures at most 737,280 bytes. The caps,
