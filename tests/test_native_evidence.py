@@ -606,7 +606,7 @@ class NativeEvidenceTests(unittest.TestCase):
         for family_fixture, family_name, override, missing in (
             (shm_size_fixture, "shm-size-v2", shm_size, shm_size_missing),
             (supplementary_groups_fixture, "supplementary-groups-v2", supplementary_groups, supplementary_groups_missing),
-            (kernel_settings_fixture, "kernel-settings-v3", kernel_settings, kernel_settings_missing),
+            (kernel_settings_fixture, "kernel-settings-v4", kernel_settings, kernel_settings_missing),
         ):
             if family_fixture is kernel_settings_fixture:
                 payload = family_fixture(lane, outer_backend=outer_backend)

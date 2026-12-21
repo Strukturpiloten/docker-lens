@@ -132,7 +132,7 @@ class KernelSettingsSourceTests(unittest.TestCase):
                        'container.runtime.security_options', 'container.runtime.sysctls', 'Origin::Effective',
                        'Availability::Present', 'security.availability==states[offset].security.availability()',
                        'sysctls.availability==states[offset].sysctls.availability()', 'entry.key.as_bytes()==b"net.ipv4.ip_forward"',
-                       '"actual_requests":capture.exchanges().len()', '"actual_expansions":capture.bounds().expansions'):
+                       'actual_requests:capture.exchanges().len()', 'actual_expansions:capture.bounds().expansions'):
             self.assertIn(needle, capture)
         for needle in ('constBODY_ALLOWANCE:usize=512*1024', 'constACQUIRE_CALLS:usize=32', 'constACQUIRE_EXPANSIONS:usize=8',
                        'constACQUIRE_TIME:Duration=Duration::from_secs(10)', 'constCAPTURE_RESPONSE_BYTES:usize=128*1024',
@@ -141,8 +141,14 @@ class KernelSettingsSourceTests(unittest.TestCase):
         self.assertIn('ifbatch.retire.is_some(){run.bytes.set(bytes.checked_sub(remaining.body).unwrap());}', capture)
         self.assertLess(capture.index('decode_capture(&capture)'), capture.index('remaining.after(body_bytes,measured)'))
         self.assertEqual(capture.count('run.calls.set('), 1)
+        wire = source.split('implKernelAcquisition{', 1)[1].split('fnacquisition(', 1)[0]
+        fields = ('selected_ids', 'api', 'daemon_mode_evidence', 'reserved_calls', 'reserved_body_bytes',
+                  'actual_requests', 'actual_body_bytes', 'started_ns', 'elapsed_ns', 'elapsed_limit_ns',
+                  'max_response_bytes', 'actual_expansions', 'joined_ids_sha256', 'bridge_id')
+        self.assertIn('json!([' + ','.join('self.' + field for field in fields) + '])', wire)
+        self.assertIn('.map(KernelAcquisition::wire)', source)
 
-    def test_kernel_owner_retires_only_slots_0_through_5_and_7(self):
+    def test_kernel_owner_retires_only_slots_0_through_5_7_and_8(self):
         source = self.compact()
         for needle in ('run.ids=vec![None;SLOTS]', 'run.attempted=vec![false;SLOTS]', 'BoundOuterCleanupOwner::bind(&run)',
                        '!run.image_attempted&&run.derived_id.is_none()', 'cleanup_calls==TERMINAL_CALLS', 'ordinary_bytes<=MAX_BYTES-CLEANUP_BYTES',
@@ -163,20 +169,7 @@ class KernelSettingsSourceTests(unittest.TestCase):
             'terminal_cleanup(&mutrun,&owner,disposition)', 'require_verified_result(result,disposition)',
             'target.publish_before(&proof,final_cutoff)',
         )
-        schedule = source.split('fnrun_kernel_schedule(', 1)[1].split('structLiveKernelWork', 1)[0]
-        for operation in ('work.acquire(', 'work.retire(', 'work.retired(', 'work.continuity('):
-            self.assertEqual(schedule.count(operation), 1)
-        self.assert_source_order(
-            schedule, 'forbatchinBATCHES{', 'work.begin_effects();', 'forindexinbatch.slots.clone(){',
-            'namespaces.open_fixture(index,||{work.create(index);work.start(index);',
-            'work.inspect(index,WaitOp::RunningInspect)', 'work.effect(index)', 'namespaces.reserve(index,',
-            'work.inspect(index,WaitOp::StableInspect)==state', '==&state.bridge',
-            'work.record_fixture(index,state,observed);', 'work.acquire(&batch);',
-            'ifletSome(retire)=batch.retire{', 'work.retire(retire.clone())',
-            'commit_kernel_retirement(work.attempted(),&mutnamespaces,retire,retirement.disposition,retirement.calls,retirement.bytes',
-            'work.retired(retirement);', 'CONTINUITY_SLOTS.contains(&slot)||slot==SLOTS-1',
-            'forindexinCONTINUITY_SLOTS{work.continuity(index);}',
-        )
+        self.assert_kernel_schedule(source)
         operations = source.split("implKernelWorkOperationsforLiveKernelWork<'_>{", 1)[1].split("implLiveKernelWork<'_>", 1)[0]
         for adapter in ('fncreate(&mutself,index:usize){create_kernel_fixture(self.run,index);}',
                         'fnstart(&mutself,index:usize){start_kernel_fixture(self.run,index);}',
@@ -184,6 +177,9 @@ class KernelSettingsSourceTests(unittest.TestCase):
                         'fneffect(&mutself,index:usize)->Value{effect(self.run,index)}',
                         'fnattempted(&mutself)->&mut[bool]{&mutself.run.attempted}'):
             self.assertIn(adapter, operations)
+        create = source.split('fncreate_kernel_fixture(', 1)[1]
+        self.assertIn('letabsence={let_wait=WaitScope::enter(&run.lane,index,WaitOp::Absence);'
+                      'run.inspect(&run.names[index],false)};assert!(absence.0==404,', create)
         record = operations.split('fnrecord_fixture(', 1)[1].split('fnacquire(', 1)[0]
         self.assert_source_order(record, 'self.slots.push(kernel_slot_receipt(self.run,index,&state,observed,',
                                  'self.states.push(state);')
@@ -196,21 +192,22 @@ class KernelSettingsSourceTests(unittest.TestCase):
                                  'cleanup_kernel(self.run,slots)', 'KernelRetirement{disposition,calls:',
                                  'self.run.calls.get().checked_sub(before.0)', 'self.run.bytes.get().checked_sub(before.1)')
         retired = operations.split('fnretired(', 1)[1].split('fncontinuity(', 1)[0]
-        self.assertIn('*self.retirement_uncertain=false;', retired)
+        self.assert_source_order(retired, 'Some(BorrowedOwnerPhase::Work)', '*self.retirement_uncertain=false;',
+                                 'self.retirement_bytes+=retirement.bytes;', 'self.retirements.push(retirement.wire());')
+        self.assertIn('json!([self.calls,self.bytes,self.started_ns,self.finished_ns])', source)
         finish = source.split("implLiveKernelWork<'_>{", 1)[1].split('fnlive_kernel_settings_match_engine()', 1)[0]
-        self.assert_source_order(finish, 'self.outer_backend.final_snapshot_room(', 'self.run.finish_borrowed_work();')
-        self.assertIn('self.live[..6].iter().all(|live|!live)&&self.live[6]', source)
-        self.assertIn('!self.live[7]&&self.live[8..13].iter().all(|live|*live)', source)
-        commit = source.split('fncommit_kernel_retirement(', 1)[1].split('fnkernel_terminal_disposition(', 1)[0]
-        self.assertLess(commit.index('disposition==CleanupDisposition::VerifiedAbsent'), commit.index('namespaces.release('))
-        self.assertLess(commit.index('calls==slots.len()*REMOVE_AND_VERIFY_CALLS'), commit.index('namespaces.release('))
-        self.assertLess(commit.index('namespaces.release('), commit.index('attempted[slots].fill(false)'))
-        self.assertNotIn('run.ids', commit)
+        self.assert_source_order(
+            finish, 'BODY_ALLOWANCE+self.retirement_bytes+self.continuity_bytes.iter().sum::<usize>()'
+            '+self.outer_backend.snapshot_extra_bytes()',
+            'self.outer_backend.final_snapshot_room(', 'self.run.finish_borrowed_work();',
+        )
+        self.assertEqual(finish.count('self.continuity_bytes.iter().sum::<usize>()'), 1)
         for forbidden in ('run.cleanup()', 'implDrop', 'run.calls.set(0)', 'run.bytes.set(0)', 'run.deadline='):
             self.assertNotIn(forbidden, source)
         markers = re.findall(r'eprintln!\(\s*"([^"]*)"\s*\)', self.raw())
         self.assertEqual(set(markers), {'DOCKERLENS_NATIVE_CHECK: kernel_settings_' + item
-                                      for item in ('context', 'effects', 'capture', 'retire', 'cleanup', 'proof')})
+                                      for item in ('context', 'effects', 'capture', 'retire', 'slot8_continuity',
+                                                   'cleanup', 'proof')})
         self.assertEqual(self.raw().count('eprintln!('), len(markers))
         reader = (ROOT / 'scripts/native_kernel_settings_proof.py').read_text()
         self.assertIn('lambda proof, context: validate_kernel_settings_proof(proof, context, outer_backend=outer_backend)', reader)
@@ -221,9 +218,52 @@ class KernelSettingsSourceTests(unittest.TestCase):
             for capability in ('SecurityOptions', 'Sysctls', 'SysctlIpv4Forward'):
                 self.assertNotIn('Capability::' + capability + ',', capabilities)
 
-    def test_six_continuity_reads_bind_original_generation_before_terminal_cleanup(self):
-        source = self.compact()
-        self.assertIn('constCONTINUITY_SLOTS:[usize;6]=[6,8,9,10,11,12];', source)
+    def assert_kernel_schedule(self, source):
+        self.assertIn('constEARLY_CONTINUITY_SLOT:usize=8;', source)
+        self.assertIn('constLATE_CONTINUITY_SLOTS:[usize;5]=[6,9,10,11,12];', source)
+        namespace_gate = source.split('fnopen_fixture(', 1)[1].split('structAcquisitionBudget', 1)[0]
+        self.assert_source_order(
+            namespace_gate, 'assert!(self.observed.iter().position(Option::is_none)==Some(slot)',
+            'slot<7||(self.live[..6].iter().all(|live|!live)&&self.live[6])',
+            'slot<13||(self.live[7..9].iter().all(|live|!live)&&self.live[9..13].iter().all(|live|*live))',
+            'open();',
+        )
+        schedule = source.split('fnrun_kernel_schedule(', 1)[1].split('structLiveKernelWork', 1)[0]
+        self.assert_source_order(
+            schedule, 'letmutslot8_continuity_verified=false;', 'forbatchinBATCHES{', 'work.begin_effects();',
+            'forindexinbatch.slots.clone(){namespaces.open_fixture(index,||{ifindex==SLOTS-1{',
+            'assert!(slot8_continuity_verified,',
+            'assert!(work.attempted().iter().copied().eq((0..SLOTS).map(|slot|LATE_CONTINUITY_SLOTS.contains(&slot))),'
+            '"exactattemptedkernelfixturerosterbeforeslot13");work.open_slot13();}work.create(index);work.start(index);});',
+            'work.inspect(index,WaitOp::RunningInspect)', 'work.effect(index)', 'namespaces.reserve(index,',
+            'work.inspect(index,WaitOp::StableInspect)==state', '==&state.bridge',
+            'work.record_fixture(index,state,observed);}work.acquire(&batch);',
+            'ifletSome(retire)=batch.retire{verify_kernel_retirement(work,&mutnamespaces,retire);',
+            'ifbatch.slots.contains(&EARLY_CONTINUITY_SLOT){work.continuity(EARLY_CONTINUITY_SLOT);'
+            'slot8_continuity_verified=true;'
+            'verify_kernel_retirement(work,&mutnamespaces,EARLY_CONTINUITY_SLOT..EARLY_CONTINUITY_SLOT+1,);}}}',
+            'LATE_CONTINUITY_SLOTS.contains(&slot)||slot==SLOTS-1',
+            'forindexinLATE_CONTINUITY_SLOTS{work.continuity(index);}',
+        )
+        for operation, count in (('open_slot13', 1), ('create', 1), ('start', 1), ('acquire', 1),
+                                 ('continuity', 2)):
+            self.assertEqual(schedule.count(f'work.{operation}('), count)
+        self.assertEqual(schedule.count('verify_kernel_retirement('), 2)
+        self.assertIn('fnopen_slot13(&mutself){self.slot13_open_ns=Some(self.started.elapsed().as_nanos());}', source)
+        retirement = source.split('fnverify_kernel_retirement(', 1)[1].split('fnrun_kernel_schedule(', 1)[0]
+        self.assert_source_order(retirement, 'work.retire(slots.clone());',
+                                 'commit_kernel_retirement(work.attempted(),namespaces,slots,'
+                                 'retirement.disposition,retirement.calls,retirement.bytes,);',
+                                 'work.retired(retirement);')
+        commit = source.split('fncommit_kernel_retirement(', 1)[1].split('fnkernel_terminal_disposition(', 1)[0]
+        self.assert_source_order(commit, 'assert!(disposition==CleanupDisposition::VerifiedAbsent',
+                                 'attempted[slots.clone()].iter().all(|created|*created)',
+                                 'calls==slots.len()*REMOVE_AND_VERIFY_CALLS',
+                                 '(1..=slots.len()*CLEANUP_SLOT_BYTES).contains(&bytes)',
+                                 'namespaces.release(slots.clone());', 'attempted[slots].fill(false);')
+        self.assertNotIn('run.ids', commit)
+
+    def assert_continuity_binding(self, source):
         self.assertIn('value["State"]["StartedAt"].as_str().filter(|text|timestamp_ns(text).is_some_and(|ns|ns>0))', source)
         self.assertIn('owned(run,value,index,Some(id))&&running(value)', source)
         self.assertIn('letacquired=fixture_sample(run,index,&acquired_body(exchange));', source)
@@ -233,19 +273,25 @@ class KernelSettingsSourceTests(unittest.TestCase):
         continuity = operations.split('fncontinuity(', 1)[1]
         self.assertEqual(continuity.count('verify_kernel_continuity('), 1)
         self.assert_source_order(
-            continuity, 'verify_kernel_continuity(self.run,index,&self.states[index],&self.acquired[index]',
-            'self.continuity_rows.push(row);', 'self.continuity_bytes+=bytes;',
+            continuity, 'verify_kernel_continuity(self.run,index,&self.states[index],&self.acquired[index],'
+            'self.outer_backend,self.started,);self.continuity_rows.push(row);'
+            'ifindex==EARLY_CONTINUITY_SLOT{self.continuity_bytes[0]=bytes;',
+            'eprintln!("DOCKERLENS_NATIVE_CHECK:kernel_settings_slot8_continuity");',
+            '}else{self.continuity_bytes[1]+=bytes;}',
         )
-        self.assertIn('"rows":self.continuity_rows,"bytes":self.continuity_bytes', source)
+        self.assertIn('"rows":self.continuity_rows,"bytes":self.continuity_bytes,'
+                      '"slot13_open_ns":self.slot13_open_ns.expect(', source)
         verify = source.split('fnverify_kernel_continuity(', 1)[1].split('fnkernel_ordinary_calls(', 1)[0]
-        before_request = ('kernel_continuity_room(outer_backend,before.0,before.1)',
+        before_request = ('assert!(run.attempted[index],', 'kernel_continuity_room(outer_backend,before.0,before.1)',
                           'letid=run.ids[index].as_deref().filter(|id|identifier(id))',
                           'format!("/v{}/containers/{id}/json",run.api)',
-                          'run.request_allowed_with_body("GET",&path,None)')
+                          'run.request_allowed_with_body("GET",&path,None)',
+                          'letread_started_ns=(index==EARLY_CONTINUITY_SLOT).then(||started.elapsed().as_nanos());')
         request = 'run.api_capture("GET",&path,None,false).require_success()'
         self.assertEqual(verify.count('run.api_capture('), 1)
         self.assert_source_order(
-            verify, *before_request, request, 'checked_kernel_continuity_row(run,index,&output,acquired,state',
+            verify, *before_request, request, 'checked_kernel_continuity_row(run,index,&output,acquired,state,'
+            'read_started_ns,||started.elapsed().as_nanos(),);',
             'run.bytes.get().checked_sub(before.1).filter(|bytes|(1..=ORDINARY_CAPTURE_ENVELOPE).contains(bytes))',
             'run.calls.get().checked_sub(before.0)==Some(1)', '(row,bytes)',
         )
@@ -253,8 +299,49 @@ class KernelSettingsSourceTests(unittest.TestCase):
         checked = source.split('fnkernel_continuity_body(', 1)[1].split('fnverify_kernel_continuity(', 1)[0]
         self.assertIn(r'output.strip_suffix(b"\n200")', checked)
         self.assertIn('UniqueDiagnosticJson', checked)
-        self.assertIn('observed==*state&&observed.generation==*original', checked)
-        self.assertLess(checked.index('observed==*state'), checked.index('clock()'))
+        self.assert_source_order(
+            checked, 'kernel_continuity_body(output)', 'fixture_sample(run,index,&value)',
+            'assert!(observed==*state&&observed.generation==*original,',
+            'assert_eq!(read_started_ns.is_some(),index==EARLY_CONTINUITY_SLOT);',
+            'vec![json!(index),json!(original.pid),json!(original.started_at),'
+            'json!(observed.generation.pid),json!(observed.generation.started_at),];',
+            'row.extend(read_started_ns.map(|time|json!(time)));', 'row.push(json!(clock()));',
+        )
+
+    def test_six_continuity_reads_bind_original_generation_before_terminal_cleanup(self):
+        self.assert_continuity_binding(self.compact())
+
+    def test_v4_guards_refuse_custody_and_continuity_mutations(self):
+        source = self.compact()
+        for guard, good, bad in (
+                (self.assert_kernel_schedule, 'work.continuity(EARLY_CONTINUITY_SLOT);', ''),
+                (self.assert_kernel_schedule, 'self.live[7..9]', 'self.live[7..8]'),
+                (self.assert_kernel_schedule, 'work.open_slot13();}work.create(index);',
+                 'work.create(index);work.open_slot13();}'),
+                (self.assert_kernel_schedule,
+                 'work.attempted().iter().copied().eq((0..SLOTS).map(|slot|LATE_CONTINUITY_SLOTS.contains(&slot)))',
+                 'work.attempted()[EARLY_CONTINUITY_SLOT]==false'),
+                (self.assert_kernel_schedule, 'work.retired(retirement);', ''),
+                (self.assert_kernel_schedule, '[6,9,10,11,12];', '[8,9,10,11,12];'),
+                (self.assert_continuity_binding, 'observed==*state&&observed.generation==*original',
+                 'observed==*state'),
+                (self.assert_continuity_binding, '(index==EARLY_CONTINUITY_SLOT).then(||started.elapsed().as_nanos())',
+                 '(index==EARLY_CONTINUITY_SLOT).then(||0)'),
+                (self.assert_continuity_binding, 'self.continuity_rows.push(row);',
+                 'ifindex!=EARLY_CONTINUITY_SLOT{self.continuity_rows.push(row);}')):
+            with self.subTest(anchor=good):
+                self.assertIn(good, source)
+                with self.assertRaises(AssertionError):
+                    guard(source.replace(good, bad, 1))
+
+    def test_wide_synthetic_receipt_respects_strict_final_cutoff(self):
+        source = self.raw()
+        self.assertIn('finished < final_cutoff', source)
+        wide = source.split('fn kernel_v4_wide_fixture(', 1)[1]
+        ledger = tuple(int(re.search(rf'"{key}":([\d_]+)_u64', wide)[1])
+                       for key in ('work_ns', 'cleanup_ns', 'final_ns', 'elapsed_ns'))
+        self.assertEqual(ledger, (112_000_000_000, 45_000_000_000, 21_999_999_999, 178_999_999_999))
+        self.assertEqual(sum(ledger[:3]), ledger[3])
 
     def test_cleanup_projection_reserves_full_body_and_preserves_actual_output_charge(self):
         source = self.compact()
@@ -307,17 +394,32 @@ class KernelSettingsSourceTests(unittest.TestCase):
         for forbidden in ('inspect(', 'run.api(', 'kernel_cleanup_inspect('):
             self.assertNotIn(forbidden, guard)
         self.assertIn('fnkernel_cleanup_guard_and_body_accounting_controls_are_nonpositive_on_unknowns()', source)
-        disposition = source.split('fnkernel_terminal_disposition(', 1)[1].split('fnkernel_continuity_room(', 1)[0]
-        self.assertIn('ifretirement_uncertain{CleanupDisposition::OuterTeardownRequired}else{', disposition)
-        self.assertIn('std::panic::catch_unwind(std::panic::AssertUnwindSafe(cleanup))', disposition)
-        terminal = source.index('terminal_cleanup(&mutrun,&owner,disposition)')
-        self.assertLess(source.index('kernel_terminal_disposition(retirement_uncertain,'), terminal)
-        self.assertLess(source.index('cleanup_kernel(&run,0..SLOTS)'), terminal)
-        self.assertLess(terminal, source.index('require_verified_result(result,disposition)'))
+        self.assert_terminal_custody(source)
+        for good, bad in (
+                ('cleanup_kernel(&run,0..SLOTS)', 'cleanup_kernel(&run,9..SLOTS)'),
+                ('forindexinrange.clone(){ifrun.attempted[index]{',
+                 'forindexinrange.clone(){ifLATE_CONTINUITY_SLOTS.contains(&index){'),
+                ('ifretirement_uncertain{CleanupDisposition::OuterTeardownRequired}else{',
+                 'if!retirement_uncertain{CleanupDisposition::OuterTeardownRequired}else{')):
+            with self.subTest(anchor=good):
+                self.assertIn(good, source)
+                with self.assertRaises(AssertionError):
+                    self.assert_terminal_custody(source.replace(good, bad, 1))
         lifecycle = (ROOT / 'src/native_lifecycle_tests.rs').read_text()
         self.assertIn('Err(error) => std::panic::resume_unwind(error)', lifecycle)
         self.assertIn('owner.require_teardown()', lifecycle)
         self.assertIn('run.cleaned = true;', lifecycle)
+
+    def assert_terminal_custody(self, source):
+        cleanup = source.split('fncleanup_kernel(', 1)[1].split('fncommit_kernel_retirement(', 1)[0]
+        self.assertEqual(cleanup.count('forindexinrange.clone(){ifrun.attempted[index]{'), 2)
+        disposition = source.split('fnkernel_terminal_disposition(', 1)[1].split('fnkernel_continuity_room(', 1)[0]
+        self.assertIn('ifretirement_uncertain{CleanupDisposition::OuterTeardownRequired}else{', disposition)
+        self.assertIn('std::panic::catch_unwind(std::panic::AssertUnwindSafe(cleanup))', disposition)
+        self.assert_source_order(
+            source, 'kernel_terminal_disposition(retirement_uncertain,||cleanup_kernel(&run,0..SLOTS))',
+            'terminal_cleanup(&mutrun,&owner,disposition)', 'require_verified_result(result,disposition)',
+        )
 
 
 

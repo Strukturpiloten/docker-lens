@@ -26,13 +26,13 @@ from test_native_logging_proof import fixture as logging_fixture
 # The common context costs 8 upstream calls, plus Debian's package query.
 # ShmSize: 8 fixtures at 8 calls, then 2 final reads.
 # GroupAdd: 10 fixtures at 8 calls, one group-file read, 6 refusal calls,
-# then 2 final reads. Kernel: 14 fixtures at 7 calls, 54 and 9 Work-retirement
-# calls, reservations of 16, 10 and 6, six carry reads and three final reads
+# then 2 final reads. Kernel: 14 fixtures at 7 calls, 54, 9 and 9 Work-retirement
+# calls, reservations of 16, 10 and 6, one early and five late carry reads, and three final reads
 # after the 13/12-call initial context.
 # Docker adds one call at each outer snapshot.
 FAMILIES = ((shm, shm_fixture, "shm_size", (91, 90, 93, 92)),
             (groups, groups_fixture, "supplementary_groups", (114, 113, 116, 115)),
-            (kernel, kernel_fixture, "kernel_settings", (212, 211, 214, 213)))
+            (kernel, kernel_fixture, "kernel_settings", (221, 220, 223, 222)))
 
 
 class SourceAccountingTests(unittest.TestCase):
@@ -74,9 +74,9 @@ class SourceAccountingTests(unittest.TestCase):
                             proof = fixture(lane, outer_backend=backend)
                             # Charge each Work retirement and all six reads once.
                             for retirement in proof["retirement"]:
-                                retirement["bytes"] = 1
-                            proof["continuity"]["bytes"] = 6
-                            byte_floor += 8
+                                retirement[1] = 1
+                            proof["continuity"]["bytes"] = [1, 5]
+                            byte_floor += 9
                             proof["accounting"]["final_bytes"] = 65537 if backend == "docker" else 1
                             proof["accounting"]["before_cleanup_bytes"] = byte_floor - proof["accounting"]["final_bytes"]
                         else:
@@ -86,10 +86,31 @@ class SourceAccountingTests(unittest.TestCase):
                         proof["accounting"]["ordinary_bytes"] = byte_floor
                         self.assertFalse(validate(proof, proof["context"], outer_backend=backend)["catalogue_admission"])
                         if module is kernel:
+                            final_calls = 3 if backend == "podman" else 4
+                            self.assertEqual(proof["accounting"]["final_calls"], final_calls)
+                            self.assertEqual(proof["accounting"]["before_cleanup_calls"], expected_calls - final_calls)
+                            bad = deepcopy(proof)
+                            bad["accounting"]["before_cleanup_calls"] += 1
+                            bad["accounting"]["final_calls"] -= 1
+                            with self.assertRaises(ValueError):
+                                validate(bad, bad["context"], outer_backend=backend)
                             bad = deepcopy(proof)
                             bad["accounting"]["ordinary_bytes"] -= 1
                             bad["accounting"]["before_cleanup_bytes"] -= 1
                             with self.assertRaises(ValueError):
+                                validate(bad, bad["context"], outer_backend=backend)
+                            # Each actual charge must independently move the minimum by exactly one byte.
+                            for part, index in (("retirement", 0), ("retirement", 1), ("retirement", 2),
+                                                ("continuity", 0), ("continuity", 1)):
+                                bad = deepcopy(proof)
+                                if part == "retirement":
+                                    bad[part][index][1] += 1
+                                else:
+                                    bad[part]["bytes"][index] += 1
+                                with self.assertRaises(ValueError):
+                                    validate(bad, bad["context"], outer_backend=backend)
+                                bad["accounting"]["ordinary_bytes"] += 1
+                                bad["accounting"]["before_cleanup_bytes"] += 1
                                 validate(bad, bad["context"], outer_backend=backend)
                         for count in (expected_calls - 1, expected_calls + 1, True):
                             bad = deepcopy(proof)

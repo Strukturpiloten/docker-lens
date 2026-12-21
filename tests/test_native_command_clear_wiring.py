@@ -461,13 +461,13 @@ else:
                                 "capabilities": "named-capabilities-v2.json",
                                 "shm_size": "shm-size-v2.json",
                                 "supplementary_groups": "supplementary-groups-v2.json",
-                                "kernel_settings": "kernel-settings-v3.json",
+                                "kernel_settings": "kernel-settings-v4.json",
                                 "logging": "logging-v2.json",
                             }.get(family, family.replace("_", "-") + "-v1.json")
                             if fault == "kernel_settings_legacy" and family == "kernel_settings":
-                                filename = "kernel-settings-v2.json"
+                                filename = "kernel-settings-v3.json"
                             if fault == "kernel_settings_continuity" and family == "kernel_settings":
-                                proof["continuity"]["rows"][5][3] = SECRET
+                                proof["continuity"]["rows"][5][4] = SECRET
                             path = root / filename
                             separators = (",", ":") if family in ("kernel_settings", "logging") else None
                             path.write_text(json.dumps(proof, separators=separators))

@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
-const CONTRACT: &str = "kernel-settings-v3";
-const FILENAME: &str = "kernel-settings-v3.json";
+const CONTRACT: &str = "kernel-settings-v4";
+const FILENAME: &str = "kernel-settings-v4.json";
 const CASES: [(&str, Option<bool>, Option<u8>); 7] = [
     ("omitted", None, None),
     ("false_zero", Some(false), Some(0)),
@@ -23,7 +23,7 @@ const CASES: [(&str, Option<bool>, Option<u8>); 7] = [
     ("forward_one_only", None, Some(1)),
 ];
 const SLOTS: usize = CASES.len() * 2;
-const RETIRE_SLOTS: usize = 7;
+const RETIRE_SLOTS: usize = 8;
 const OBSERVE_CALLS: usize = 7;
 // Aggregate reservation across all three acquisitions.
 const ACQUIRE_CALLS: usize = 32;
@@ -40,7 +40,8 @@ const TERMINAL_CALLS: usize = TERMINAL_SLOTS * REMOVE_AND_VERIFY_CALLS;
 const CLEANUP_SLOT_BYTES: usize =
     2 * CLEANUP_INSPECT_BODY_BYTES + REMOVE_AND_VERIFY_CALLS * CLEANUP_PROJECTION_ENVELOPE;
 const ORDINARY_CAPTURE_ENVELOPE: usize = 65_550 + 8192;
-const CONTINUITY_SLOTS: [usize; 6] = [6, 8, 9, 10, 11, 12];
+const EARLY_CONTINUITY_SLOT: usize = 8;
+const LATE_CONTINUITY_SLOTS: [usize; 5] = [6, 9, 10, 11, 12];
 
 struct KernelBatch {
     slots: Range<usize>,
@@ -111,7 +112,9 @@ impl KernelNamespaces {
         assert!(
             self.observed.iter().position(Option::is_none) == Some(slot)
                 && (slot < 7 || (self.live[..6].iter().all(|live| !live) && self.live[6]))
-                && (slot < 13 || (!self.live[7] && self.live[8..13].iter().all(|live| *live))),
+                && (slot < 13
+                    || (self.live[7..9].iter().all(|live| !live)
+                        && self.live[9..13].iter().all(|live| *live))),
             "kernel fixture may open only after the required verified retirement"
         );
         open();
@@ -743,6 +746,44 @@ fn validate_acquired_fixtures(
     (kernel_hex(&joined_ids.finalize()), generations)
 }
 
+struct KernelAcquisition {
+    selected_ids: usize,
+    api: String,
+    daemon_mode_evidence: &'static str,
+    reserved_calls: usize,
+    reserved_body_bytes: usize,
+    actual_requests: usize,
+    actual_body_bytes: usize,
+    started_ns: u128,
+    elapsed_ns: u128,
+    elapsed_limit_ns: u128,
+    max_response_bytes: usize,
+    actual_expansions: usize,
+    joined_ids_sha256: String,
+    bridge_id: String,
+}
+
+impl KernelAcquisition {
+    fn wire(&self) -> Value {
+        json!([
+            self.selected_ids,
+            self.api,
+            self.daemon_mode_evidence,
+            self.reserved_calls,
+            self.reserved_body_bytes,
+            self.actual_requests,
+            self.actual_body_bytes,
+            self.started_ns,
+            self.elapsed_ns,
+            self.elapsed_limit_ns,
+            self.max_response_bytes,
+            self.actual_expansions,
+            self.joined_ids_sha256,
+            self.bridge_id
+        ])
+    }
+}
+
 fn acquisition(
     run: &HealthRun,
     batch: &KernelBatch,
@@ -750,7 +791,7 @@ fn acquisition(
     outer_backend: SourceOuterBackend,
     remaining: &mut AcquisitionBudget,
     owner_started: Instant,
-) -> (Value, Vec<FixtureGeneration>) {
+) -> (KernelAcquisition, Vec<FixtureGeneration>) {
     let started = Instant::now();
     let start_index = batch.slots.start;
     let count = batch.slots.len();
@@ -911,11 +952,22 @@ fn acquisition(
     if batch.retire.is_some() {
         run.bytes.set(bytes.checked_sub(remaining.body).unwrap());
     }
-    let receipt = json!({"selected_ids":count,"api":format!("{}.{}",api.major,api.minor),"daemon_mode_evidence":mode,
-        "joined_ids_sha256":joined_ids_sha256,"bridge_id":states[0].bridge,
-        "reserved_calls":reserved_calls,"reserved_body_bytes":body_allowance,"actual_requests":capture.exchanges().len(),"actual_body_bytes":body_bytes,
-        "started_ns":(started-owner_started).as_nanos(),"elapsed_ns":measured.as_nanos(),"elapsed_limit_ns":elapsed.as_nanos(),
-        "max_response_bytes":response_allowance,"actual_expansions":capture.bounds().expansions});
+    let receipt = KernelAcquisition {
+        selected_ids: count,
+        api: format!("{}.{}", api.major, api.minor),
+        daemon_mode_evidence: mode,
+        reserved_calls,
+        reserved_body_bytes: body_allowance,
+        actual_requests: capture.exchanges().len(),
+        actual_body_bytes: body_bytes,
+        started_ns: (started - owner_started).as_nanos(),
+        elapsed_ns: measured.as_nanos(),
+        elapsed_limit_ns: elapsed.as_nanos(),
+        max_response_bytes: response_allowance,
+        actual_expansions: capture.bounds().expansions,
+        joined_ids_sha256,
+        bridge_id: states[0].bridge.clone(),
+    };
     (receipt, generations)
 }
 
@@ -1177,6 +1229,7 @@ fn checked_kernel_continuity_row(
     output: &[u8],
     original: &FixtureGeneration,
     state: &FixtureSample,
+    read_started_ns: Option<u128>,
     clock: impl FnOnce() -> u128,
 ) -> Value {
     let value = kernel_continuity_body(output)
@@ -1184,15 +1237,19 @@ fn checked_kernel_continuity_row(
     let observed = fixture_sample(run, index, &value);
     assert!(
         observed == *state && observed.generation == *original,
-        "unchanged owned live kernel fixture generation after final acquisition"
+        "unchanged owned live kernel fixture generation after acquisition"
     );
-    json!([
-        original.pid,
-        original.started_at,
-        observed.generation.pid,
-        observed.generation.started_at,
-        clock()
-    ])
+    assert_eq!(read_started_ns.is_some(), index == EARLY_CONTINUITY_SLOT);
+    let mut row = vec![
+        json!(index),
+        json!(original.pid),
+        json!(original.started_at),
+        json!(observed.generation.pid),
+        json!(observed.generation.started_at),
+    ];
+    row.extend(read_started_ns.map(|time| json!(time)));
+    row.push(json!(clock()));
+    Value::Array(row)
 }
 
 fn verify_kernel_continuity(
@@ -1203,6 +1260,7 @@ fn verify_kernel_continuity(
     outer_backend: SourceOuterBackend,
     started: Instant,
 ) -> (Value, usize) {
+    assert!(run.attempted[index], "active kernel continuity slot");
     let before = (run.calls.get(), run.bytes.get());
     assert!(
         kernel_continuity_room(outer_backend, before.0, before.1),
@@ -1217,10 +1275,17 @@ fn verify_kernel_continuity(
         run.request_allowed_with_body("GET", &path, None),
         "allowlisted exact native request"
     );
+    let read_started_ns = (index == EARLY_CONTINUITY_SLOT).then(|| started.elapsed().as_nanos());
     let output = run.api_capture("GET", &path, None, false).require_success();
-    let row = checked_kernel_continuity_row(run, index, &output, acquired, state, || {
-        started.elapsed().as_nanos()
-    });
+    let row = checked_kernel_continuity_row(
+        run,
+        index,
+        &output,
+        acquired,
+        state,
+        read_started_ns,
+        || started.elapsed().as_nanos(),
+    );
     let bytes = run
         .bytes
         .get()
@@ -1239,7 +1304,8 @@ fn kernel_ordinary_calls(debian: bool, backend: SourceOuterBackend) -> usize {
         + SLOTS * OBSERVE_CALLS
         + ACQUIRE_CALLS
         + RETIRE_CALLS
-        + CONTINUITY_SLOTS.len()
+        + 1
+        + LATE_CONTINUITY_SLOTS.len()
         + 2 * backend.snapshot_extra_calls()
 }
 
@@ -1269,7 +1335,7 @@ fn kernel_slot_receipt(
 struct KernelEvidence {
     bridge: String,
     cases: Vec<Value>,
-    acquisitions: Vec<Value>,
+    acquisitions: Vec<KernelAcquisition>,
     retirements: Vec<Value>,
     continuity: Value,
 }
@@ -1282,10 +1348,15 @@ impl KernelEvidence {
         outer_ns: (u64, u64),
         accounting: Value,
     ) -> Value {
-        json!({"schema_version":3,"contract":CONTRACT,"scope":"diagonal_and_independently_authored_fields","capability_admission":[],"catalogue_admission":false,
+        let acquisitions: Vec<_> = self
+            .acquisitions
+            .iter()
+            .map(KernelAcquisition::wire)
+            .collect();
+        json!({"schema_version":4,"contract":CONTRACT,"scope":"diagonal_and_independently_authored_fields","capability_admission":[],"catalogue_admission":false,
             "context":context,"borrowed_image":{"id":image_id,"identity":"unchanged","removal":"not_owned"},
             "outer_namespaces":{"net":outer_ns.0,"pid":outer_ns.1,"unchanged":true},
-            "default_bridge_id":self.bridge,"cases":self.cases,"acquisition":self.acquisitions,
+            "default_bridge_id":self.bridge,"cases":self.cases,"acquisition":acquisitions,
             "acquisition_limits":{"max_expansions":ACQUIRE_EXPANSIONS,"route":"explicit_unix_socket","decoded":"effective_security_and_sysctls_agree","byte_scope":"decoded_response_bodies_only",
                 "separate_transport_bounds":{"response_header_bytes":16384,"chunk_line_bytes":64,"chunk_payload_crlf_bytes":2,"final_trailer_line_bytes":16384,"actual_wire_bytes":"not_measured"}},
             "accounting":accounting,"retirement":self.retirements,"continuity":self.continuity,
@@ -1362,8 +1433,15 @@ struct KernelRetirement {
     finished_ns: u128,
 }
 
+impl KernelRetirement {
+    fn wire(&self) -> Value {
+        json!([self.calls, self.bytes, self.started_ns, self.finished_ns])
+    }
+}
+
 trait KernelWorkOperations {
     fn begin_effects(&mut self);
+    fn open_slot13(&mut self);
     fn create(&mut self, index: usize);
     fn start(&mut self, index: usize);
     fn inspect(&mut self, index: usize, operation: WaitOp) -> FixtureSample;
@@ -1376,15 +1454,47 @@ trait KernelWorkOperations {
     fn continuity(&mut self, index: usize);
 }
 
+fn verify_kernel_retirement(
+    work: &mut impl KernelWorkOperations,
+    namespaces: &mut KernelNamespaces,
+    slots: Range<usize>,
+) {
+    let retirement = work.retire(slots.clone());
+    commit_kernel_retirement(
+        work.attempted(),
+        namespaces,
+        slots,
+        retirement.disposition,
+        retirement.calls,
+        retirement.bytes,
+    );
+    work.retired(retirement);
+}
+
 // This is the live producer's operation order. Only the observations and
 // transport are supplied by the caller so the same gates can run inertly.
 fn run_kernel_schedule(work: &mut impl KernelWorkOperations, outer_ns: (u64, u64)) -> String {
     let mut namespaces = KernelNamespaces::new(outer_ns);
     let mut bridge = None;
+    let mut slot8_continuity_verified = false;
     for batch in BATCHES {
         work.begin_effects();
         for index in batch.slots.clone() {
             namespaces.open_fixture(index, || {
+                if index == SLOTS - 1 {
+                    assert!(
+                        slot8_continuity_verified,
+                        "verified slot 8 continuity before slot 13"
+                    );
+                    assert!(
+                        work.attempted()
+                            .iter()
+                            .copied()
+                            .eq((0..SLOTS).map(|slot| LATE_CONTINUITY_SLOTS.contains(&slot))),
+                        "exact attempted kernel fixture roster before slot 13"
+                    );
+                    work.open_slot13();
+                }
                 work.create(index);
                 work.start(index);
             });
@@ -1410,26 +1520,26 @@ fn run_kernel_schedule(work: &mut impl KernelWorkOperations, outer_ns: (u64, u64
         }
         work.acquire(&batch);
         if let Some(retire) = batch.retire {
-            let retirement = work.retire(retire.clone());
-            commit_kernel_retirement(
-                work.attempted(),
-                &mut namespaces,
-                retire,
-                retirement.disposition,
-                retirement.calls,
-                retirement.bytes,
-            );
-            work.retired(retirement);
+            verify_kernel_retirement(work, &mut namespaces, retire);
+            if batch.slots.contains(&EARLY_CONTINUITY_SLOT) {
+                work.continuity(EARLY_CONTINUITY_SLOT);
+                slot8_continuity_verified = true;
+                verify_kernel_retirement(
+                    work,
+                    &mut namespaces,
+                    EARLY_CONTINUITY_SLOT..EARLY_CONTINUITY_SLOT + 1,
+                );
+            }
         }
     }
     assert!(
         work.attempted()
             .iter()
             .copied()
-            .eq((0..SLOTS).map(|slot| CONTINUITY_SLOTS.contains(&slot) || slot == SLOTS - 1)),
+            .eq((0..SLOTS).map(|slot| LATE_CONTINUITY_SLOTS.contains(&slot) || slot == SLOTS - 1)),
         "exact terminal kernel fixture roster"
     );
-    for index in CONTINUITY_SLOTS {
+    for index in LATE_CONTINUITY_SLOTS {
         work.continuity(index);
     }
     bridge.unwrap()
@@ -1444,17 +1554,22 @@ struct LiveKernelWork<'a> {
     slots: Vec<Value>,
     states: Vec<FixtureSample>,
     acquired: Vec<FixtureGeneration>,
-    captures: Vec<Value>,
+    captures: Vec<KernelAcquisition>,
     retirements: Vec<Value>,
     continuity_rows: Vec<Value>,
     retirement_bytes: usize,
-    continuity_bytes: usize,
+    continuity_bytes: [usize; 2],
+    slot13_open_ns: Option<u128>,
     remaining: AcquisitionBudget,
 }
 
 impl KernelWorkOperations for LiveKernelWork<'_> {
     fn begin_effects(&mut self) {
         eprintln!("DOCKERLENS_NATIVE_CHECK: kernel_settings_effects");
+    }
+
+    fn open_slot13(&mut self) {
+        self.slot13_open_ns = Some(self.started.elapsed().as_nanos());
     }
 
     fn create(&mut self, index: usize) {
@@ -1523,9 +1638,7 @@ impl KernelWorkOperations for LiveKernelWork<'_> {
         self.run.borrowed_owner_phase = Some(BorrowedOwnerPhase::Work);
         *self.retirement_uncertain = false;
         self.retirement_bytes += retirement.bytes;
-        self.retirements
-            .push(json!({"calls":retirement.calls,"bytes":retirement.bytes,
-            "started_ns":retirement.started_ns,"finished_ns":retirement.finished_ns}));
+        self.retirements.push(retirement.wire());
     }
 
     fn continuity(&mut self, index: usize) {
@@ -1538,7 +1651,12 @@ impl KernelWorkOperations for LiveKernelWork<'_> {
             self.started,
         );
         self.continuity_rows.push(row);
-        self.continuity_bytes += bytes;
+        if index == EARLY_CONTINUITY_SLOT {
+            self.continuity_bytes[0] = bytes;
+            eprintln!("DOCKERLENS_NATIVE_CHECK: kernel_settings_slot8_continuity");
+        } else {
+            self.continuity_bytes[1] += bytes;
+        }
     }
 }
 
@@ -1548,7 +1666,7 @@ impl LiveKernelWork<'_> {
             self.run.bytes.get()
                 >= BODY_ALLOWANCE
                     + self.retirement_bytes
-                    + self.continuity_bytes
+                    + self.continuity_bytes.iter().sum::<usize>()
                     + self.outer_backend.snapshot_extra_bytes(),
             "ordinary Work ledger includes all bounded kernel reads"
         );
@@ -1562,7 +1680,8 @@ impl LiveKernelWork<'_> {
             cases: kernel_case_rows(&self.slots),
             acquisitions: self.captures,
             retirements: self.retirements,
-            continuity: json!({"rows":self.continuity_rows,"bytes":self.continuity_bytes}),
+            continuity: json!({"rows":self.continuity_rows,"bytes":self.continuity_bytes,
+                "slot13_open_ns":self.slot13_open_ns.expect("verified slot 13 opening")}),
         };
         self.run.finish_borrowed_work();
         evidence
@@ -1628,10 +1747,11 @@ fn live_kernel_settings_match_engine() {
             states: Vec::with_capacity(SLOTS),
             acquired: Vec::with_capacity(SLOTS),
             captures: Vec::with_capacity(BATCHES.len()),
-            retirements: Vec::with_capacity(BATCHES.len() - 1),
-            continuity_rows: Vec::with_capacity(CONTINUITY_SLOTS.len()),
+            retirements: Vec::with_capacity(3),
+            continuity_rows: Vec::with_capacity(1 + LATE_CONTINUITY_SLOTS.len()),
             retirement_bytes: 0,
-            continuity_bytes: 0,
+            continuity_bytes: [0; 2],
+            slot13_open_ns: None,
             remaining: AcquisitionBudget {
                 body: BODY_ALLOWANCE,
                 time: ACQUIRE_TIME,
@@ -1820,7 +1940,7 @@ fn kernel_independent_options_keep_exact_omissions_and_existing_cleanup_reserves
         assert_eq!(literal.get("Sysctls").is_some(), forwarding.is_some());
     }
 
-    assert_eq!((RETIRE_CALLS, TERMINAL_CALLS), (63, 63));
+    assert_eq!((RETIRE_CALLS, TERMINAL_CALLS), (72, 54));
     assert!(std::hint::black_box(TERMINAL_CALLS) <= CLEANUP_CALLS);
     assert!(std::hint::black_box(TERMINAL_SLOTS * CLEANUP_SLOT_BYTES) <= CLEANUP_BYTES);
     let phase = BorrowedOwnerPhase::WorkRetirement;
@@ -1853,7 +1973,7 @@ fn kernel_receipt_and_namespace_controls_refuse_partial_duplicate_and_wrong_kind
 }
 
 #[test]
-fn kernel_v3_open_order_and_namespace_release_require_verified_retirement() {
+fn kernel_v4_open_order_and_namespace_release_require_verified_retirement() {
     let mut namespaces = KernelNamespaces::new((1, 2));
     let mut attempted = [true; SLOTS];
     let opened = Cell::new(0);
@@ -1945,13 +2065,30 @@ fn kernel_v3_open_order_and_namespace_release_require_verified_retirement() {
         CLEANUP_SLOT_BYTES,
     );
     assert!(!attempted[7]);
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open(&namespaces, 13);
+        }))
+        .is_err()
+    );
+    assert_eq!(opened.get(), 26);
+    assert!(!namespaces.reserve(13, 108, 208));
+    commit_kernel_retirement(
+        &mut attempted,
+        &mut namespaces,
+        8..9,
+        CleanupDisposition::VerifiedAbsent,
+        9,
+        CLEANUP_SLOT_BYTES,
+    );
+    assert!(!attempted[8]);
     open(&namespaces, 13);
     assert!(!namespaces.reserve(13, 106, 201));
     assert!(!namespaces.reserve(13, 101, 212));
     assert!(!namespaces.reserve(13, 1, 201));
     assert!(!namespaces.reserve(13, 101, 2));
     assert!(!namespaces.reserve(7, 120, 220));
-    assert!(namespaces.reserve(13, 100, 200));
+    assert!(namespaces.reserve(13, 108, 208));
     assert_eq!(opened.get(), 28);
 
     let mut distinct_kinds = KernelNamespaces::new((1, 2));
@@ -1961,6 +2098,7 @@ fn kernel_v3_open_order_and_namespace_release_require_verified_retirement() {
 #[derive(Clone, Eq, PartialEq)]
 enum KernelTrace {
     Effects,
+    OpenSlot13,
     Create(usize),
     Start(usize),
     RunningInspect(usize),
@@ -1978,11 +2116,17 @@ struct InertKernelWork {
     trace: Vec<KernelTrace>,
     refused_retirement: Option<(usize, CleanupDisposition, usize)>,
     refused_continuity: Option<usize>,
+    retirement_uncertain: bool,
+    diverge_after_slot8_retirement: bool,
 }
 
 impl KernelWorkOperations for InertKernelWork {
     fn begin_effects(&mut self) {
         self.trace.push(KernelTrace::Effects);
+    }
+
+    fn open_slot13(&mut self) {
+        self.trace.push(KernelTrace::OpenSlot13);
     }
 
     fn create(&mut self, index: usize) {
@@ -2019,6 +2163,7 @@ impl KernelWorkOperations for InertKernelWork {
 
     fn retire(&mut self, slots: Range<usize>) -> KernelRetirement {
         self.trace.push(KernelTrace::Retire(slots.clone()));
+        self.retirement_uncertain = true;
         let mut result = KernelRetirement {
             disposition: CleanupDisposition::VerifiedAbsent,
             calls: slots.len() * REMOVE_AND_VERIFY_CALLS,
@@ -2048,8 +2193,13 @@ impl KernelWorkOperations for InertKernelWork {
                 .iter()
                 .all(|created| !created)
         );
+        let diverged = slots.start == EARLY_CONTINUITY_SLOT && self.diverge_after_slot8_retirement;
         self.trace
             .push(KernelTrace::VerifiedRetirement(slots.clone()));
+        self.retirement_uncertain = false;
+        if diverged {
+            self.run.attempted[EARLY_CONTINUITY_SLOT] = true;
+        }
     }
 
     fn continuity(&mut self, index: usize) {
@@ -2066,16 +2216,20 @@ impl KernelWorkOperations for InertKernelWork {
             &kernel_test_frame(&response),
             &acquired.generation,
             &acquired,
-            || 1,
+            (index == EARLY_CONTINUITY_SLOT).then_some(1),
+            || 2,
         );
     }
 }
 
 #[test]
-fn kernel_v3_production_schedule_trace_stops_at_unverified_retirement() {
+fn kernel_v4_production_schedule_trace_stops_at_unverified_retirement() {
     fn effects(trace: &mut Vec<KernelTrace>, slots: Range<usize>) {
         trace.push(KernelTrace::Effects);
         for slot in slots {
+            if slot == 13 {
+                trace.push(KernelTrace::OpenSlot13);
+            }
             trace.extend([
                 KernelTrace::Create(slot),
                 KernelTrace::Start(slot),
@@ -2095,13 +2249,19 @@ fn kernel_v3_production_schedule_trace_stops_at_unverified_retirement() {
     effects(&mut expected, 7..13);
     expected.extend([KernelTrace::Acquire(7..13), KernelTrace::Retire(7..8)]);
     let second_refusal_len = expected.len();
-    expected.push(KernelTrace::VerifiedRetirement(7..8));
+    expected.extend([
+        KernelTrace::VerifiedRetirement(7..8),
+        KernelTrace::Continuity(8),
+        KernelTrace::Retire(8..9),
+    ]);
+    let third_refusal_len = expected.len();
+    expected.push(KernelTrace::VerifiedRetirement(8..9));
     effects(&mut expected, 13..14);
     expected.push(KernelTrace::Acquire(13..14));
-    expected.extend([6, 8, 9, 10, 11, 12].map(KernelTrace::Continuity));
+    expected.extend([6, 9, 10, 11, 12].map(KernelTrace::Continuity));
 
     for (refusal, prefix, live) in [
-        (None, expected.len(), &[6, 8, 9, 10, 11, 12, 13][..]),
+        (None, expected.len(), &[6, 9, 10, 11, 12, 13][..]),
         (
             Some((0, CleanupDisposition::OuterTeardownRequired, 54)),
             first_refusal_len,
@@ -2117,12 +2277,24 @@ fn kernel_v3_production_schedule_trace_stops_at_unverified_retirement() {
             second_refusal_len,
             &[6, 7, 8, 9, 10, 11, 12],
         ),
+        (
+            Some((8, CleanupDisposition::OuterTeardownRequired, 9)),
+            third_refusal_len,
+            &[6, 8, 9, 10, 11, 12],
+        ),
+        (
+            Some((8, CleanupDisposition::VerifiedAbsent, 8)),
+            third_refusal_len,
+            &[6, 8, 9, 10, 11, 12],
+        ),
     ] {
         let mut work = InertKernelWork {
             run: kernel_test_run("upstream-rootless"),
             trace: Vec::new(),
             refused_retirement: refusal,
             refused_continuity: None,
+            retirement_uncertain: false,
+            diverge_after_slot8_retirement: false,
         };
         work.run.attempted.fill(false);
         let registered = work.run.ids.clone();
@@ -2130,7 +2302,23 @@ fn kernel_v3_production_schedule_trace_stops_at_unverified_retirement() {
             run_kernel_schedule(&mut work, (1, 2))
         }));
         if refusal.is_some() {
-            assert!(result.is_err());
+            let cleanup_attempted = Cell::new(false);
+            let disposition = kernel_terminal_disposition(work.retirement_uncertain, || {
+                cleanup_attempted.set(true);
+                CleanupDisposition::VerifiedAbsent
+            });
+            assert!(
+                work.retirement_uncertain
+                    && !cleanup_attempted.get()
+                    && disposition == CleanupDisposition::OuterTeardownRequired
+            );
+            let first = result.unwrap_err();
+            let message = *first.downcast_ref::<&str>().unwrap();
+            let completion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                require_verified_result::<String>(Err(first), disposition)
+            }))
+            .unwrap_err();
+            assert_eq!(completion.downcast_ref::<&str>(), Some(&message));
         } else {
             assert_eq!(result.unwrap(), "c".repeat(64));
         }
@@ -2148,14 +2336,74 @@ fn kernel_v3_production_schedule_trace_stops_at_unverified_retirement() {
 }
 
 #[test]
-fn kernel_v3_final_continuity_refusal_still_invokes_terminal_cleanup() {
-    let active_slots = [6, 8, 9, 10, 11, 12, 13];
-    for (refuse_continuity, uncertain_cleanup) in [(false, false), (true, false), (true, true)] {
+fn kernel_v4_divergent_attempted_roster_refuses_before_slot13_open() {
+    let mut work = InertKernelWork {
+        run: kernel_test_run("upstream-rootless"),
+        trace: Vec::new(),
+        refused_retirement: None,
+        refused_continuity: None,
+        retirement_uncertain: false,
+        diverge_after_slot8_retirement: true,
+    };
+    work.run.attempted.fill(false);
+    let registered = work.run.ids.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_kernel_schedule(&mut work, (1, 2))
+    }));
+    assert!(work.trace.ends_with(&[
+        KernelTrace::VerifiedRetirement(7..8),
+        KernelTrace::Continuity(8),
+        KernelTrace::Retire(8..9),
+        KernelTrace::VerifiedRetirement(8..9),
+        KernelTrace::Effects,
+    ]));
+    assert!(!work.trace.iter().any(|step| matches!(
+        step,
+        KernelTrace::OpenSlot13 | KernelTrace::Create(13) | KernelTrace::Start(13)
+    )));
+    assert_eq!(work.run.ids, registered);
+    let cleanup_attempted = Cell::new(false);
+    let disposition = kernel_terminal_disposition(work.retirement_uncertain, || {
+        kernel_cleanup_with(&work.run.attempted, &work.run.ids, &"f".repeat(64), || {
+            cleanup_attempted.set(true);
+            let active = work
+                .run
+                .attempted
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, attempted)| attempted.then_some(slot))
+                .collect::<Vec<_>>();
+            assert_eq!(active, [6, 8, 9, 10, 11, 12]);
+            CleanupDisposition::VerifiedAbsent
+        })
+    });
+    assert!(cleanup_attempted.get() && disposition == CleanupDisposition::VerifiedAbsent);
+    let completion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        require_verified_result(result, disposition)
+    }))
+    .unwrap_err();
+    assert_eq!(
+        completion.downcast_ref::<&str>(),
+        Some(&"exact attempted kernel fixture roster before slot 13")
+    );
+}
+
+#[test]
+fn kernel_v4_continuity_refusal_still_invokes_terminal_cleanup() {
+    for (refused_continuity, uncertain_cleanup) in [
+        (None, false),
+        (Some(8), false),
+        (Some(8), true),
+        (Some(12), false),
+        (Some(12), true),
+    ] {
         let mut work = InertKernelWork {
             run: kernel_test_run("upstream-rootless"),
             trace: Vec::new(),
             refused_retirement: None,
-            refused_continuity: refuse_continuity.then_some(12),
+            refused_continuity,
+            retirement_uncertain: false,
+            diverge_after_slot8_retirement: false,
         };
         work.run.attempted.fill(false);
         let registered = work.run.ids.clone();
@@ -2163,27 +2411,33 @@ fn kernel_v3_final_continuity_refusal_still_invokes_terminal_cleanup() {
             run_kernel_schedule(&mut work, (1, 2))
         }));
         assert_eq!(work.run.ids, registered);
-        assert!(work.trace.ends_with(&[
-            KernelTrace::Acquire(13..14),
-            KernelTrace::Continuity(6),
-            KernelTrace::Continuity(8),
-            KernelTrace::Continuity(9),
-            KernelTrace::Continuity(10),
-            KernelTrace::Continuity(11),
-            KernelTrace::Continuity(12),
-        ]));
-        let retirements = work.trace.iter().filter_map(|step| match step {
-            KernelTrace::VerifiedRetirement(slots) => Some(slots.clone()),
-            _ => None,
-        });
-        assert!(retirements.eq([0..6, 7..8]));
+        let active_slots = if refused_continuity == Some(8) {
+            assert!(work.trace.ends_with(&[
+                KernelTrace::Acquire(7..13),
+                KernelTrace::Retire(7..8),
+                KernelTrace::VerifiedRetirement(7..8),
+                KernelTrace::Continuity(8),
+            ]));
+            assert!(!work.trace.contains(&KernelTrace::OpenSlot13));
+            [6, 8, 9, 10, 11, 12]
+        } else {
+            assert!(work.trace.ends_with(&[
+                KernelTrace::Acquire(13..14),
+                KernelTrace::Continuity(6),
+                KernelTrace::Continuity(9),
+                KernelTrace::Continuity(10),
+                KernelTrace::Continuity(11),
+                KernelTrace::Continuity(12),
+            ]));
+            [6, 9, 10, 11, 12, 13]
+        };
 
         let mut cleanup_attempts = Vec::new();
         let mut cleanup_disposition = None;
         let mut success_reads = Vec::new();
         let mut published = false;
         let completion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let disposition = kernel_terminal_disposition(false, || {
+            let disposition = kernel_terminal_disposition(work.retirement_uncertain, || {
                 cleanup_attempts.push(
                     work.run
                         .attempted
@@ -2212,15 +2466,15 @@ fn kernel_v3_final_continuity_refusal_still_invokes_terminal_cleanup() {
                     CleanupDisposition::VerifiedAbsent
                 })
         );
-        if refuse_continuity {
-            let error = completion.expect_err("the final continuity refusal must survive cleanup");
+        if refused_continuity.is_some() {
+            let error = completion.expect_err("the continuity refusal must survive cleanup");
             let message = error
                 .downcast_ref::<&str>()
                 .copied()
                 .or_else(|| error.downcast_ref::<String>().map(String::as_str));
             assert_eq!(
                 message,
-                Some("unchanged owned live kernel fixture generation after final acquisition")
+                Some("unchanged owned live kernel fixture generation after acquisition")
             );
             assert!(success_reads.is_empty() && !published);
         } else {
@@ -2232,7 +2486,7 @@ fn kernel_v3_final_continuity_refusal_still_invokes_terminal_cleanup() {
 }
 
 #[test]
-fn kernel_v3_terminal_preserves_first_failure_and_never_retries_uncertain_retirement() {
+fn kernel_v4_terminal_preserves_first_failure_and_never_retries_uncertain_retirement() {
     assert!(
         kernel_terminal_disposition(true, || panic!("forbidden inner retry"))
             == CleanupDisposition::OuterTeardownRequired
@@ -2251,7 +2505,7 @@ fn kernel_v3_terminal_preserves_first_failure_and_never_retries_uncertain_retire
 }
 
 #[test]
-fn kernel_v3_accounts_exact_requests_and_keeps_shared_budget_edges() {
+fn kernel_v4_accounts_exact_requests_and_keeps_shared_budget_edges() {
     let slots = BATCHES.map(|batch| (batch.slots, batch.reserved_calls, batch.retire));
     assert_eq!(
         slots,
@@ -2273,7 +2527,9 @@ fn kernel_v3_accounts_exact_requests_and_keeps_shared_budget_edges() {
         ACQUIRE_CALLS
     );
     assert_eq!(ACQUIRE_CALLS, 32);
-    assert_eq!(CONTINUITY_SLOTS, [6, 8, 9, 10, 11, 12]);
+    assert_eq!(LATE_CONTINUITY_SLOTS, [6, 9, 10, 11, 12]);
+    assert_eq!((RETIRE_CALLS, TERMINAL_CALLS), (72, 54));
+    assert_eq!(TERMINAL_SLOTS * CLEANUP_SLOT_BYTES, 1_339_392);
 
     let all = AcquisitionBudget {
         body: BODY_ALLOWANCE,
@@ -2297,11 +2553,15 @@ fn kernel_v3_accounts_exact_requests_and_keeps_shared_budget_edges() {
     assert_eq!((last.body, last.time), (0, Duration::ZERO));
 
     for (backend, upstream, debian, room) in [
-        (SourceOuterBackend::Podman, 211, 212, 1_875_926),
-        (SourceOuterBackend::Docker, 213, 214, 1_810_390),
+        (SourceOuterBackend::Podman, 220, 221, 1_875_926),
+        (SourceOuterBackend::Docker, 222, 223, 1_810_390),
     ] {
         assert_eq!(kernel_ordinary_calls(false, backend), upstream);
         assert_eq!(kernel_ordinary_calls(true, backend), debian);
+        assert_eq!(
+            upstream + TERMINAL_CALLS,
+            274 + 2 * backend.snapshot_extra_calls()
+        );
         assert!(backend.final_snapshot_room(0, room, 3));
         assert!(!backend.final_snapshot_room(0, room + 1, 3));
         let calls = MAX_CALLS - CLEANUP_CALLS - 4 - backend.snapshot_extra_calls();
@@ -2345,7 +2605,7 @@ fn kernel_test_frame(value: &Value) -> Vec<u8> {
 }
 
 #[test]
-fn kernel_v3_continuity_binds_the_actual_exact_response_and_acquired_generation() {
+fn kernel_v4_continuity_binds_the_actual_exact_response_and_acquired_generation() {
     for lane in [
         "debian11-rootless",
         "debian11-rootful",
@@ -2353,75 +2613,100 @@ fn kernel_v3_continuity_binds_the_actual_exact_response_and_acquired_generation(
         "upstream-rootful",
     ] {
         let run = kernel_test_run(lane);
-        let earlier = kernel_test_inspect(&run, 12);
-        let sample = fixture_sample(&run, 12, &earlier);
-        let frame = kernel_test_frame(&earlier);
-        let row =
-            checked_kernel_continuity_row(&run, 12, &frame, &sample.generation, &sample, || {
-                110_000_000_000
-            });
-        assert_eq!(
-            row,
-            json!([
-                u64::MAX - 12,
-                "9999-12-31T23:59:59.999999999Z",
-                u64::MAX - 12,
-                "9999-12-31T23:59:59.999999999Z",
-                110_000_000_000_u64
-            ])
-        );
-        for (path, replacement) in [
-            ("/Id", run.ids[11].as_ref().unwrap().as_str().into()),
-            ("/Name", "/wrong".into()),
-            ("/Image", format!("sha256:{}", "d".repeat(64)).into()),
-            (
-                "/Config/Labels/io.dockerlens.native-run",
-                "other-run".into(),
-            ),
-            ("/State/Pid", json!(1)),
-            ("/State/Pid", json!(0)),
-            ("/State/StartedAt", "1970-01-01T00:00:00Z".into()),
-            ("/State/StartedAt", "0001-01-01T00:00:00Z".into()),
-            ("/State/StartedAt", "9999-12-31T23:59:59.999999998Z".into()),
-            ("/State/Running", false.into()),
-            ("/RestartCount", 1.into()),
-            (
-                "/NetworkSettings/Networks/bridge/NetworkID",
-                "d".repeat(64).into(),
-            ),
-        ] {
-            let mut changed = earlier.clone();
-            *changed.pointer_mut(path).unwrap() = replacement;
-            let changed = kernel_test_frame(&changed);
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    checked_kernel_continuity_row(
-                        &run,
-                        12,
-                        &changed,
-                        &sample.generation,
-                        &sample,
-                        || panic!("check clock before admitting invalid witness"),
-                    );
-                }))
-                .is_err(),
-                "{path}"
-            );
-        }
-        let transposed = fixture_sample(&run, 11, &kernel_test_inspect(&run, 11));
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for index in [8, 12] {
+            let read_started_ns = (index == 8).then_some(84_000_000_000_u128);
+            let earlier = kernel_test_inspect(&run, index);
+            let sample = fixture_sample(&run, index, &earlier);
+            let frame = kernel_test_frame(&earlier);
+            let read = |response: &[u8], generation: &FixtureGeneration, clock: &Cell<bool>| {
                 checked_kernel_continuity_row(
                     &run,
-                    12,
-                    &frame,
-                    &transposed.generation,
+                    index,
+                    response,
+                    generation,
                     &sample,
-                    || panic!("transposed acquisition must fail first"),
+                    read_started_ns,
+                    || {
+                        clock.set(true);
+                        110_000_000_000
+                    },
+                )
+            };
+            let clock = Cell::new(false);
+            let row = read(&frame, &sample.generation, &clock);
+            assert!(clock.replace(false));
+            let pid = u64::MAX - index as u64;
+            let started_at = "9999-12-31T23:59:59.999999999Z";
+            assert_eq!(
+                row,
+                if index == 8 {
+                    json!([
+                        8,
+                        pid,
+                        started_at,
+                        pid,
+                        started_at,
+                        84_000_000_000_u64,
+                        110_000_000_000_u64
+                    ])
+                } else {
+                    json!([12, pid, started_at, pid, started_at, 110_000_000_000_u64])
+                }
+            );
+            for (path, replacement) in [
+                ("/Id", run.ids[11].as_ref().unwrap().as_str().into()),
+                ("/Name", "/wrong".into()),
+                ("/Image", format!("sha256:{}", "d".repeat(64)).into()),
+                (
+                    "/Config/Labels/io.dockerlens.native-run",
+                    "other-run".into(),
+                ),
+                ("/State/Pid", json!(1)),
+                ("/State/Pid", json!(0)),
+                ("/State/StartedAt", "1970-01-01T00:00:00Z".into()),
+                ("/State/StartedAt", "0001-01-01T00:00:00Z".into()),
+                ("/State/StartedAt", "9999-12-31T23:59:59.999999998Z".into()),
+                ("/State/Running", false.into()),
+                ("/RestartCount", 1.into()),
+                (
+                    "/NetworkSettings/Networks/bridge/NetworkID",
+                    "d".repeat(64).into(),
+                ),
+                ("/HostConfig/NetworkMode", "host".into()),
+                ("/Config/Cmd/0", "wrong-program".into()),
+            ] {
+                let mut changed = earlier.clone();
+                *changed.pointer_mut(path).unwrap() = replacement;
+                let changed = kernel_test_frame(&changed);
+                assert!(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        read(&changed, &sample.generation, &clock);
+                    }))
+                    .is_err(),
+                    "{path}"
                 );
-            }))
-            .is_err()
-        );
+                assert!(!clock.get(), "invalid response cannot stamp its validation");
+            }
+            let sibling_response = kernel_test_inspect(&run, index ^ 1);
+            let transposed = fixture_sample(&run, index ^ 1, &sibling_response);
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    read(&frame, &transposed.generation, &clock);
+                }))
+                .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    read(
+                        &kernel_test_frame(&sibling_response),
+                        &transposed.generation,
+                        &clock,
+                    );
+                }))
+                .is_err()
+            );
+            assert!(!clock.get());
+        }
         assert!(
             kernel_continuity_body(
                 br#"{"Id":"x","Id":"y"}
@@ -2435,7 +2720,7 @@ fn kernel_v3_continuity_binds_the_actual_exact_response_and_acquired_generation(
 }
 
 #[test]
-fn kernel_v3_acquired_roster_binds_actual_inspect_identity_and_bridge() {
+fn kernel_v4_acquired_roster_binds_actual_inspect_identity_and_bridge() {
     use crate::acquisition::SelectedRoot;
     use crate::evidence::{CaptureBounds, HttpStatus, ProtectedValue};
     use crate::version::ObservationId;
@@ -2540,8 +2825,62 @@ fn kernel_v3_acquired_roster_binds_actual_inspect_identity_and_bridge() {
 }
 
 #[test]
-fn kernel_v3_compact_receipt_uses_the_original_rust_publisher_cap() {
-    let run = kernel_test_run("debian11-rootless");
+fn kernel_v4_compact_receipt_uses_the_original_rust_publisher_cap() {
+    for (lane, outer_image) in [
+        (
+            "debian11-rootless",
+            "docker-debian-11-conformance-rootless:v1.0.0",
+        ),
+        ("debian11-rootful", "docker-debian-11-rootful:v1.0.0"),
+        (
+            "upstream-rootless",
+            "docker-29-8-1-conformance-rootless:v29.8.1",
+        ),
+        ("upstream-rootful", "docker-29-rootful:v29.8.1"),
+    ] {
+        for (backend_name, backend) in [
+            ("podman", SourceOuterBackend::Podman),
+            ("docker", SourceOuterBackend::Docker),
+        ] {
+            let (context, mut proof) = kernel_v4_wide_fixture(lane, outer_image, backend);
+            let payload = private_proof_bytes(&proof, PRIVATE_PROOF_LIMIT);
+            assert_eq!(payload, serde_json::to_vec(&proof).unwrap());
+
+            // These are synthetic bytes, available to the repository reader
+            // control with --nocapture. The Rust test needs no Python.
+            println!("KERNEL_V4_TEST_CONTEXT {lane} {backend_name} {context}");
+            println!(
+                "KERNEL_V4_TEST_RECEIPT {lane} {backend_name} {}",
+                std::str::from_utf8(&payload).unwrap()
+            );
+
+            let socket = context["outer"]["socket_source"].as_str().unwrap();
+            let added = PRIVATE_PROOF_LIMIT - payload.len();
+            proof["context"]["outer"]["socket_source"] =
+                json!(format!("{}{}", "x".repeat(added), socket));
+            assert_eq!(
+                private_proof_bytes(&proof, PRIVATE_PROOF_LIMIT).len(),
+                PRIVATE_PROOF_LIMIT
+            );
+            proof["context"]["outer"]["socket_source"] =
+                json!(format!("{}{}", "x".repeat(added + 1), socket));
+            assert!(
+                std::panic::catch_unwind(|| { private_proof_bytes(&proof, PRIVATE_PROOF_LIMIT) })
+                    .is_err()
+            );
+        }
+    }
+}
+
+fn kernel_v4_wide_fixture(
+    lane: &str,
+    outer_image: &str,
+    backend: SourceOuterBackend,
+) -> (Value, Value) {
+    let run = kernel_test_run(lane);
+    let debian = lane.starts_with("debian11-");
+    let rootless = run.mode == DaemonMode::Rootless;
+    let api = if debian { "1.41" } else { "1.49" };
     let states: Vec<_> = (0..SLOTS)
         .map(|index| fixture_sample(&run, index, &kernel_test_inspect(&run, index)))
         .collect();
@@ -2566,20 +2905,43 @@ fn kernel_v3_compact_receipt_uses_the_original_rust_publisher_cap() {
         }), elapsed));
     }
 
-    let acquisitions = BATCHES.into_iter().zip([
-        (20_000_000_000_u64, 524_288, 10_000_000_000_u64),
-        (70_000_000_000, 414_288, 8_999_999_999),
-        (101_000_000_000, 304_288, 7_999_999_998),
-    ]).map(|(batch, (started, body, limit))| {
-        let joined = batch.slots.clone().map(|index| format!("{}\n", run.ids[index].as_deref().unwrap())).collect::<String>();
-        json!({"selected_ids":batch.slots.len(),"api":"1.41","daemon_mode_evidence":"rootless_observed",
-            "joined_ids_sha256":kernel_hex(&Sha256::digest(joined.as_bytes())), "bridge_id":states[0].bridge,
-            "reserved_calls":batch.reserved_calls,"reserved_body_bytes":body,"actual_requests":batch.slots.len()+3,
-            "actual_body_bytes":110_000,"started_ns":started,"elapsed_ns":1_000_000_001_u64,"elapsed_limit_ns":limit,
-            "max_response_bytes":CAPTURE_RESPONSE_BYTES,"actual_expansions":batch.slots.len()+1})
-    }).collect();
-    let rows: Vec<_> = CONTINUITY_SLOTS
+    let acquisitions = BATCHES
         .into_iter()
+        .zip([
+            (20_000_000_000_u128, 524_288, 10_000_000_000_u128),
+            (70_000_000_000, 414_288, 8_999_999_999),
+            (101_000_000_000, 304_288, 7_999_999_998),
+        ])
+        .map(|(batch, (started, body, limit))| {
+            let joined = batch
+                .slots
+                .clone()
+                .map(|index| format!("{}\n", run.ids[index].as_deref().unwrap()))
+                .collect::<String>();
+            KernelAcquisition {
+                selected_ids: batch.slots.len(),
+                api: api.into(),
+                daemon_mode_evidence: if rootless {
+                    "rootless_observed"
+                } else {
+                    "unknown_with_independent_rootful_context"
+                },
+                reserved_calls: batch.reserved_calls,
+                reserved_body_bytes: body,
+                actual_requests: batch.slots.len() + 3,
+                actual_body_bytes: 110_000,
+                started_ns: started,
+                elapsed_ns: 1_000_000_001,
+                elapsed_limit_ns: limit,
+                max_response_bytes: CAPTURE_RESPONSE_BYTES,
+                actual_expansions: batch.slots.len() + 1,
+                joined_ids_sha256: kernel_hex(&Sha256::digest(joined.as_bytes())),
+                bridge_id: states[0].bridge.clone(),
+            }
+        })
+        .collect();
+    let rows: Vec<_> = std::iter::once(EARLY_CONTINUITY_SLOT)
+        .chain(LATE_CONTINUITY_SLOTS)
         .enumerate()
         .map(|(offset, slot)| {
             let fixture = kernel_test_inspect(&run, slot);
@@ -2590,7 +2952,14 @@ fn kernel_v3_compact_receipt_uses_the_original_rust_publisher_cap() {
                 &kernel_test_frame(&fixture),
                 &state.generation,
                 state,
-                || 105_000_000_000 + offset as u128,
+                (slot == EARLY_CONTINUITY_SLOT).then_some(86_000_000_000),
+                || {
+                    if slot == EARLY_CONTINUITY_SLOT {
+                        87_000_000_000
+                    } else {
+                        105_000_000_000 + offset as u128
+                    }
+                },
             )
         })
         .collect();
@@ -2599,29 +2968,47 @@ fn kernel_v3_compact_receipt_uses_the_original_rust_publisher_cap() {
         bridge: states[0].bridge.clone(),
         cases: kernel_case_rows(&slots),
         acquisitions,
-        retirements: vec![
-            json!({"calls":54,"bytes":550_000,"started_ns":22_000_000_000_u64,"finished_ns":30_000_000_000_u64}),
-            json!({"calls":9,"bytes":75_000,"started_ns":72_000_000_000_u64,"finished_ns":85_000_000_000_u64}),
-        ],
-        continuity: json!({"rows":rows,"bytes":CONTINUITY_SLOTS.len()*ORDINARY_CAPTURE_ENVELOPE}),
+        retirements: [
+            (54, 550_000, 22_000_000_000, 30_000_000_000),
+            (9, 75_000, 72_000_000_000, 85_000_000_000),
+            (9, 80_000, 88_000_000_000, 92_000_000_000),
+        ]
+        .map(|(calls, bytes, started_ns, finished_ns)| {
+            KernelRetirement {
+                disposition: CleanupDisposition::VerifiedAbsent,
+                calls,
+                bytes,
+                started_ns,
+                finished_ns,
+            }
+            .wire()
+        })
+        .into(),
+        continuity: json!({"rows":rows,"bytes":[ORDINARY_CAPTURE_ENVELOPE,
+            LATE_CONTINUITY_SLOTS.len()*ORDINARY_CAPTURE_ENVELOPE], "slot13_open_ns":93_000_000_000_u64}),
     };
-    let context = json!({"candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":"20.10.5+dfsg1",
-        "rendering_api":"1.41","acquisition_api":"1.41","mode":"rootless","docker_package":"20.10.5+dfsg1-1+deb11u2",
-        "fixture_image":run.base,"daemon_uid":u32::MAX,
+    let context = json!({"candidate_sha":run.candidate,"run_id":run.run,"lane":run.lane,"engine_release":if debian {"20.10.5+dfsg1"} else {"29.8.1"},
+        "rendering_api":run.api,"acquisition_api":api,"mode":if rootless {"rootless"} else {"rootful"},
+        "docker_package":if debian {"20.10.5+dfsg1-1+deb11u2"} else {""},
+        "fixture_image":run.base,"daemon_uid":if rootless {u32::MAX} else {0},
         "outer":{"id":"f".repeat(64),"name":format!("dl-native-{}",run.run),"owner":run.run,
-            "image":format!("ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:{}", "a".repeat(64)),
+            "image":format!("ghcr.io/strukturpiloten/{outer_image}@sha256:{}", "a".repeat(64)),
             "data_volume":format!("dl-native-data-{}",run.run),"socket_source":format!("/{}/socket","x".repeat(99)),
             "privileged":true,"memory_bytes":4_294_967_296_u64,"cpu_quota":200_000,"cpu_period":100_000,"pids_limit":512}});
+    let ordinary_calls = kernel_ordinary_calls(debian, backend);
+    let final_calls = 3 + backend.snapshot_extra_calls();
+    let before_cleanup_bytes = 1_800_000;
+    let final_bytes = 3 * ORDINARY_CAPTURE_ENVELOPE + backend.snapshot_extra_bytes();
     let accounting = json!({
-        "ordinary_calls":214,"ordinary_bytes":2_000_000,"before_cleanup_calls":210,"before_cleanup_bytes":1_800_000,
-        "cleanup_calls":63,"cleanup_bytes":1_400_000,"final_calls":4,"final_bytes":200_000,
-        "work_ns":110_000_000_000_u64,"cleanup_ns":40_000_000_000_u64,"final_ns":20_000_000_000_u64,
-        "elapsed_ns":170_000_000_000_u64,"deadline_ns":180_000_000_000_u64,"cleanup_reserve_seconds":46,"final_reserve_seconds":22,
+        "ordinary_calls":ordinary_calls,"ordinary_bytes":before_cleanup_bytes+final_bytes,
+        "before_cleanup_calls":ordinary_calls-final_calls,"before_cleanup_bytes":before_cleanup_bytes,
+        "cleanup_calls":TERMINAL_CALLS,"cleanup_bytes":TERMINAL_SLOTS*CLEANUP_SLOT_BYTES,"final_calls":final_calls,"final_bytes":final_bytes,
+        "work_ns":112_000_000_000_u64,"cleanup_ns":45_000_000_000_u64,"final_ns":21_999_999_999_u64,
+        "elapsed_ns":178_999_999_999_u64,"deadline_ns":180_000_000_000_u64,"cleanup_reserve_seconds":46,"final_reserve_seconds":22,
         "initial_context_acquisition":{"max_requests":16,"max_body_bytes":2097152,"max_elapsed_seconds":15,"accounting":"separate_existing_bound"}
     });
-    let rootless_context = context.clone();
-    let mut proof = evidence.proof(
-        context,
+    let proof = evidence.proof(
+        context.clone(),
         &json!(states[0].image),
         (u64::MAX - 60, u64::MAX - 61),
         accounting,
@@ -2633,38 +3020,5 @@ fn kernel_v3_compact_receipt_uses_the_original_rust_publisher_cap() {
             .len(),
         107
     );
-    let rootless = private_proof_bytes(&proof, PRIVATE_PROOF_LIMIT);
-    assert_eq!(rootless, serde_json::to_vec(&proof).unwrap());
-    let mut rootful_context = rootless_context.clone();
-    rootful_context["lane"] = json!("debian11-rootful");
-    rootful_context["mode"] = json!("rootful");
-    rootful_context["daemon_uid"] = json!(0);
-    rootful_context["outer"]["image"] = json!(format!(
-        "ghcr.io/strukturpiloten/docker-debian-11-rootful:v1.0.0@sha256:{}",
-        "a".repeat(64)
-    ));
-    proof["context"] = rootful_context.clone();
-    for acquired in proof["acquisition"].as_array_mut().unwrap() {
-        acquired["daemon_mode_evidence"] = json!("unknown_with_independent_rootful_context");
-    }
-    let rootful = private_proof_bytes(&proof, PRIVATE_PROOF_LIMIT);
-    assert_eq!(rootful, serde_json::to_vec(&proof).unwrap());
-    assert!(rootful.len() > rootless.len());
-    let added = PRIVATE_PROOF_LIMIT - rootful.len() + 1;
-    proof["context"]["outer"]["socket_source"] =
-        json!(format!("/{}/socket", "x".repeat(99 + added)));
-    assert!(std::panic::catch_unwind(|| private_proof_bytes(&proof, PRIVATE_PROOF_LIMIT)).is_err());
-
-    // Only synthetic fixture bytes. The repository-level reader control can
-    // request these with --nocapture; ordinary Cargo tests need no Python.
-    for (profile, context, payload) in [
-        ("rootless", rootless_context, rootless),
-        ("rootful", rootful_context, rootful),
-    ] {
-        println!("KERNEL_V3_TEST_CONTEXT_{profile}={context}");
-        println!(
-            "KERNEL_V3_TEST_RECEIPT_{profile}={}",
-            std::str::from_utf8(&payload).unwrap()
-        );
-    }
+    (context, proof)
 }

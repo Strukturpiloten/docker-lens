@@ -1,5 +1,8 @@
 # Architecture decisions
 
+- [0069: Kernel settings slot 8 retirement comparison](0069-kernel-settings-slot-eight-retirement.md)
+  versions the private schedule for evaluation, with qualification pending.
+
 - [0068: Private named-capabilities retirement experiment](0068-named-capabilities-private-retirement.md)
   versions the private schedule for evaluation, with qualification pending.
 

@@ -87,11 +87,14 @@ def _work_layout(lines, first, summary, at, index):
     context = [i for i, line in enumerate(lines) if line in ("DOCKERLENS_NATIVE_CHECK: kernel_settings_context", start)]
     running = [i for i, line in enumerate(lines) if line.startswith("running ")]
     phases = [(i, line) for i, line in enumerate(lines) if line.startswith("DOCKERLENS_NATIVE_CHECK: kernel_settings_") and line not in ("DOCKERLENS_NATIVE_CHECK: kernel_settings_context",)]
+    slot8_witness = "DOCKERLENS_NATIVE_CHECK: kernel_settings_slot8_continuity"
+    if any(slot8_witness in line and line != slot8_witness for line in lines):
+        return None
     expected = ["effects"]
     if index >= 7:
         expected += ["capture", "retire", "effects"]
     if index == 13:
-        expected += ["capture", "retire", "effects"]
+        expected += ["capture", "retire", "slot8_continuity", "retire", "effects"]
     if (len(context) != 1 or len(running) != 1 or lines[running[0]] != "running 1 test"
             or not running[0] < context[0] < at
             or [line for i, line in phases if i < first] != ["DOCKERLENS_NATIVE_CHECK: kernel_settings_" + phase for phase in expected]

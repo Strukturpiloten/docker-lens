@@ -304,7 +304,7 @@ class KernelCleanupTests(unittest.TestCase):
             return callback()
         valid = [f"{i:064x}" for i in range(1, 15)]
         outer_id = "f" * 64
-        for index in (0, 6, 7, 12, 13):
+        for index in (0, 6, 7, 8, 12, 13):
             for wrong in (None, "lost", "A" * 64, "a" * 63):
                 with self.subTest(index=index, wrong=wrong):
                     identifiers = valid.copy()
@@ -313,30 +313,52 @@ class KernelCleanupTests(unittest.TestCase):
                     self.assertEqual(expected_guard([True] * 14, identifiers, outer_id, lambda: calls.append("inner")),
                                      "outer_teardown_required")
                     self.assertEqual(calls, [])
-        calls = []
-        attempted = [False] * 6 + [True, False] + [True] * 6
-        self.assertEqual(expected_guard(attempted, valid, outer_id, lambda: calls.append("inner") or "verified_absent"),
-                         "verified_absent")
-        self.assertEqual(calls, ["inner"])
-        for alias in (valid[0], valid[6], valid[7], valid[12], outer_id):
+        for roster, registered in (
+                ((6, 7, 8, 9, 10, 11, 12), 13),
+                ((6, 8, 9, 10, 11, 12), 13),
+                ((6, 9, 10, 11, 12), 13),
+                ((6, 9, 10, 11, 12, 13), 14)):
+            with self.subTest(roster=roster):
+                attempted = [index in roster for index in range(14)]
+                identifiers = valid[:registered] + [None] * (14 - registered)
+                calls = []
+                self.assertEqual(expected_guard(attempted, identifiers, outer_id,
+                                                lambda: calls.append("inner") or "verified_absent"), "verified_absent")
+                self.assertEqual(calls, ["inner"])
+                for index in roster:
+                    calls.clear()
+                    missing = identifiers.copy()
+                    missing[index] = None
+                    self.assertEqual(expected_guard(attempted, missing, outer_id, lambda: calls.append("inner")),
+                                     "outer_teardown_required")
+                    self.assertEqual(calls, [])
+        attempted = [index in (6, 9, 10, 11, 12, 13) for index in range(14)]
+        for alias in (valid[0], valid[6], valid[7], valid[8], valid[12], outer_id):
             with self.subTest(alias=alias):
-                calls.clear()
+                calls = []
                 identifiers = valid[:-1] + [alias]
                 self.assertEqual(expected_guard(attempted, identifiers, outer_id, lambda: calls.append("inner")),
                                  "outer_teardown_required")
                 self.assertEqual(calls, [])
 
-    def test_individual_body_success_cannot_bypass_seven_slot_terminal_byte_limit(self):
+    def test_individual_body_success_cannot_bypass_six_slot_terminal_byte_limit(self):
         import native_kernel_settings_proof as reader
         from test_native_kernel_settings_proof import fixture
-        value = fixture()
         raw = encoded(native())
         full = raw + b" " * (65536 - len(raw))
         projected = helper.encode(helper.project(200, full))
-        value["accounting"]["cleanup_bytes"] = 14 * (len(full) + len(projected)) + 63 * 10240
-        self.assertGreater(value["accounting"]["cleanup_bytes"], 1562624)
-        with self.assertRaisesRegex(ValueError, "^invalid private kernel settings proof$"):
-            reader.validate_kernel_settings_proof(value, value["context"], outer_backend="podman")
+        capped = 1_339_392
+        individual = 12 * (len(full) + len(projected)) + 54 * 10240
+        self.assertGreater(individual, capped)
+        for backend in ("podman", "docker"):
+            with self.subTest(backend=backend):
+                value = fixture(outer_backend=backend)
+                value["accounting"]["cleanup_bytes"] = capped
+                reader.validate_kernel_settings_proof(value, value["context"], outer_backend=backend)
+                for calls, size in ((54, capped + 1), (54, individual), (63, capped)):
+                    value["accounting"].update(cleanup_calls=calls, cleanup_bytes=size)
+                    with self.assertRaisesRegex(ValueError, "^invalid private kernel settings proof$"):
+                        reader.validate_kernel_settings_proof(value, value["context"], outer_backend=backend)
 
     def test_actual_capture_output_charge_is_not_reused_after_failure_or_full_body(self):
         maximum, calls_max, envelope, body_max = 4 * 1024 * 1024, 400, 8192 + 2048, 65536

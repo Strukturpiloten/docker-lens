@@ -13,7 +13,7 @@ import test_native_external_network_evidence as canonical
 
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ("shm_size", "supplementary_groups", "kernel_settings")
-KERNEL_PRIVATE_FILENAME = "kernel-settings-v3.json"
+KERNEL_PRIVATE_FILENAME = "kernel-settings-v4.json"
 LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
 SECRET = "PRIVATE_NEW_FAMILY_CANARY"
 PROJECTION_KEY = "shm_size_supplementary_groups_projection_contract"
@@ -57,7 +57,7 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                         })
                         self.assertEqual(record["capability_outcome"][shape], "available")
                         self.assertEqual(record["admitted_shapes"][shape], [shape])
-                    self.assertEqual(record["kernel_settings_contract"], "kernel-settings-v3")
+                    self.assertEqual(record["kernel_settings_contract"], "kernel-settings-v4")
                     self.assertEqual(record["kernel_settings_outcomes"], {
                         "admission": "unadmitted", "scope": "diagonal_and_independently_authored_fields",
                         "outcome": "pid1_and_bound_child_kernel_effects_verified",
@@ -93,7 +93,7 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
         self.assertEqual(schema["properties"][PROJECTION_KEY], {"const": PROJECTION_CONTRACT})
         self.assertNotIn(PROJECTION_KEY, root["properties"])
         self.assertIn("kernel_settings_contract", schema["required"])
-        self.assertEqual(schema["properties"]["kernel_settings_contract"], {"const": "kernel-settings-v3"})
+        self.assertEqual(schema["properties"]["kernel_settings_contract"], {"const": "kernel-settings-v4"})
         self.assertNotIn("kernel_settings_contract", root["properties"])
         for field in ("continuity", "acquisition_limits", "retirement"):
             self.assertNotIn(field, schema["properties"])
@@ -114,12 +114,13 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                        "NATIVE_OUTER_ENGINE": "podman"}
         state = legacy.emitter_main().__globals__["emit"].__globals__
         for family, contract in (("shm_size", "shm-size-v2"), ("supplementary_groups", "supplementary-groups-v2"),
-                                 ("kernel_settings", "kernel-settings-v3")):
+                                 ("kernel_settings", "kernel-settings-v4")):
             closed = {"contract": contract, "capability_admission": [], "catalogue_admission": False}
             rejected_values = (None, {**closed, "contract": "foreign"}, {**closed, "catalogue_admission": 0},
                                {**closed, "capability_admission": [SECRET]}, {**closed, "extra": SECRET})
             if family == "kernel_settings":
-                rejected_values += ({**closed, "contract": "kernel-settings-v2"},)
+                rejected_values += tuple({**closed, "contract": f"kernel-settings-v{version}"}
+                                         for version in (2, 3))
             for value in rejected_values:
                 with self.subTest(family=family, value=value), patch.dict(
                         state, {"read_" + family + "_proof": lambda *_args, **_kwargs: value}):
@@ -161,10 +162,10 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                 elif mutation == "private":
                     proof[SECRET] = SECRET
                 elif mutation == "contract":
-                    version = 2 if family == "kernel_settings" else 1
+                    version = 3 if family == "kernel_settings" else 1
                     proof["contract"] = family.replace("_", "-") + f"-v{version}"
                 else:
-                    proof["schema_version"] = 2 if family == "kernel_settings" else 1
+                    proof["schema_version"] = 3 if family == "kernel_settings" else 1
                 path.write_text(json.dumps(proof, separators=(",", ":")))
                 rejected = self.rerun(result, destination, "podman")
                 self.assertNotEqual(rejected.returncode, 0)
@@ -190,32 +191,37 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
                                  (1, "", "native evidence rejected\n"))
                 self.assertFalse(destination.exists())
 
-    def test_emitter_rereads_only_the_fixed_v3_receipt_and_reports_v3_provenance(self):
+    def test_emitter_rereads_only_the_fixed_v4_receipt_and_reports_v4_provenance(self):
         result, destination = self.emit()
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
         current = destination.parent.parent / KERNEL_PRIVATE_FILENAME
         proof = json.loads(current.read_text())
         public = destination.read_text()
         record = json.loads(public)
-        self.assertEqual(record["kernel_settings_contract"], "kernel-settings-v3")
+        self.assertEqual(record["kernel_settings_contract"], "kernel-settings-v4")
         for row in proof["continuity"]["rows"]:
-            self.assertNotIn(row[1], public)
+            self.assertNotIn(row[2], public)
         destination.unlink()
 
-        old = current.with_name("kernel-settings-v2.json")
-        current.rename(old)
-        refused = self.rerun(result, destination, "podman")
-        self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
-                         (1, "", "native evidence rejected\n"))
-        self.assertFalse(destination.exists())
+        for version in (2, 3):
+            with self.subTest(old_filename=version):
+                old = current.with_name(f"kernel-settings-v{version}.json")
+                current.rename(old)
+                refused = self.rerun(result, destination, "podman")
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                 (1, "", "native evidence rejected\n"))
+                self.assertFalse(destination.exists())
+                old.rename(current)
 
-        old.rename(current)
-        proof["continuity"]["rows"][5][2] += 1
-        current.write_text(json.dumps(proof, separators=(",", ":")))
-        refused = self.rerun(result, destination, "podman")
-        self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
-                         (1, "", "native evidence rejected\n"))
-        self.assertFalse(destination.exists())
+        for index in (0, 5):
+            with self.subTest(continuity_row=index):
+                mutated = deepcopy(proof)
+                mutated["continuity"]["rows"][index][3] += 1
+                current.write_text(json.dumps(mutated, separators=(",", ":")))
+                refused = self.rerun(result, destination, "podman")
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                 (1, "", "native evidence rejected\n"))
+                self.assertFalse(destination.exists())
 
     def test_emitter_backend_is_independent_required_and_not_a_podman_fallback(self):
         result, path = self.emit()
@@ -230,7 +236,7 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
 
     def test_every_new_reader_runs_immediately_and_before_apparmor_nonacceptance(self):
         source = (ROOT / "scripts/native-conformance.sh").read_text()
-        self.assertIn('export NATIVE_KERNEL_SETTINGS_PROOF_PATH="$run_dir/kernel-settings-v3.json"', source)
+        self.assertIn('export NATIVE_KERNEL_SETTINGS_PROOF_PATH="$run_dir/kernel-settings-v4.json"', source)
         self.assertEqual(source.count('python3 "$script_dir/native_kernel_settings_proof.py"'), 1)
         for family, test in (("shm_size", "live_shm_size_effects_match_engine"),
                              ("supplementary_groups", "live_supplementary_groups_match_engine"),

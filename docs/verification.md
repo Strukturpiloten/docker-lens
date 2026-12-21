@@ -320,11 +320,20 @@ PIDs27/nofile28, extra authority/broker machinery and new capability admission
 remain outside this recovery. The preceding 23-call checkpoint descriptions
 below preserve their historical scope and do not qualify the changed source.
 
-## Private kernel settings v3 evaluation
+## Private kernel settings v4 comparison
 
-Invocation 26 implements private `kernel-settings-v3` for evaluation, with
-qualified adoption pending. Its immediate reader and emitter revalidation remain
-mandatory. The three diagonal cases precede the four
+[ADR 0069](decisions/0069-kernel-settings-slot-eight-retirement.md) defines the
+v4 comparison with the early slot 8 continuity read and separately verified
+retirement before slot 13. The remaining five reads follow capture C. Both
+strict readers require v4, and native qualification and measured fit remain
+pending. Current raw `kernel_settings_contract` is `kernel-settings-v4` with
+the matching current raw schema and exact tests. Historical receipts retain
+their version-matched schemas. The earlier v3 schedule is retained below.
+
+## Historical private kernel settings v3 evaluation
+
+Invocation 26 previously used private `kernel-settings-v3` for evaluation.
+Its immediate reader and emitter revalidation were mandatory. The three diagonal cases precede the four
 singly authored cases. The 7/6/1 captures, two verified Work retirements and
 six post-capture continuity reads retain the same owner and 32-call roster.
 See the [kernel settings contract](native-kernel-settings-contract.md) and

@@ -1,10 +1,33 @@
 # No-new-privileges and IPv4 forwarding source proof
 
-## Private v3 successor
+## Private v4 comparison
 
-[ADR 0067](decisions/0067-kernel-settings-seven-six-one.md) records the
-`kernel-settings-v3` private source contract, implemented for evaluation with
-qualified adoption pending. The 14 original effects and
+[ADR 0069](decisions/0069-kernel-settings-slot-eight-retirement.md) records the
+private v4 comparison. After capture B and verified retirement of slot 7, the
+original exact continuity read verifies slot 8 against its acquired generation
+and owned running state. Its separate nine-call Work retirement must then be
+verified before any slot 13 operation. After capture C, continuity reads cover
+slots 6, 9, 10, 11 and 12 in order. All 14 IDs and effects, all seven role
+pairs, the exact slot 6 carry and original acquisitions remain required. Slot 8
+no longer runs with slot 13 and its continuity witness ends earlier.
+
+The v4 receipt uses the fixed lossless acquisition arrays, explicit slot rows,
+two continuity byte totals and slot 13 open time defined by ADR 0069. It has no
+v3 fallback. The immediate reader and emitter independently validate the v4
+receipt before evidence publication. Nine calls move to Work and ten occur
+earlier than slot 13 because the original slot 8 read also moves earlier.
+Successful terminal cleanup covers six slots and 54 calls. Existing bounds and
+first-failure handoff remain unchanged. Actual byte and time fit and fresh
+exact-candidate native qualification remain pending. Current raw provenance is
+`kernel_settings_contract` value `kernel-settings-v4`, applied atomically with
+the current raw schema and exact tests. Historical receipts retain their own
+version-matched schemas, and no capability or catalogue admission changes.
+
+## Historical private v3 successor
+
+[ADR 0067](decisions/0067-kernel-settings-seven-six-one.md) recorded the
+`kernel-settings-v3` private source contract for evaluation. The following
+present-tense details describe that historical v3 schedule. The 14 original effects and
 bindings retain their order through slot 12. Real captures select slots 0–6,
 7–12 and 13, with Work retirement of 0–5 after the first capture and slot 7
 after the second. Slot 7 retirement must be verified before CREATE of slot 13.
@@ -38,7 +61,7 @@ metadata appear once in `acquisition_limits`, and each capture independently
 enforces them. The private v3 reader and emitter independently validate
 continuity, retirement, chronology and accounting. Private
 `kernel-settings-v3.json` uses `schema_version` 3 and retains the 16 KiB bound.
-The existing public `kernel_settings_contract` value becomes `kernel-settings-v3`.
+Its public `kernel_settings_contract` value was `kernel-settings-v3`.
 The public raw scope and eligibility remain unchanged. No v2 fallback
 qualifies the live v3 proof. Fresh exact-candidate four-profile qualification,
 actual fit, verified cleanup and independent review remain pending.
@@ -66,15 +89,23 @@ status and any validated envelope, class and reason unaltered.
 The ordinary wrapper reads its original bounded, private raw capture and
 requires the exact selected one-test failure, first shared START assertion and
 payload, source line/column, complete libtest roster and fixed phase chronology.
-The v3 slot-13 prefix is `effects,capture,retire,effects,capture,retire,effects`.
-The earlier slot prefixes remain unchanged. Serial and parallel nocapture
+The v4 slot-13 prefix is
+`effects,capture,retire,effects,capture,retire,slot8_continuity,retire,effects`.
+The continuity marker follows its successful bound read. The earlier v3 prefix
+ended after the first post-B retirement and the following effects marker.
+The marker is `kernel_settings_slot8_continuity` and is emitted only after the
+joined read. The following retirement marker denotes entry, and retirement must
+commit before final effects or any slot 13 operation. Both original START and
+wait projections require this prefix. The earlier slot prefixes and private
+output scope remain unchanged. Serial and parallel nocapture
 layouts are supported. Missing, conflicting, malformed or misplaced optional
 detail yields unclassified without erasing a valid original status. Invalid core
 scope, chronology, duplicate core rows, truncated output or enclosing timeout
 refuse attribution while preserving the original native failure and cleanup.
 Success is silent. The one-call scope clears on success or unwind before cleanup.
 The diagnostic adds no Engine request, START retry, deadline or response budget.
-The 204 assertion, all effects and cleanup remain unchanged. Selector 25 keeps
+The 204 assertion, original effects and per-slot cleanup proof remain fixed.
+The cleanup schedule changes as described above. Selector 25 keeps
 its existing precise output and exact shared assertion site.
 
 ## Historical v2 source contract

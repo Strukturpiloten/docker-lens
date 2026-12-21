@@ -15,6 +15,12 @@
   external network and volume prerequisites as inert data. Review the
   [complete artifact](docs/complete-artifact.md) to retain its prerequisite and
   operation ordering. Request-only bytes omit the prerequisites.
+- Target intent accepts authored finite `MemoryLimit::Bytes` values from 6 MiB
+  through `i64::MAX` bytes, inclusive. Out-of-range values return
+  `IntentError::InvalidContainerSetting`. Omission leaves `HostConfig.Memory`
+  unset. Planning an explicit memory limit requires `Capability::MemoryLimit`.
+  Reviewed target profiles allow only 64 MiB for finite limits. When rendered,
+  `MemoryLimit::Unlimited` writes `HostConfig.Memory` as zero.
 - Device mappings are deferred from 0.2.0. The product capability catalogue
   withholds `DeviceMappings`. Follow
   [issue #344](https://github.com/Strukturpiloten/docker-lens/issues/344)

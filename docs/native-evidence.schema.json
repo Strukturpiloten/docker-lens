@@ -570,7 +570,7 @@
             "outcome": "kernel_groups_and_dac_verified"
           }
         },
-        "kernel_settings_contract": {"const": "kernel-settings-v3"},
+        "kernel_settings_contract": {"const": "kernel-settings-v4"},
         "kernel_settings_outcomes": {
           "const": {
             "admission": "unadmitted", "scope": "diagonal_and_independently_authored_fields",

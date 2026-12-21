@@ -19,6 +19,8 @@ TRANSITION = [
     "DOCKERLENS_NATIVE_CHECK: kernel_settings_retire",
     "DOCKERLENS_NATIVE_CHECK: kernel_settings_effects",
 ]
+SLOT8_WITNESS = "DOCKERLENS_NATIVE_CHECK: kernel_settings_slot8_continuity"
+LAST_TRANSITION = [*TRANSITION[:2], SLOT8_WITNESS, *TRANSITION[1:]]
 WAIT_PREFIX = "DOCKERLENS_NATIVE_KERNEL_WAIT"
 
 
@@ -39,7 +41,7 @@ def transcript(index=0, serial=False, optional=True):
     if index >= 7:
         lines += TRANSITION
     if index == 13:
-        lines += TRANSITION
+        lines += LAST_TRANSITION
     lines += [core(index)]
     if optional:
         lines += [detail(index)]
@@ -85,6 +87,7 @@ class KernelStartDiagnosticTests(unittest.TestCase):
             (8, "role=oracle op=create route=cli termination=exit code=3"),
             (9, "role=rendered op=create route=http termination=exit code=3"),
             (10, "role=oracle op=observe route=cli termination=exit code=3"),
+            (13, "role=rendered op=start route=http termination=exit code=3"),
             (13, "role=rendered op=observe route=cli termination=exit code=128"),
         ):
             row = f"{WAIT_PREFIX}: slot={index} {fields} stderr=empty"
@@ -252,22 +255,76 @@ class KernelStartDiagnosticTests(unittest.TestCase):
         for unavailable in ("DOCKERLENS_NATIVE_KERNEL_START", "runtime_detail", "PRIVATE_CANARY"):
             self.assertNotIn(unavailable, result.stdout + result.stderr)
 
-    def test_only_slot_13_requires_the_second_capture_retire_transition(self):
-        extra = "\n".join(TRANSITION) + "\n"
-        for reason, index, wrong in (
-            ("early", 12, transcript(12).replace(core(12), extra + core(12))),
-            ("missing", 13, transcript(13).replace(extra, "", 1)),
-            ("duplicate", 13, transcript(13).replace(extra, extra + TRANSITION[-1] + "\n", 1)),
-            ("out of order", 13, transcript(13).replace(extra, "\n".join(reversed(TRANSITION)) + "\n", 1)),
-        ):
-            with self.subTest(index=index, reason=reason):
-                result = wrapper(wrong.encode())
+    def test_slot_13_requires_both_retirements_and_exact_intervening_witness(self):
+        capture, retire, effects = TRANSITION
+        last = "\n".join(LAST_TRANSITION) + "\n"
+        wrong_transitions = {
+            "v3 prefix": TRANSITION,
+            "no B transition": [],
+            "missing witness": [capture, retire, retire, effects],
+            "missing retirement 7": [capture, SLOT8_WITNESS, retire, effects],
+            "missing retirement 8": [capture, retire, SLOT8_WITNESS, effects],
+            "witness before both retirements": [capture, SLOT8_WITNESS, retire, retire, effects],
+            "witness after both retirements": [capture, retire, retire, SLOT8_WITNESS, effects],
+            "duplicate witness": [capture, retire, SLOT8_WITNESS, SLOT8_WITNESS, retire, effects],
+            "forged witness": [capture, retire, " " + SLOT8_WITNESS, retire, effects],
+            "forged duplicate": [capture, retire, SLOT8_WITNESS, "foreign " + SLOT8_WITNESS, retire, effects],
+        }
+        waited = f"{WAIT_PREFIX}: slot=13 role=rendered op=start route=http termination=exit code=3 stderr=empty"
+        for serial in (False, True):
+            for raw, diagnostic_row, panic, project in (
+                (transcript(13, serial), core(13), PANIC,
+                 lambda data: reader.project(data, SELECTED, 101)),
+                (self.wait_transcript(waited, index=13, serial=serial), waited,
+                 PANIC.replace(reader.START_SITE, self.wait_site),
+                 lambda data: reader.project_wait(data, SELECTED, 101, "upstream-rootless", self.health_source)),
+            ):
+                for reason, phases in wrong_transitions.items():
+                    with self.subTest(serial=serial, row=diagnostic_row, reason=reason):
+                        wrong = raw.replace(last, "".join(phase + "\n" for phase in phases), 1)
+                        self.assertEqual(project(wrong.encode()), "")
+                for reason, wrong in (
+                    ("witness from cleanup", raw.replace(SLOT8_WITNESS + "\n", "")
+                     .replace(CLEANUP, f"{CLEANUP}\n{SLOT8_WITNESS}")),
+                    ("witness after summary", raw + SLOT8_WITNESS + "\n"),
+                    ("premature failure row", raw.replace(diagnostic_row + "\n", "")
+                     .replace(SLOT8_WITNESS, f"{diagnostic_row}\n{SLOT8_WITNESS}")),
+                    ("earlier foreign panic", raw.replace(SLOT8_WITNESS, "thread 'foreign' panicked at src/lib.rs:1:1:\n"
+                                                         + SLOT8_WITNESS)),
+                    ("wrong guard", raw.replace(panic, panic.replace(":5:", ":7:").replace(":9:", ":7:"))),
+                    ("wrong role", raw.replace(diagnostic_row, diagnostic_row.replace("role=rendered", "role=oracle"))),
+                ):
+                    with self.subTest(serial=serial, row=diagnostic_row, reason=reason):
+                        self.assertEqual(project(wrong.encode()), "")
+
+    def test_v4_transition_does_not_change_earlier_slot_prefixes_or_stock_failure(self):
+        last = "\n".join(LAST_TRANSITION) + "\n"
+        for index in (6, 12):
+            row = f"{WAIT_PREFIX}: slot={index} role=oracle op=start route=http termination=exit code=3 stderr=empty"
+            for raw, marker in ((transcript(index), core(index)), (self.wait_transcript(row, index=index), row)):
+                self.assertNotIn(SLOT8_WITNESS, raw)
+                forged = raw.replace(marker, last + marker)
+                result = wrapper(forged.encode())
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("failed (exit 101)", result.stderr)
-                self.assertIn("source=native_lifecycle_tests line=1065 column=5", result.stderr)
                 self.assertIn(CLEANUP, result.stderr)
-                self.assertNotIn("DOCKERLENS_NATIVE_KERNEL_START:", result.stderr)
-                self.assertNotIn("PRIVATE_CANARY", result.stdout + result.stderr)
+                self.assertNotIn(marker, result.stderr)
+
+        old = "\n".join(TRANSITION) + "\n"
+        row = f"{WAIT_PREFIX}: slot=13 role=rendered op=start route=http termination=exit code=3 stderr=empty"
+        for raw, source, marker in (
+            (transcript(13, serial=True), "source=native_lifecycle_tests line=1065 column=5", core(13)),
+            (self.wait_transcript(row, index=13, serial=True),
+             f"source=native_health_metadata_tests line={self.wait_line} column=9", row),
+        ):
+            result = wrapper(raw.replace(last, old).encode())
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("failed (exit 101)", result.stderr)
+            self.assertIn(source, result.stderr)
+            self.assertIn(CLEANUP, result.stderr)
+            self.assertNotIn(marker, result.stderr)
+            self.assertNotIn(SLOT8_WITNESS, result.stdout + result.stderr)
+            self.assertNotIn("PRIVATE_CANARY", result.stdout + result.stderr)
 
     def test_primary_scope_chronology_panic_and_framing_refusals(self):
         for serial in (False, True):
