@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "purpose": "publication-maintenance-only",
+  "native_admission": false,
+  "source_repository": "Strukturpiloten/containers",
+  "source_revision": "a04b612b740313cb8d8235eb627bec66186b842f",
+  "run_id": "50827686641",
+  "run_attempt": "1",
+  "verified_on": "2026-12-21",
+  "publication": {
+    "run_conclusion": "failure",
+    "debian_build_jobs": {
+      "amd64": "156868099698",
+      "arm64": "156868099712"
+    },
+    "debian_publish_job": "156870704694",
+    "debian_finalize_job": "156872323859",
+    "debian_image_conclusion": "success",
+    "upstream_failed_job": "156868099858",
+    "upstream_publish_conclusion": "skipped",
+    "upstream_finalize_conclusion": "skipped"
+  },
+  "verification": "immutable version-origin and current maintenance refs, finalized per-image release result, digest-verified registry index/manifests/configs, architecture runtime and scan artifacts, verified index provenance and architecture SBOMs, digest-checked packaged files",
+  "images": [
+    {
+      "lane": "debian11-rootless",
+      "image": "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless",
+      "tag": "v1.0.0",
+      "index_digest": "sha256:9c428f2c4fc8b512c3984e87cd2fea522d7f693a686c6803807c97c0fbd09968",
+      "architecture_digests": {
+        "amd64": "sha256:b802946e1c4280a4a794f11b1986e1f2bc2fcfd7b133e6e964311e6bc3298892",
+        "arm64": "sha256:dfa9c913aa821552d4dd868cc3cc5c77a7bafd62c51355e94c8da6c08a22c6ee"
+      },
+      "config_digests": {
+        "amd64": "sha256:990958e4edb6fd9192ef2d56aab3952ed52a91f83151b01836eea19fabebcf56",
+        "arm64": "sha256:32465abae16321f82284011f802f2aa4c74fcb7ff6dba5d41c05870d2f7f16f2"
+      },
+      "release_result_artifact_id": "17447914846",
+      "release_result_artifact_name": "docker-debian-11-conformance-rootless-release-result",
+      "release_result_artifact_digest": "sha256:e6be00d1f71b4361f0fdc881cb82d11076fd809eabeb2608eeba6fffdaab13dd",
+      "extracted_receipt_sha256": "bf2963db59e281e0b4a31c770870131ec841063499d6a3a7de5c1071217eb7fe",
+      "version_release_tag": "docker-debian-11-conformance-rootless/v1.0.0",
+      "version_release_id": "467696399",
+      "version_release_source_revision": "c28f4d2ff81deca072ac224664ef9039b940a145",
+      "maintenance_evidence": {
+        "release_tag": "docker-debian-11-conformance-rootless/maintenance/50827686641-1",
+        "release_id": "491391802",
+        "asset_name": "maintenance-evidence-sha256-9c428f2c4fc8b512c3984e87cd2fea522d7f693a686c6803807c97c0fbd09968-50827686641-1.json",
+        "asset_id": "916407010",
+        "asset_digest": "sha256:6a935e84161b1934043e0b087bcf81ee74b0e47c748f23de1a60883cdcbecb2f"
+      },
+      "native_architectures": {
+        "amd64": {
+          "capture_attempt": "1",
+          "manifest_digest": "sha256:b802946e1c4280a4a794f11b1986e1f2bc2fcfd7b133e6e964311e6bc3298892",
+          "config_digest": "sha256:990958e4edb6fd9192ef2d56aab3952ed52a91f83151b01836eea19fabebcf56",
+          "archive_digest": "sha256:73ab61e302b18a1d7a190083d5c1578ca4b9c30bc8e0694dee7fd3faa3fc5d4f",
+          "runtime_artifact": {
+            "id": "17450076622",
+            "name": "docker-debian-11-conformance-rootless-amd64-runtime-evidence",
+            "digest": "sha256:74fdd51f6941c47a21f3c5ba2074e22ca3720f14cb38b9a057cb8d4ab125dd5a",
+            "member": "docker-debian-11-conformance-rootless-amd64.json",
+            "member_digest": "sha256:ba8d57babb71ddc9cf26358d332cf9f82b8eeaedfcad212c1ce9b0b9013dea43"
+          },
+          "scan_artifact": {
+            "id": "17449274424",
+            "name": "docker-debian-11-conformance-rootless-amd64-vulnerability-report",
+            "digest": "sha256:719cadfc24c843e554cff5d98d49a01c30b97c9e2f0ae3a289960a43b96ecd4f",
+            "member": "docker-debian-11-conformance-rootless-amd64-vulnerability-report.json",
+            "member_digest": "sha256:aa97cf3e91758b3a3ae96d4823d27b3f90a22d298d894a8033d17e4b898acdf0"
+          },
+          "scan_admission": "isolated-test",
+          "packaged_files": {
+            "/usr/local/bin/docker-pids-probe": {
+              "sha256": "sha256:5b768978608bff84798e74463e65fa89e28170241e40046fb63acba5dd2ef686",
+              "mode": "0755",
+              "uid": 0,
+              "gid": 0
+            }
+          }
+        },
+        "arm64": {
+          "capture_attempt": "1",
+          "manifest_digest": "sha256:dfa9c913aa821552d4dd868cc3cc5c77a7bafd62c51355e94c8da6c08a22c6ee",
+          "config_digest": "sha256:32465abae16321f82284011f802f2aa4c74fcb7ff6dba5d41c05870d2f7f16f2",
+          "archive_digest": "sha256:577e21117b8923ece39b9949b6bd64d8ffb55686f379b25e607cd0b5e66e31d6",
+          "runtime_artifact": {
+            "id": "17449656736",
+            "name": "docker-debian-11-conformance-rootless-arm64-runtime-evidence",
+            "digest": "sha256:3e9ef77ee161ad1c764109c8a1810ed77939b453fbb847514ad8dd16db567f6e",
+            "member": "docker-debian-11-conformance-rootless-arm64.json",
+            "member_digest": "sha256:8c135b929ddb2e6283563bd9b792de0ac67a44707925cb9763dc41c8113e14e4"
+          },
+          "scan_artifact": {
+            "id": "17450605018",
+            "name": "docker-debian-11-conformance-rootless-arm64-vulnerability-report",
+            "digest": "sha256:20245af5e5c15f342d6e5fe7c0ccf67d54cb78b8a97c9d5f7aff2fd3282492a6",
+            "member": "docker-debian-11-conformance-rootless-arm64-vulnerability-report.json",
+            "member_digest": "sha256:91786e9d8e2d6fed2d8b0025518f78838012d238b2400d9862835df94813fbec"
+          },
+          "scan_admission": "isolated-test",
+          "packaged_files": {
+            "/usr/local/bin/docker-pids-probe": {
+              "sha256": "sha256:6ebd752fd09c80cc817542b6253467207168eafccadfb2afafa2b472b42c2d24",
+              "mode": "0755",
+              "uid": 0,
+              "gid": 0
+            }
+          }
+        }
+      },
+      "attestations": {
+        "signing_workflow": "https://github.com/Strukturpiloten/containers/.github/workflows/publish-one-image.yml@refs/heads/main",
+        "invocation": "https://github.com/Strukturpiloten/containers/actions/runs/50827686641/attempts/1",
+        "index_provenance": {
+          "predicate_type": "https://slsa.dev/provenance/v1",
+          "subject_digest": "sha256:9c428f2c4fc8b512c3984e87cd2fea522d7f693a686c6803807c97c0fbd09968",
+          "verification_record_sha256": "sha256:e1c7cee2b5d009500a670d620da1f9945633aaffe7fdc92559da4eb8d91c32f7"
+        },
+        "architecture_sboms": {
+          "amd64": {
+            "predicate_type": "https://spdx.dev/Document/v2.3",
+            "subject_digest": "sha256:b802946e1c4280a4a794f11b1986e1f2bc2fcfd7b133e6e964311e6bc3298892",
+            "verification_record_sha256": "sha256:8a8d9ae21937e9f8129830aad512f6fa48471f13fceeef928230bc2514a2979d"
+          },
+          "arm64": {
+            "predicate_type": "https://spdx.dev/Document/v2.3",
+            "subject_digest": "sha256:dfa9c913aa821552d4dd868cc3cc5c77a7bafd62c51355e94c8da6c08a22c6ee",
+            "verification_record_sha256": "sha256:4c90fd4096c26d343820df0cab2ab0b49f3c6cca54f0a1e63445ed26c1e16867"
+          }
+        }
+      },
+      "packaged_files": {
+        "/etc/strukturpiloten/docker/daemon.json": {
+          "sha256": "sha256:72041117e9b2ca00740ac1678f028d92d9a39d7a6f0b62cc79692f9f222133c2",
+          "mode": "0644",
+          "uid": 0,
+          "gid": 0
+        },
+        "/etc/systemd/user/docker.service.d/debian11.conf": {
+          "sha256": "sha256:0574c1e6a02497e9d61940337dd7eebabad94bff4a6623451c53d3d7287fe7a5",
+          "mode": "0644",
+          "uid": 0,
+          "gid": 0
+        },
+        "/home/docker/.config/systemd/user/docker.service": {
+          "sha256": "sha256:d8b85e704c342f4f359a598490ed5dc91858a69ff2f4afbf335c3ddc21db1ae1",
+          "mode": "0644",
+          "uid": 1000,
+          "gid": 1000
+        },
+        "/etc/systemd/user.conf.d/90-dockerlens-pids-leaf.conf": {
+          "sha256": "sha256:bb59bb9307583a3fa94e58bbdb8129a715f6a5a115efaf94fe2052bb735f69ec",
+          "mode": "0644",
+          "uid": 0,
+          "gid": 0
+        }
+      }
+    }
+  ]
+}

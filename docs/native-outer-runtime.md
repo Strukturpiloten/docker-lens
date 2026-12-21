@@ -535,6 +535,18 @@ and UID 1000 Docker service. For Debian 11, the existing checks require
 `docker.io=20.10.5+dfsg1-1+deb11u2`, API 1.41, VFS readback and effective
 `suid,dev` on the task-owned data mount. Its outer OOM score adjustment stays
 zero. Podman mounts the prepared Debian volume with `nocopy,suid,dev`.
+The Debian rootless successor includes a guest user-manager
+`DefaultTasksMax=infinity` drop-in and an architecture-specific producer PIDs
+probe. Both architectures retain the installed package set, original runtime
+executables, daemon configuration, launch settings and explicit service and
+slice policies. The rebuild also changed eight generated files and timestamps,
+so this is a maintained-fixture comparison with no attribution of the earlier
+leaf observation. The producer's isolated tests reported Docker service
+`pids.max=168` and outer `pids.max=512`. The DockerLens harness keeps its 512-task
+ceiling and still requires the original finite 16 and 64 controls and literal
+`max` leaves for both unlimited CREATE requests, with full ownership and
+cleanup checks. The historical selector-24 SHM diagnostics retain their
+original Debian digest. The successor uses the ordinary START and cleanup checks.
 For upstream, exact image and owner readback also binds the held AppArmor task.
 BoxFerry's launcher and independent evidence reader derive these image tuples
 from the exact reviewed DockerLens source. The SDK can boot each fixture with

@@ -45,7 +45,7 @@ UPSTREAM_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootl
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-rootful
 DEBIAN_ROOTFUL_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-rootful:v1.0.0@sha256:47faf9e0f13269b9fdbe6e1b167b62a3c02130b6f8d34d785c6234b2c4d02ed3'
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless
-DEBIAN_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4'
+DEBIAN_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:9c428f2c4fc8b512c3984e87cd2fea522d7f693a686c6803807c97c0fbd09968'
 # renovate: datasource=docker depName=docker.io/library/busybox
 FIXTURE_IMAGE='docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e'
 # The image's native Debian package revision is distinct from its Engine release.

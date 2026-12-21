@@ -15,8 +15,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 ROOTLESS_PUBLICATIONS = {
     "debian11-rootless": (
-        "2026-12-03-debian-11-rootless-conformance.json",
-        "938e364d9fc18ebc517723de13f6417331ad851836867fc06004abf80fb99992",
+        "2026-12-21-debian-11-rootless-conformance.json",
+        "c6bade904b8a6b4c4c6a0234146042b36eb97bc0e9c61c7f232f16ea942d6ed0",
         "DEBIAN_ROOTLESS_IMAGE",
         "/etc/strukturpiloten/docker/daemon.json",
     ),
@@ -307,6 +307,80 @@ class ScaffoldPolicyTests(unittest.TestCase):
         ):
             with self.subTest(stale=label), self.assertRaisesRegex(AssertionError, message):
                 self.assert_rootless_publication("upstream-rootless", receipt, script, runtime)
+
+    def test_debian_successor_preserves_historical_receipt_and_refuses_its_tuple(self) -> None:
+        lane = "debian11-rootless"
+        receipts = ROOT / "docs/evidence/maintenance"
+        old = (receipts / "2026-12-03-debian-11-rootless-conformance.json").read_bytes()
+        self.assertEqual(hashlib.sha256(old).hexdigest(),
+                         "938e364d9fc18ebc517723de13f6417331ad851836867fc06004abf80fb99992")
+        filename, _, assignment, packaged_path = ROOTLESS_PUBLICATIONS[lane]
+        receipt = (receipts / filename).read_bytes()
+        record = json.loads(receipt)
+        active, = record["images"]
+        previous, = json.loads(old)["images"]
+        current_digest, old_digest = active["index_digest"], previous["index_digest"]
+        self.assertNotEqual(current_digest, old_digest)
+        self.assertEqual(active["version_release_source_revision"], json.loads(old)["source_revision"])
+        self.assertEqual(
+            {name: active["packaged_files"][name] for name in previous["packaged_files"]},
+            previous["packaged_files"],
+        )
+        self.assertEqual(active["packaged_files"]["/etc/systemd/user.conf.d/90-dockerlens-pids-leaf.conf"], {
+            "sha256": "sha256:bb59bb9307583a3fa94e58bbdb8129a715f6a5a115efaf94fe2052bb735f69ec",
+            "mode": "0644", "uid": 0, "gid": 0,
+        })
+        source = (ROOT / "scripts/native-conformance.sh").read_text()
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
+        canonical = f"{assignment}='{active['image']}:{active['tag']}@{current_digest}'"
+        self.assertIn(canonical, source)
+        for label, script in (
+            ("historical digest", source.replace(current_digest, old_digest)),
+            ("wrong tag", source.replace(canonical, canonical.replace(":v1.0.0@", ":v1.0.1@"))),
+            ("missing assignment", source.replace(canonical, "")),
+            ("duplicate assignment", source + "\n" + canonical + "\n"),
+        ):
+            with self.subTest(label=label), self.assertRaisesRegex(AssertionError, "active assignment mismatch"):
+                self.assert_rootless_publication(lane, receipt, script, bootstrap)
+        with self.assertRaisesRegex(AssertionError, "receipt checksum mismatch"):
+            self.assert_rootless_publication(lane, old, source, bootstrap)
+        config_digest = active["packaged_files"][packaged_path]["sha256"].removeprefix("sha256:")
+        self.assertIn(config_digest, bootstrap)
+        with self.assertRaises(AssertionError):
+            self.assert_rootless_publication(lane, receipt, source, bootstrap.replace(config_digest, "0" * 64))
+
+    def test_debian_successor_binds_finalized_image_on_mixed_producer_run(self) -> None:
+        filename, _, _, _ = ROOTLESS_PUBLICATIONS["debian11-rootless"]
+        record = json.loads((ROOT / "docs/evidence/maintenance" / filename).read_bytes())
+        self.assertEqual((record["source_revision"], record["run_id"], record["run_attempt"]),
+                         ("a04b612b740313cb8d8235eb627bec66186b842f", "50827686641", "1"))
+        self.assertEqual(record["publication"], {
+            "run_conclusion": "failure",
+            "debian_build_jobs": {"amd64": "156868099698", "arm64": "156868099712"},
+            "debian_publish_job": "156870704694", "debian_finalize_job": "156872323859",
+            "debian_image_conclusion": "success", "upstream_failed_job": "156868099858",
+            "upstream_publish_conclusion": "skipped", "upstream_finalize_conclusion": "skipped",
+        })
+        self.assertIs(record["native_admission"], False)
+        image, = record["images"]
+        self.assertEqual(image["release_result_artifact_id"], "17447914846")
+        self.assertEqual(image["maintenance_evidence"]["asset_id"], "916407010")
+        self.assertEqual(set(image["native_architectures"]), {"amd64", "arm64"})
+        for arch, native in image["native_architectures"].items():
+            with self.subTest(arch=arch):
+                self.assertEqual(native["capture_attempt"], "1")
+                self.assertEqual(native["scan_admission"], "isolated-test")
+                self.assertEqual(native["manifest_digest"], image["architecture_digests"][arch])
+                self.assertEqual(native["config_digest"], image["config_digests"][arch])
+                self.assertEqual(native["manifest_digest"],
+                                 image["attestations"]["architecture_sboms"][arch]["subject_digest"])
+                probe = native["packaged_files"]["/usr/local/bin/docker-pids-probe"]
+                self.assertEqual((probe["mode"], probe["uid"], probe["gid"]), ("0755", 0, 0))
+        self.assertNotEqual(
+            image["native_architectures"]["amd64"]["packaged_files"],
+            image["native_architectures"]["arm64"]["packaged_files"],
+        )
+        self.assertEqual(image["index_digest"], image["attestations"]["index_provenance"]["subject_digest"])
 
     def test_debian_image_refresh_refuses_missing_or_duplicate_native_owner(self) -> None:
         configuration = ROOT / "renovate.json"

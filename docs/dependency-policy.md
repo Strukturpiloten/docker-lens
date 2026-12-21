@@ -325,13 +325,18 @@ still require the exact Engine and Debian package identities. The existing
 native-image regex owns both assignments, and the same five-name Renovate
 exclusion covers the replacement families. The reviewed pin selection requires finalized
 producer release results and immutable index and platform readback for each tuple.
-The [Debian conformance publication receipt](evidence/maintenance/2026-12-03-debian-11-rootless-conformance.json)
-binds its index, native manifests, configs and packaged daemon settings to
-immutable producer maintenance evidence. The
-[upstream conformance publication receipt](evidence/maintenance/2026-12-03-upstream-rootless-conformance.json)
-binds the attempt 2 publication, AMD64 capture from attempt 2, ARM64 capture
-from attempt 1, and the packaged systemd service. Paired adoption still requires
-fresh complete and four-lane native checks.
+The [Debian rootless successor receipt](evidence/maintenance/2026-12-21-debian-11-rootless-conformance.json)
+binds both architecture results, the published index, and immutable maintenance
+evidence from Containers run `50827686641/1`. Both Debian builds, publication,
+and release finalization succeeded. The overall run failed when the separate
+upstream rootless AMD64 job observed missing delegated memory and PIDs
+controllers before the PID proof. The cause remains unproved. The retry helper
+declined a build retry, and the upstream image did not publish in that run.
+DockerLens keeps its reviewed upstream rootless pin and
+[active upstream maintenance receipt](evidence/maintenance/2026-12-08-upstream-rootless-conformance.json).
+The [previous Debian receipt](evidence/maintenance/2026-12-03-debian-11-rootless-conformance.json)
+continues to bind the historical Debian tuple. The new receipt is maintenance
+evidence only. Adoption still requires fresh complete and four-lane native checks.
 
 All three native workflows consume the same canonical harness. The existing
 single native-image regex still extracts exactly five version/digest pairs and

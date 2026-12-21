@@ -1,5 +1,6 @@
 """Canonical source-contract wiring; synthetic controls do not qualify Docker."""
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ TEST = "live_shm_size_effects_match_engine"
 SELECTED = f"native_health_metadata_tests::lifecycle::shm_size::{TEST}"
 SUCCESS = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;"
 FAILED = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 100 filtered out;"
+# Historical selector-24 observation scope, independent of the active outer pin.
 FAILURE_PROFILE = {
     "NATIVE_LANE": "debian11-rootless",
     "NATIVE_DAEMON_MODE": "rootless",
@@ -399,13 +401,76 @@ else:
                     )
                     self.assert_shm_projection(late)
 
+    def test_historical_shm_profile_binds_the_preserved_receipt_and_diagnostic_guards(self):
+        source = ROOT / "docs/evidence/maintenance/2026-12-03-debian-11-rootless-conformance.json"
+        receipt = source.read_bytes()
+        self.assertEqual(sha256(receipt).hexdigest(),
+                         "938e364d9fc18ebc517723de13f6417331ad851836867fc06004abf80fb99992")
+        record = json.loads(receipt)
+        self.assertIs(record["native_admission"], False)
+        (image,) = record["images"]
+        self.assertEqual(image["lane"], FAILURE_PROFILE["NATIVE_LANE"])
+        outer = FAILURE_PROFILE["NATIVE_OUTER_IMAGE"]
+        fixture = FAILURE_PROFILE["NATIVE_FIXTURE_IMAGE"]
+        self.assertEqual(outer, f"{image['image']}:{image['tag']}@{image['index_digest']}")
+        rust = (ROOT / "src/native_shm_size_tests.rs").read_text()
+        self.assertIn(f'const SHM_DIAGNOSTIC_OUTER: &str = "{outer}";', rust)
+        self.assertIn(f'const SHM_DIAGNOSTIC_FIXTURE: &str = "{fixture}";', rust)
+        self.assertIn("outer_image == Some(SHM_DIAGNOSTIC_OUTER)", rust)
+        wrapper = (ROOT / "scripts/run-exact-native-test.sh").read_text()
+        projector = wrapper.split("project_shm_refusal() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn(f"local outer='{outer}'", projector)
+        self.assertIn(f"local fixture='{fixture}'", projector)
+        self.assertIn('${NATIVE_OUTER_IMAGE:-} == "$outer"', projector)
+
+    def test_other_outer_digest_keeps_stock_shm_failure_and_cleanup(self):
+        historical = FAILURE_PROFILE["NATIVE_OUTER_IMAGE"]
+        synthetic = historical.rsplit(":", 1)[0] + ":" + "0" * 64
+        harness = (ROOT / "scripts/native-conformance.sh").read_text()
+        (operational,) = re.findall(r"^DEBIAN_ROOTLESS_IMAGE='([^'\n]+)'$", harness, re.M)
+        other_images = [("synthetic", synthetic)]
+        if operational != historical:
+            other_images.append(("operational", operational))
+
+        detail = START_DETAIL + " envelope=message report=oci_start"
+        cleanup = CLEANUP_DETAIL + " phase=delete"
+        line = self.start_panic().rsplit(":", 3)[1]
+        panic = f"DOCKERLENS_NATIVE_PANIC: source=native_shm_size_tests line={line} column=5"
+        for label, image in other_images:
+            self.assertNotEqual(image, historical)
+            environment = {**FAILURE_PROFILE, "NATIVE_OUTER_IMAGE": image}
+            for layout in ("captured", "direct"):
+                for cleanup_failed in (False, True):
+                    with self.subTest(image=label, layout=layout, cleanup_failed=cleanup_failed):
+                        output = self.failure_frame(layout, start_detail=detail, cleanup_detail=cleanup,
+                                                    cleanup_failed=cleanup_failed)
+                        result = self.assert_shm_projection(output, environment=environment)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("(exit 101)", result.stderr)
+                        lines = result.stderr.splitlines()
+                        self.assertIn(START, lines)
+                        self.assertIn(panic, lines)
+                        self.assertEqual(UNVERIFIED in lines, cleanup_failed)
+                        self.assertEqual(HANDOFF in lines, cleanup_failed)
+                        if not cleanup_failed:
+                            self.assertIn(CLEANUP, lines)
+                        self.assertNotIn(START_DETAIL, result.stdout + result.stderr)
+                        self.assertNotIn(CLEANUP_DETAIL, result.stdout + result.stderr)
+            with self.subTest(image=label, status=0):
+                result = self.assert_shm_projection(
+                    detail + "\n" + cleanup + "\n" + SUCCESS, environment=environment, status=0,
+                )
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, f"required native test passed: {TARGET}::{TEST}\n")
+                self.assertEqual(result.stderr, "")
+
     def test_shm_detail_requires_exact_scope_and_bound_failed_frame(self):
         detail = START_DETAIL + " envelope=message report=oci_start"
         cleanup = CLEANUP_DETAIL + " phase=delete"
         rootless_image = FAILURE_PROFILE["NATIVE_OUTER_IMAGE"]
         fixture_image = FAILURE_PROFILE["NATIVE_FIXTURE_IMAGE"]
         harness = (ROOT / "scripts/native-conformance.sh").read_text()
-        for pin, value in (("DEBIAN_ROOTLESS_IMAGE", rootless_image), ("FIXTURE_IMAGE", fixture_image),
+        for pin, value in (("FIXTURE_IMAGE", fixture_image),
                            ("DEBIAN_DOCKER_PACKAGE", FAILURE_PROFILE["NATIVE_DOCKER_PACKAGE"])):
             self.assertIn(f"{pin}='{value}'", harness)
         for name, value in (
@@ -413,7 +478,6 @@ else:
             ("NATIVE_API_VERSION", "1.42"), ("NATIVE_ENGINE_VERSION", "20.10.6"),
             ("NATIVE_LIFECYCLE_CLEANUP_OWNER", "foreign"),
             ("NATIVE_OUTER_IMAGE", rootless_image.replace(":v1.0.0@", ":v1.0.1@")),
-            ("NATIVE_OUTER_IMAGE", rootless_image.rsplit(":", 1)[0] + ":" + "0" * 64),
             ("NATIVE_FIXTURE_IMAGE", fixture_image.replace(":1.37.0@", ":1.37.1@")),
             ("NATIVE_FIXTURE_IMAGE", fixture_image.rsplit(":", 1)[0] + ":" + "0" * 64),
             ("NATIVE_DOCKER_PACKAGE", ""),
