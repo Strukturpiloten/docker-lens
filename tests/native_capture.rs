@@ -17,6 +17,7 @@ use serde_json::Value;
 #[test]
 #[ignore = "requires an isolated inner Docker Engine and protected live API responses"]
 fn live_engine_capture_decodes() {
+    native_profile::require_current();
     eprintln!("DOCKERLENS_NATIVE_CHECK: capture_input");
     let dir = std::env::var("NATIVE_CAPTURE_DIR").expect("harness supplies capture directory");
     let container_id = std::env::var("NATIVE_CONTAINER_ID").expect("harness supplies container ID");
@@ -225,3 +226,6 @@ fn live_engine_capture_decodes() {
     let debug = format!("{decoded:?}");
     assert!(!debug.contains("synthetic-secret"));
 }
+
+#[path = "../src/native_profile.rs"]
+mod native_profile;

@@ -308,7 +308,7 @@ else exit 50; fi
                     env["FAKE_MODE"] = mode
                     script = (
                         "set -euo pipefail\npodman_cmd=(podman)\nwatchdog_pid=\n"
-                        "run_id=synthetic\nlane=debian11-rootful\n"
+                        "run_id=synthetic\nlane=upstream-rootful\n"
                         "container=dl-native-synthetic\nsidecar=dl-native-egress-synthetic\n"
                         "outer_network=dl-native-net-synthetic\nvolume=dl-native-data-synthetic\n"
                         "native_success_summary='native conformance passed: synthetic'\npreserve_run_dir=0\n"
@@ -1444,91 +1444,6 @@ fi
             self.assertIn("DOCKERLENS_NATIVE_ERROR: selection", result.stderr)
             self.assertNotIn("private", result.stdout + result.stderr)
 
-    def test_vfs_launch_argument_is_isolated_to_debian_rootless(self) -> None:
-        source = (ROOT / "scripts/native-conformance.sh").read_text()
-        block = "start=(/usr/local/bin/start-dockerd" + source.split(
-            "start=(/usr/local/bin/start-dockerd", 1
-        )[1].split("\nrun_flags=", 1)[0]
-        for lane in (
-            "debian11-rootful",
-            "debian11-rootless",
-            "upstream-rootful",
-            "upstream-rootless",
-        ):
-            with self.subTest(lane=lane):
-                result = subprocess.run(
-                    ["bash", "-c", "set -euo pipefail\nlane=$1\n" + block
-                     + '\nprintf \'%s\\n\' "${start[@]}"\n', "launch-args", lane],
-                    capture_output=True, text=True, timeout=5, check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                expected = [
-                    "/usr/local/bin/start-dockerd",
-                    "--host=unix:///dockerlens-native/docker.sock",
-                ]
-                if lane == "debian11-rootless":
-                    expected.append("--storage-driver=vfs")
-                self.assertEqual(result.stdout.splitlines(), expected)
-
-    def test_vfs_driver_evidence_is_positive_only_for_debian_rootless(self) -> None:
-        source = (ROOT / "scripts/native-conformance.sh").read_text()
-        marker = 'python3 - "$run_dir/info.json" "$expected_mode" "$lane" <<\'PY\'\n'
-        block = source.split(marker, 1)[1].split("\nPY\n\ninner_docker=", 1)[0]
-        cases = (
-            ("debian11-rootless", "rootless", {"Driver": "vfs"}, True),
-            ("debian11-rootless", "rootless", {"Driver": "overlay2"}, False),
-            ("debian11-rootless", "rootless", {}, False),
-            ("debian11-rootful", "rootful", {"Driver": "overlay2"}, True),
-            ("upstream-rootless", "rootless", {"Driver": "overlay2"}, True),
-            ("upstream-rootful", "rootful", {"Driver": "overlay2"}, True),
-        )
-        for lane, mode, driver, admitted in cases:
-            with self.subTest(lane=lane, driver=driver):
-                with tempfile.TemporaryDirectory() as temporary:
-                    info_path = Path(temporary) / "info.json"
-                    info_path.write_text(json.dumps({
-                        **driver,
-                        "Rootless": mode == "rootless",
-                        "SecurityOptions": [],
-                    }))
-                    result = subprocess.run(
-                        [sys.executable, "-", str(info_path), mode, lane],
-                        input=block, capture_output=True, text=True, timeout=5, check=False,
-                    )
-                    self.assertEqual(result.returncode == 0, admitted, result.stderr)
-
-    def test_effective_storage_check_fails_closed_before_native_work(self) -> None:
-        source = (ROOT / "scripts/native-conformance.sh").read_text()
-        block = source.split("\n\napi_get() {", 1)[0].rsplit(
-            "\nif [[ $lane == debian11-rootless ]]; then", 1
-        )[1]
-        block = "if [[ $lane == debian11-rootless ]]; then" + block
-        destination = "/home/docker/.local/share/docker"
-        valid = f"18 7 0:42 /private-source {destination} rw - ext4 /private-device rw"
-        for lane, mountinfo, status, admitted in (
-            ("debian11-rootless", valid, 0, True),
-            ("debian11-rootless", valid.replace(" rw -", " rw,nosuid,nodev -"), 0, False),
-            ("debian11-rootless", valid, 42, False),
-            ("debian11-rootless", "", 0, False),
-            ("upstream-rootless", "", 42, True),
-        ):
-            with self.subTest(lane=lane, mountinfo=mountinfo, status=status):
-                env = os.environ.copy()
-                env.update(lane=lane, script_dir=str(ROOT / "scripts"),
-                           TEST_MOUNTINFO=mountinfo, TEST_STATUS=str(status))
-                result = subprocess.run(
-                    ["bash", "-c", "set -euo pipefail\n"
-                     "timeout() { printf '%s\\n' \"$TEST_MOUNTINFO\"; "
-                     "echo protected-secret >&2; return \"$TEST_STATUS\"; }\n"
-                     "podman_cmd=(unused)\ncontainer=synthetic\n" + block
-                     + "\nprintf 'native-work-admitted'\n"],
-                    env=env, capture_output=True, text=True, timeout=5, check=False,
-                )
-                self.assertEqual(result.returncode == 0, admitted, result.stderr)
-                self.assertEqual("native-work-admitted" in result.stdout, admitted)
-                self.assertNotIn("protected-secret", result.stdout + result.stderr)
-                self.assertNotIn("private-source", result.stdout + result.stderr)
-
     def test_read_only_volume_start_keeps_classified_failure_probe(self) -> None:
         source = (ROOT / "src/native_target_tests.rs").read_text(encoding="utf-8")
         start = source.split(
@@ -1936,44 +1851,44 @@ logs)
 esac
 """
         for lane, fault in (
-            ("debian11-rootful", "volume"),
-            ("debian11-rootful", "pull"),
-            ("debian11-rootful", "network_create"),
-            ("debian11-rootful", "sidecar_start"),
-            ("debian11-rootful", "sidecar_start_classifier_failure"),
-            ("debian11-rootful", "sidecar_identity_bad"),
-            ("debian11-rootful", "sidecar_health_dead"),
-            ("debian11-rootful", "sidecar_health_race"),
-            ("debian11-rootful", "sidecar_exited_empty_ip"),
-            ("debian11-rootful", "sidecar_write_failed"),
-            ("debian11-rootful", "sidecar_httpd_failed"),
-            ("debian11-rootful", "sidecar_conflicting_state_error"),
-            ("debian11-rootful", "sidecar_logs_query_error"),
-            ("debian11-rootful", "sidecar_state_error_field"),
-            ("debian11-rootful", "sidecar_running_empty_ip"),
-            ("debian11-rootful", "sidecar_state_unavailable"),
-            ("debian11-rootful", "cancel_after_sidecar"),
-            ("debian11-rootful", "run"),
-            ("debian11-rootful", "run_partial"),
-            ("debian11-rootless", "unexpected_mount"),
-            ("debian11-rootless", "log_registration_id"),
-            ("debian11-rootless", "log_registration_digest"),
-            ("debian11-rootless", "log_registration_path"),
-            ("debian11-rootless", "log_registration_missing_digest"),
+            ("upstream-rootful", "volume"),
+            ("upstream-rootful", "pull"),
+            ("upstream-rootful", "network_create"),
+            ("upstream-rootful", "sidecar_start"),
+            ("upstream-rootful", "sidecar_start_classifier_failure"),
+            ("upstream-rootful", "sidecar_identity_bad"),
+            ("upstream-rootful", "sidecar_health_dead"),
+            ("upstream-rootful", "sidecar_health_race"),
+            ("upstream-rootful", "sidecar_exited_empty_ip"),
+            ("upstream-rootful", "sidecar_write_failed"),
+            ("upstream-rootful", "sidecar_httpd_failed"),
+            ("upstream-rootful", "sidecar_conflicting_state_error"),
+            ("upstream-rootful", "sidecar_logs_query_error"),
+            ("upstream-rootful", "sidecar_state_error_field"),
+            ("upstream-rootful", "sidecar_running_empty_ip"),
+            ("upstream-rootful", "sidecar_state_unavailable"),
+            ("upstream-rootful", "cancel_after_sidecar"),
+            ("upstream-rootful", "run"),
+            ("upstream-rootful", "run_partial"),
+            ("upstream-rootless", "unexpected_mount"),
+            ("upstream-rootless", "log_registration_id"),
+            ("upstream-rootless", "log_registration_digest"),
+            ("upstream-rootless", "log_registration_path"),
+            ("upstream-rootless", "log_registration_missing_digest"),
             ("upstream-rootful", "legacy_podman_json"),
             ("upstream-rootful", "unexpected_mount"),
             ("upstream-rootless", "run"),
-            ("debian11-rootful", "container_query_error"),
-            ("debian11-rootless", "volume_query_error"),
+            ("upstream-rootful", "container_query_error"),
+            ("upstream-rootless", "volume_query_error"),
             ("upstream-rootful", "container_remains"),
             ("upstream-rootless", "volume_remains"),
             ("upstream-rootful", "sidecar_remains"),
             ("upstream-rootless", "network_remains"),
-            ("debian11-rootful", "sidecar_query_error"),
-            ("debian11-rootless", "network_query_error"),
-            ("debian11-rootful", "container_inspect_partial"),
-            ("debian11-rootless", "sidecar_inspect_partial"),
-            ("debian11-rootless", "sidecar_inspect_hang"),
+            ("upstream-rootful", "sidecar_query_error"),
+            ("upstream-rootless", "network_query_error"),
+            ("upstream-rootful", "container_inspect_partial"),
+            ("upstream-rootless", "sidecar_inspect_partial"),
+            ("upstream-rootless", "sidecar_inspect_hang"),
             ("upstream-rootful", "network_inspect_partial"),
             ("upstream-rootless", "volume_inspect_partial"),
         ):
@@ -2148,18 +2063,12 @@ esac
                 if (state / "run-args").exists():
                     args = (state / "run-args").read_text()
                     self.assertIn("--image-volume=ignore", args)
-                    self.assertEqual("--security-opt apparmor=unconfined" in args,
-                                     lane == "debian11-rootless")
-                    self.assertEqual("--oom-score-adj=0" in args, lane == "debian11-rootless")
-                    self.assertEqual("--storage-driver=vfs" in args,
-                                     lane == "debian11-rootless")
+                    self.assertNotIn("--storage-driver=vfs", args)
                     self.assertIn("/usr/local/bin/start-dockerd", args)
                     self.assertIn("--host=unix:///dockerlens-native/docker.sock", args)
                     self.assertIn(":/dockerlens-native", args)
                     expected_store = (
-                        "/home/docker/.local/share/docker:U,suid,dev"
-                        if lane == "debian11-rootless"
-                        else "/home/docker/.local/share/docker:U"
+                        "/home/docker/.local/share/docker:U"
                         if lane == "upstream-rootless"
                         else "/var/lib/docker:U"
                     )
@@ -2172,7 +2081,7 @@ esac
         self.assertEqual(len(re.findall(r"\bcurl\b", source)), 4)  # Preflight and three sites.
         readiness = "deadline=$((SECONDS + 360))" + source.split(
             "deadline=$((SECONDS + 360))", 1
-        )[1].split("\nif [[ $lane == debian11-rootless ]]; then", 1)[0]
+        )[1].split("\napi_get() {", 1)[0]
         cases = (
             ("ready", [0, 0], False, True, 2, 0, 0),
             ("poll-retry", [7, 0, 0], False, True, 3, 1, 0),
@@ -2271,7 +2180,7 @@ sys.exit(exits[min(len(previous), len(exits) - 1)])
 
     def test_published_image_and_fixture_contracts_are_static(self) -> None:
         source = (ROOT / "scripts/native-conformance.sh").read_text()
-        self.assertIn("DEBIAN_DOCKER_PACKAGE='20.10.5+dfsg1-1+deb11u2'", source)
+        self.assertNotIn("DEBIAN_DOCKER_PACKAGE", source)
         self.assertIn('storage_mount="$volume:', source)
         self.assertIn('rootless ]]; then printf /home/docker/.local/share/docker', source)
         self.assertIn('--user 0:0 --workdir /tmp --hostname dockerlens-native', source)
@@ -2288,8 +2197,8 @@ sys.exit(exits[min(len(previous), len(exits) - 1)])
             ("upstream-rootful", "29.8.1", "29.8.1", True),
             ("upstream-rootless", "29.8.1", "29.8.10", False),
             ("upstream-rootful", "29.8.1", "29.8.1+dfsg1", False),
-            ("debian11-rootful", "20.10.5", "20.10.5", True),
-            ("debian11-rootless", "20.10.5", "20.10.5+dfsg1", True),
+            ("debian11-rootful", "20.10.5", "20.10.5", False),
+            ("debian11-rootless", "20.10.5", "20.10.5+dfsg1", False),
             ("debian11-rootful", "20.10.5", "20.10.50", False),
             ("debian11-rootful", "20.10.5", "20.10.5+unexpected", False),
         ):

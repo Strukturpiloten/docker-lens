@@ -8,8 +8,10 @@ approves crate publication in GitHub after the exact candidate has passed valida
 
 Require reviewed product and downstream evidence under [DockerLens #31](https://github.com/Strukturpiloten/docker-lens/issues/31)
 and [BoxFerry #343](https://github.com/Strukturpiloten/boxferry/issues/343). Preserve
-the reviewed target profiles, complete local and package gates, external-consumer
-checks and actual four-lane native evidence. Older runs do not qualify a new SHA.
+exact upstream records, complete local and package gates, external-consumer
+checks and actual native evidence for both upstream Engine 29.8.1 profiles,
+rootful and rootless, each completing all 19 selectors. See [active verification](verification.md#active-native-qualification).
+Older runs do not qualify a new SHA.
 DockerLens #127 and the held #128 track the hosted backend and renewed native
 qualification. Enabling the publisher does not resolve that work.
 
@@ -36,7 +38,8 @@ gh workflow run release-validation.yml --ref main -f "expected_sha=$candidate_sh
 
 Inspect the package listing for the declared boundaries in `Cargo.toml`. The
 standalone workflow validates the same complete gate used by the Release caller.
-It requires four independent native lanes, the published API baseline, shared
+It requires both upstream Engine 29.8.1 profiles, rootful and rootless, each
+completing all 19 selectors, the published API baseline, shared
 dependencies and a final current-main recheck. Failed, absent, skipped, cancelled
 or mismatched prerequisites block the gate. Development API results cannot
 substitute for the published baseline.

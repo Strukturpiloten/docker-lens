@@ -12,8 +12,8 @@ class LifecycleEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
-    def test_four_lanes_publish_only_unadmitted_closed_outcomes(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+    def test_both_upstream_lanes_publish_only_unadmitted_closed_outcomes(self):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -38,7 +38,7 @@ class LifecycleEvidenceTests(unittest.TestCase):
                 self.assertNotIn('"stop_timeout":', raw)
 
     def test_missing_proof_refuses_every_lane(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane, lifecycle_missing=True)
                 self.assertNotEqual(result.returncode, 0)

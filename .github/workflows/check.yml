@@ -264,31 +264,45 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 35
+    outputs:
+      rootful_sha: ${{ steps.lane-result.outputs.rootful_sha }}
+      rootless_sha: ${{ steps.lane-result.outputs.rootless_sha }}
     strategy:
       fail-fast: false
       matrix:
-        lane:
-          [
-            debian11-rootful,
-            debian11-rootless,
-            upstream-rootful,
-            upstream-rootless,
-          ]
+        lane: [upstream-rootful, upstream-rootless]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Run isolated native lane
+        id: native-execution
         env:
           DOCKERLENS_NATIVE_EVIDENCE_DIR: ${{ runner.temp }}/dockerlens-native-evidence
           DOCKERLENS_NATIVE_CANDIDATE_SHA: ${{ github.sha }}
         run: ./scripts/native-conformance.sh "${{ matrix.lane }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: native-artifact
         with:
           name: dockerlens-native-${{ matrix.lane }}
           path: ${{ runner.temp }}/dockerlens-native-evidence/${{ matrix.lane }}.json
           if-no-files-found: error
           retention-days: 30
+      - name: Record validated native lane
+        id: lane-result
+        if: steps.native-execution.outcome == 'success' && steps.native-artifact.outcome == 'success'
+        env:
+          NATIVE_LANE: ${{ matrix.lane }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "$NATIVE_LANE" in
+            upstream-rootful) output=rootful_sha ;;
+            upstream-rootless) output=rootless_sha ;;
+            *) exit 1 ;;
+          esac
+          printf '%s=%s\n' "$output" "$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
 
   check-gate:
     name: Required CI
@@ -352,13 +366,21 @@ jobs:
           EVENT_REF: ${{ github.ref }}
           SCAFFOLD_RESULT: ${{ steps.offline.outcome }}
           NATIVE_RESULT: ${{ needs.native-conformance.result }}
+          ROOTFUL_SHA: ${{ needs.native-conformance.outputs.rootful_sha }}
+          ROOTLESS_SHA: ${{ needs.native-conformance.outputs.rootless_sha }}
         run: |
+          set -euo pipefail
           test "$SCAFFOLD_RESULT" = success
           if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
             test "$NATIVE_RESULT" = skipped
+            test -z "$ROOTFUL_SHA"
+            test -z "$ROOTLESS_SHA"
             echo 'PR and queue validation is offline-only; native Engine evidence is not claimed'
           elif [[ "$EVENT_NAME" == push && "$EVENT_REF" == refs/heads/main ]]; then
             test "$NATIVE_RESULT" = success
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$ROOTFUL_SHA" = "$GITHUB_SHA"
+            test "$ROOTLESS_SHA" = "$GITHUB_SHA"
           else
             echo 'unexpected validation event; native evidence is required' >&2
             exit 1

@@ -1339,8 +1339,9 @@ fn publish(path: &Path, directory: &Path, proof: &Value) {
 }
 
 #[test]
-#[ignore = "requires the exact isolated four-lane Engine harness"]
+#[ignore = "requires the exact isolated upstream Engine harness"]
 fn live_bind_relabel_configuration_matches_engine() {
+    crate::native_profile::require_current();
     let mut run = Run::new();
     let mut cases = Vec::new();
     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

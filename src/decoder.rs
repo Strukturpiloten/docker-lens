@@ -2030,7 +2030,7 @@ mod resource_support_tests {
         );
         assert_eq!(decoded.version.daemon.capabilities, vec![failed_effect]);
         let catalog = TargetCapabilityCatalog::reviewed();
-        assert_eq!(catalog.profiles().len(), 4);
+        assert_eq!(catalog.profiles().len(), 2);
         for profile in catalog.profiles() {
             assert!(
                 !catalog

@@ -1,16 +1,32 @@
 # Dependency and pin policy
 
+## Active native image ownership
+
+The active native inventory selects upstream Engine 29.8.1 rootful and rootless
+and the BusyBox fixture. The three tagged digest pins are owned by the native
+conformance manager with routine updates disabled and no automerge. They are
+`ghcr.io/strukturpiloten/docker-29-rootful:v29.8.1@sha256:bc71d19fbcd6d84d1452f61e6c3cbac77b6acaba214d7eb830b79124d1a4d563`,
+`ghcr.io/strukturpiloten/docker-29-rootless:v29.8.1@sha256:075f6b6e6f15960ebf3bca6496331ee6b0e32d96b7824cbac382ae5b296f0d7c`
+and `docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e`.
+See [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+
+## Shared update policy and historical references
+
+The retired zero-swap trial no longer owns an operational manager. Earlier
+Debian and trial pin and manager descriptions below preserve historical scope.
+
 Common Cargo, Rust toolchain, Action and source-adoption update policy lives in
 immutable BoxFerry common/Rust presets. See [shared automation](shared-automation.md)
 for staged trust, the 72-hour rule, exact first-party exception and rollback.
-The native-image regex still owns exactly five tag/digest pairs; no image or
-historical native evidence is changed by this adoption. Downloaded development
+The native-image regex owns the three active tag/digest pairs. Historical
+native evidence is unchanged by this adoption. Downloaded development
 tools have one version/checksum inventory in the immutable shared source, with
 both Linux architectures validated and partial updates rejected.
 
-The following records preserve product-specific ownership and historical source
-provenance. Their recorded versions are not a second shared development-tool pin
-list.
+The following source-change records preserve their original ownership and
+historical provenance. References to five images or Debian describe those
+earlier checkpoints and do not define current extraction. Their recorded
+versions are not a second shared development-tool pin list.
 
 The [hosted prerequisite diagnostic](hosted-prerequisite-diagnostic.md) adds no
 software installation, product dependency or operational version pin. Its sole
@@ -70,12 +86,13 @@ rule is added. The crate's Linux-only native validation is unchanged.
 DockerLens's direct hosted jobs select `ubuntu-26.04`. Action refs use full
 commit SHAs with exact release-tag comments. Renovate owns Cargo, GitHub Actions,
 and the pinned Rust toolchain.
-One native-image regex manager extracts the five distinct version-tag plus
-manifest-digest pairs in scripts/native-conformance.sh: four GHCR Engine images
-and the BusyBox fixture. The policy test checks exact extraction and unique
-ownership. Native image changes remain subject to the separately owned exact-candidate
+One native-image regex manager extracts the three active version-tag and
+manifest-digest pairs in scripts/native-conformance.sh. The policy test checks
+exact extraction and unique ownership. Native image changes remain subject to the separately owned exact-candidate
 qualification policy and fresh native evidence; shared automatic dependency
 mechanics do not grant compatibility admission.
+
+## Historical four-image provenance
 
 The four Engine images were published by containers#260 at commit
 0b136a13a8bb612d91960ae5d07e72f449c89ec1. Their AMD64 and ARM64
@@ -141,6 +158,10 @@ The [fixed-fixture inventory](shared-automation.md#fixed-qualified-native-fixtur
 records the exact five disabled native-image/path tuples; other dependency
 updates inherit the shared automatic policy.
 
+
+## Historical hosted zero-swap pin ownership
+
+The following records the retired trial and its former managers.
 
 The [hosted zero-swap boot trial](hosted-zero-swap-trial.md) is the sole consumer
 of its own fixed pin file. GitHub Actions owns the workflow's checkout and

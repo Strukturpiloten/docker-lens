@@ -26,7 +26,7 @@ class HealthMetadataEvidenceTests(unittest.TestCase):
                              health_metadata=health)
 
     def test_complete_groups_and_only_closed_projection_for_all_lanes(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, destination = self.emit(lane)
                 self.assertEqual(result.returncode, 0, result.stderr)

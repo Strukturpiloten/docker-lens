@@ -759,6 +759,7 @@ fn acquisition_category(error: AcquisitionError) -> &'static str {
 #[test]
 #[ignore = "requires the isolated native Engine harness"]
 fn live_read_only_acquisition_matches_oracle() {
+    native_profile::require_current();
     eprintln!("DOCKERLENS_NATIVE_CHECK: acquire_input");
     let required = |name| std::env::var(name).unwrap_or_else(|_| panic!("missing {name}"));
     let socket = required("NATIVE_ENGINE_SOCKET");
@@ -1070,3 +1071,6 @@ fn live_read_only_acquisition_matches_oracle() {
     let replayed = decode_capture(&capture).unwrap();
     assert_eq!(replayed.containers.len(), decoded.containers.len());
 }
+
+#[path = "../src/native_profile.rs"]
+mod native_profile;

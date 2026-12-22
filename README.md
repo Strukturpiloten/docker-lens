@@ -6,9 +6,9 @@ Building DockerLens requires Rust 1.98.1 or newer. The repository pins Rust
 DockerLens is a native Docker Engine library under construction. The current
 crate establishes privacy, observation, bounded explicit Unix-socket acquisition,
 pure Engine JSON decoding, and inert standalone target planning and rendering.
-It does not execute a target. Four exact profiles backed by reviewed native
-source records are available for inert rendering. Each changed candidate and
-release must pass fresh complete and four-lane native gates before a
+It does not execute a target. Two exact upstream Engine 29.8.1 profiles, rootful
+and rootless, are selected for inert rendering. Each changed candidate and
+release must pass fresh complete and two-profile native gates before a
 compatibility claim.
 
 The planned native work is tracked in [DockerLens #3](https://github.com/Strukturpiloten/docker-lens/issues/3).
@@ -16,8 +16,8 @@ Typed networks, protected runtime settings and conditional bind-source review
 are available as inert data. The candidate selects the independently reviewed
 configured stop-signal source cohort from run `38106164571`, attempt 1, under
 [ADR 0019](docs/decisions/0019-reviewed-stop-signal-cohort.md). Exact Debian
-profiles admit 30 capabilities/47 shapes; upstream profiles add only the
-complete IPv6 port group, for 31/49. The machine records preserve all six
+profiles were historical at 30 capabilities/47 shapes. The selected upstream
+profiles retain the complete IPv6 port group, for 31/49. The machine records preserve all six
 earlier cohorts byte-exact.
 
 The selection retains complete common IPv4/repeated/exposed-only/ephemeral port,
@@ -35,7 +35,7 @@ representations retain their existing behavior.
 
 This is candidate pre-merge rehearsal admission. Production merge, main
 admission and release remain blocked until fresh exact-final-candidate complete
-and four-lane sixteen-test native gates, fresh independently reviewed volume-only
+and two-profile 19-selector native gates, fresh independently reviewed volume-only
 consumer rehearsals of all six actual authored fixtures under
 [ADR 0012](docs/decisions/0012-candidate-volume-label-admission.md), and reviewed
 BoxFerry consumers of the actual Nextcloud/Supabase binds and desired external
@@ -49,8 +49,8 @@ the finite remaining shapes, evidence, and implementation owners; the current
 0.1.0 surface is the foundation, not completion of that ledger.
 BoxFerry integration is a separate stream in
 [BoxFerry #343](https://github.com/Strukturpiloten/boxferry/issues/343).
-Debian 11 Docker Engine support is bounded by exact reviewed native evidence; Debian 11
-Compose compatibility and Swarm mode are separate discussion topics.
+Debian 11 profiles are retired from active qualification. Historical evidence
+remains available. Compose compatibility and Swarm mode are separate topics.
 
 ## Contract boundaries
 
@@ -84,7 +84,7 @@ Compose compatibility and Swarm mode are separate discussion topics.
   package revision, the reported Engine release, advertised maximum API,
   negotiated acquisition API, tested rendering API, and daemon mode. The
   reviewed catalog exposes exact profiles and their immutable evidence digests;
-  callers cannot manufacture positive planning claims. It contains four exact
+  callers cannot manufacture positive planning claims. It contains two active upstream
   profiles backed by reviewed native source records. Offline planning does not invent
   a live observation. The operation graph retains the resolved context and
   checks capabilities for each requested standalone shape.
@@ -101,8 +101,8 @@ Compose compatibility and Swarm mode are separate discussion topics.
   external network and volume prerequisites use the [complete inert review
   artifact](docs/complete-artifact.md) instead.
 
-Native conformance has separate maintained Debian 11 and upstream Engine 29
-rootful/rootless image lanes, each pinned by tag and digest. Passing hosted
+Native conformance selects upstream Engine 29.8.1 rootful and rootless
+image lanes, each pinned by tag and digest. Passing hosted
 evidence for live #10 acquisition and #12 target
 request conformance is required before any compatibility claim. See
 [architecture](docs/architecture.md) and

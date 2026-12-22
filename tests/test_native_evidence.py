@@ -506,26 +506,17 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(path.exists())
 
-    def test_debian_package_is_exact_and_private_fields_stay_private(self) -> None:
-        image = ("ghcr.io/strukturpiloten/docker-debian-11-rootless:v1.0.0@sha256:"
-                 + "c" * 64)
-        version = {"Version": "20.10.5+dfsg1", "ApiVersion": "1.41",
-                   "MinAPIVersion": "1.12", "Private": "protected-secret"}
-        result, path = self.run_emit(
-            version, image=image, lane="debian11-rootless", mode="rootless",
-            package="20.10.5+dfsg1-1+deb11u2",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        evidence = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(evidence["debian_docker_package"], "20.10.5+dfsg1-1+deb11u2")
-        self.assertEqual(evidence["acquisition_api"], "1.41")
-        self.assertNotIn("protected-secret", path.read_text(encoding="utf-8"))
-        result, path = self.run_emit(
-            version, image=image, lane="debian11-rootless", mode="rootless",
-            package="20.10.5+dfsg1-1+deb11u4",
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(path.exists())
+    def test_retired_profiles_cannot_emit_fresh_evidence(self) -> None:
+        for mode in ("rootful", "rootless"):
+            with self.subTest(mode=mode):
+                result, path = self.run_emit(
+                    {"Version": "20.10.5+dfsg1", "ApiVersion": "1.41", "MinAPIVersion": "1.12"},
+                    image=f"ghcr.io/strukturpiloten/docker-debian-11-{mode}:v1.0.0@sha256:" + "c" * 64,
+                    lane=f"debian11-{mode}", mode=mode, package="20.10.5+dfsg1-1+deb11u2",
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(path.exists())
+                self.assertEqual(result.stderr, "native evidence rejected\n")
 
     def test_missing_or_extra_shape_never_creates_positive_manifest(self) -> None:
         version = {"Version": "29.8.1", "ApiVersion": "1.56", "MinAPIVersion": "1.44"}
@@ -580,15 +571,14 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertNotIn("DaemonResourceSupportOracle", (
             shape for shapes in evidence["admitted_shapes"].values() for shape in shapes))
 
-    def test_prerequisite_raw_groups_are_exact_on_all_four_lane_identities(self) -> None:
+    def test_prerequisite_raw_groups_are_exact_on_upstream_lane_identities(self) -> None:
         self.assertEqual(len(EXPECTED_RAW_SHAPES), 24)
         self.assertEqual(sum(map(len, EXPECTED_RAW_SHAPES.values())), 39)
         for family, release, api, minimum, package in (
             ("upstream", "29.8.1", "1.56", "1.44", ""),
-            ("debian11", "20.10.5+dfsg1", "1.41", "1.12", "20.10.5+dfsg1-1+deb11u2"),
         ):
             for mode in ("rootful", "rootless"):
-                image_family, tag = ("29", "v29.8.1") if family == "upstream" else ("debian-11", "v1.0.0")
+                image_family, tag = ("29", "v29.8.1")
                 image = f"ghcr.io/strukturpiloten/docker-{image_family}-{mode}:{tag}@sha256:" + "b" * 64
                 lane = f"{family}-{mode}"
                 with self.subTest(lane=lane):
@@ -728,10 +718,9 @@ class NativeEvidenceTests(unittest.TestCase):
         for lane, mode, image, package, version in (
             ("upstream-rootful", "rootful", IMAGE, "",
              {"Version": "29.8.1", "ApiVersion": "1.56", "MinAPIVersion": "1.44"}),
-            ("debian11-rootless", "rootless",
-             "ghcr.io/strukturpiloten/docker-debian-11-rootless:v1.0.0@sha256:" + "c" * 64,
-             "20.10.5+dfsg1-1+deb11u2",
-             {"Version": "20.10.5+dfsg1", "ApiVersion": "1.41", "MinAPIVersion": "1.12"}),
+            ("upstream-rootless", "rootless",
+             "ghcr.io/strukturpiloten/docker-29-rootless:v29.8.1@sha256:" + "c" * 64, "",
+             {"Version": "29.8.1", "ApiVersion": "1.56", "MinAPIVersion": "1.44"}),
         ):
             with self.subTest(lane=lane):
                 result, path = self.run_emit(version, lane=lane, mode=mode, image=image, package=package)
@@ -754,25 +743,13 @@ class NativeEvidenceTests(unittest.TestCase):
             {"shape": "FixedIpv6HostPort", "reason": "nested_default_bridge_ipv6_unavailable"},
             {"shape": "EphemeralIpv6HostPort", "reason": "nested_default_bridge_ipv6_runtime_binding_absent"},
         ]
-        probes = {"schema_version": 1, "positive": positive, "expected_negative": negative}
-        image = "ghcr.io/strukturpiloten/docker-debian-11-rootful:v1.0.0@sha256:" + "c" * 64
-        version = {"Version": "20.10.5+dfsg1", "ApiVersion": "1.41", "MinAPIVersion": "1.12"}
-        result, path = self.run_emit(version, lane="debian11-rootful", mode="rootful",
-                                     image=image, package="20.10.5+dfsg1-1+deb11u2",
-                                     port_probes=probes)
+        result, path = self.run_emit(upstream)
         self.assertEqual(result.returncode, 0, result.stderr)
         record = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(record["port_probes"], [
-            {"shape": shape, "outcome": (
-                "expected_negative" if shape in ("FixedIpv6HostPort", "EphemeralIpv6HostPort")
-                else "observed"), **({"reason": negative[0 if shape == "FixedIpv6HostPort" else 1]["reason"]}
-                                     if shape in ("FixedIpv6HostPort", "EphemeralIpv6HostPort") else {})}
-            for shape in PORT_SHAPES
+            {"shape": shape, "outcome": "observed"} for shape in PORT_SHAPES
         ])
-        self.assertEqual(record["capability_outcome"]["PortPublish"], "available")
-        self.assertEqual(record["admitted_shapes"]["PortPublish"], ["FixedTcpPort", "FixedUdpPort"])
-        serialized = path.read_text(encoding="utf-8")
-        self.assertNotIn(RUN_ID, serialized)
+        self.assertNotIn(RUN_ID, path.read_text(encoding="utf-8"))
 
         bad = [
             {"schema_version": 1, "positive": positive[:-1], "expected_negative": negative},
@@ -791,9 +768,7 @@ class NativeEvidenceTests(unittest.TestCase):
         ]
         for invalid in bad:
             with self.subTest(probes=invalid):
-                rejected, absent = self.run_emit(version, lane="debian11-rootful", mode="rootful",
-                                                 image=image, package="20.10.5+dfsg1-1+deb11u2",
-                                                 port_probes=invalid)
+                rejected, absent = self.run_emit(upstream, port_probes=invalid)
                 self.assertNotEqual(rejected.returncode, 0)
                 self.assertFalse(absent.exists())
                 self.assertNotIn("private-canary", rejected.stdout + rejected.stderr)

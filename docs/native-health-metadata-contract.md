@@ -1,5 +1,10 @@
 # Native health and container metadata contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `health-metadata-v1` is an independently authored, test-only source-proof
 definition for DockerLens #93, registered as a mandatory canonical native
 test. It does not admit a sealed catalogue capability or establish
@@ -33,7 +38,7 @@ then recover both before removing either ready file. This avoids spending the
 second role's authored grace window on the first role's complete lifecycle.
 There is no timing-uncertainty pass or failure retry. Current official Engine
 semantics inform the expectations; only genuine exact-version runs can prove
-them in the four maintained lanes. A success during the period ends grace, so
+them in both active upstream lanes. A success during the period ends grace, so
 later failures must count. Native zero `StartPeriod` may be omitted by JSON
 `omitempty`; explicit rendered wire zero and independent base-image inspection
 are checked separately from the no-grace runtime effect.
@@ -118,5 +123,5 @@ unchanged. These definitions remain separate from genuine native qualification:
 The new stdlib controls are discovered by the existing offline test discovery;
 Rust controls run only after module registration. Neither synthetic controls
 nor these source definitions qualify compatibility. Fresh exact-head complete
-gates, all four genuine native lanes, authenticated independent evidence review
+gates, both genuine upstream native lanes, authenticated independent evidence review
 and separate later catalogue/consumer gates remain required.

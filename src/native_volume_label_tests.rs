@@ -388,6 +388,7 @@ fn scoped_capabilities(run: &LabelRun) -> DaemonFacts {
 #[test]
 #[ignore = "requires the isolated exact-version native Engine harness"]
 fn live_created_volume_labels_match_engine() {
+    crate::native_profile::require_current();
     let mut run = LabelRun::new();
     eprintln!("DOCKERLENS_NATIVE_CHECK: volume_labels_create");
     let oracle = run.volumes[0].clone();

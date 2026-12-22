@@ -1,5 +1,16 @@
 # Verification
 
+## Active native qualification
+
+[ADR 0070](decisions/0070-upstream-profile-qualification.md) requires exact
+upstream Engine 29.8.1 rootful and rootless qualification. Both profiles must
+complete all 19 selectors, mandatory independent readers and whole-lane
+cleanup. Missing or failed evidence fails the aggregate. Trusted admission,
+complete, package and published API gates remain separate. Earlier four-lane
+and Debian statements and receipts below describe historical checkpoints and
+do not establish qualification of a changed candidate. API negotiation and
+negative controls remain unchanged.
+
 The current minimum and pinned development compiler are Rust 1.98.1.
 `Cargo.toml` supplies the minimum for Clippy and `scripts/check-msrv.sh`;
 `rust-toolchain.toml` selects the same compiler for normal Cargo commands.
@@ -35,10 +46,10 @@ event excludes aggregate, while another ref fails closed.
 Actual hosted sampling and independent artifact review are required after merge;
 definitions/fake controls alone establish no hosted prerequisite facts.
 
-## Hosted zero-swap boot trial
+## Historical hosted zero-swap boot trial
 
-The separate [hosted zero-swap boot trial](hosted-zero-swap-trial.md) is a fixed
-protected-main manual dispatch. It observes a disposable KVM guest, its
+The retired [hosted zero-swap boot trial](hosted-zero-swap-trial.md) was a
+fixed protected-main manual dispatch. It observed a disposable KVM guest, its
 rootful Docker peer and the effective constraints of one owned Debian
 container. The result belongs to the infrastructure trial and carries its own
 cleanup status. Native producers, independent readers, compatibility
@@ -150,14 +161,15 @@ finite binding/readback requests are not a renewed inner cleanup budget.
 
 This integration has source-only Python/mocked-transport and syntax coverage;
 native qualification is pending. Full final-edit gates, fresh authenticated
-exact-head nineteen-test four-lane evidence, independent review, and required
+exact-head 19-selector evidence on both upstream profiles, independent review,
+and required
 BoxFerry consumer rehearsals remain mandatory. No runtime cleanup completion,
 capability admission, full migration acceptance or release is claimed.
 
 Local execution and `.github/workflows/check.yml`, `native-validation.yml` and
 `release-validation.yml` all consume the same canonical harness. BoxFerry derives
 reviewed pins but does not invoke this private harness; other Lens products and
-the website have no consumer. Read-only Renovate review confirms the unchanged
+the website have no consumer. At that checkpoint, read-only Renovate review confirmed the
 five image version/digest references, `scripts/native-conformance.sh` extraction,
 `DockerLens native conformance images` grouping and disabled automerge. Cargo,
 toolchain and Action managers remain unchanged. No software/dependency/pin or
@@ -209,7 +221,7 @@ sanitized receipt establishes trusted-harness assertions/closed success logs,
 not direct private-proof inspection, independent host inventory or separately
 retained effect values. Every historical record remains byte-exact. This is
 candidate rehearsal only: fresh final-edit complete gates, authenticated
-exact-final-candidate nineteen-test four-lane proof and independent review,
+exact-final-candidate 19-selector proof on both upstream profiles and independent review,
 all six actual authored-fixture volume-only rehearsals and actual
 Nextcloud/Supabase bind/desired-external consumers remain required before
 ready/merge/main admission or release. Old source/consumer receipts grant no
@@ -246,14 +258,14 @@ complete external expectation group beyond the prior admissions: historical
 counts were Debian 29/46 and upstream 30/48. ADR 0019 retains every group/field
 and adds only StopSignal. This source enables candidate rehearsal,
 not final-candidate qualification. Fresh final-edit complete and authenticated
-exact-final-candidate four-lane native gates, independent review and fresh
+exact-final-candidate native gates on both upstream profiles, independent review and fresh
 ADR 0012/0016/0018 six actual authored-fixture volume rehearsals plus actual
 Nextcloud/Supabase bind consumers remain required before ready/merge.
 
 Local execution, `check.yml` main push, `native-validation.yml` reviewed-PR
 dispatch and `release-validation.yml` all invoke `scripts/native-conformance.sh`;
-no consumer workflow definition changes. Read-only Renovate review confirms the
-existing unique native-image regex still extracts the unchanged five tag/digest
+no consumer workflow definition changes. At that checkpoint, read-only Renovate review confirmed the
+unique native-image regex extracted the five tag/digest
 pairs, with unchanged grouping and manual approval. Cargo/toolchain/Action
 ownership and extraction remain unchanged; no dependency, runtime, downloaded
 tool or Action pin is added, moved or changed. Other Lens products and the website
@@ -317,7 +329,7 @@ image, Action, toolchain or extraction path changes; existing unique Renovate
 ownership/grouping/approval rules remain effective. Python/core utilities are
 existing runner tools, not newly downloaded dependencies. No native or consumer
 qualification is claimed until final complete gates and fresh independently
-authenticated exact-head four-lane execution pass.
+authenticated exact-head execution on both upstream profiles pass.
 
 ## Mandatory network attachment source proof
 
@@ -400,8 +412,8 @@ other Lens products and the website do not consume this private Docker proof.
 There is no Lens product dependency on BoxFerry. No image/action/toolchain pin
 or extraction location is added or moved. The new dev-only libc 0.2.189 pin
 uses the already locked version/checksum and Renovate's enabled Cargo manager;
-see [dependency policy](dependency-policy.md). Existing ownership covers the
-unchanged five native image references, Cargo/toolchain and Action pins;
+see [dependency policy](dependency-policy.md). Ownership at that checkpoint covered the
+five native image references, Cargo/toolchain and Action pins;
 historical evidence remains outside operational managers.
 
 The changed admission candidate is unqualified until complete gates, fresh exact-head native
@@ -428,7 +440,8 @@ bind capabilities and all four shapes. Vocabulary-only definitions grant no
 admission; root enum parity with Rust remains checked. ADR 0016 admits only
 the exact complete independently reviewed bind groups on all four candidate
 profiles. Historical evidence stays unchanged and fresh final-candidate
-four-lane configured-retention qualification remains required. No SELinux effect proof was executed;
+configured-retention qualification on both upstream profiles remains required.
+No SELinux effect proof was executed;
 actual labeling/enforcement requires separately suitable host conditions and
 evidence, not a passing mode-inspection check on SELinux-disabled CI.
 
@@ -594,14 +607,10 @@ validation-dispatch, and release workflows all call this same gate.
 format/lint script; PR and main CI call the complete offline gate. PR checks
 never run the privileged native matrix or claim native Engine evidence.
 
-The native workflow lanes are `debian11-rootful`, `debian11-rootless`,
-`upstream-rootful`, and `upstream-rootless`. Each has its own rootful outer Podman container, inner
-Docker daemon and storage volume, and independent hosted CI job. Debian 11's
-distribution `docker.io` package revision is asserted separately from the
-Engine release reported by `/version`. Engine releases are matched exactly;
-the Debian lanes allow only the Debian `+dfsg1` suffix, not a version prefix.
-The rootless lane runs a rootless inner
-daemon; rootless outer Podman nesting is not assumed.
+The active native workflow lanes are `upstream-rootful` and
+`upstream-rootless`, each with an owned outer container, inner Docker daemon,
+storage volume and independent hosted job. Engine 29.8.1 is matched exactly.
+The rootless lane runs a rootless inner daemon.
 
 The #28 selector and typed-observation fixtures are offline contract checks.
 The separate ignored `live_network_membership_matches_engine` native test runs
@@ -618,8 +627,8 @@ marker follows comparisons of the protected container inspect ID with both the
 canonical narrowed-selection request ID and the direct inspect `Id` for exact
 ID, name, prefix, and label selectors. The emitter requires all nineteen; a
 failure cannot emit partial source evidence. These are source-observation
-checks, not ownership, atomic-snapshot, or target-capability admission. All
-four exact lanes still require genuine passing runs and independent review
+checks, not ownership, atomic-snapshot, or target-capability admission.
+Both active profiles still require genuine passing runs and independent review
 before compatibility claims.
 They cover protected predicate replay closure, canonical list identities,
 inspect response binding (including network-name fallback), explicit resource
@@ -634,7 +643,7 @@ malformed-value diagnostics, and an unselected active member that does not
 expand container inspection. These are pure decoder contracts, not proof of
 Engine behavior. Independent source proof must compare a selected and an
 unselected active attachment, then a stopped-peer boundary, against direct
-network-inspect responses in all four exact lanes. A stopped peer's absence
+network-inspect responses in both active lanes. A stopped peer's absence
 from an active snapshot cannot establish that no other resource is shared.
 They do not extend reviewed profile claims until fresh independent native tests
 cover each new source shape on the exact versions and daemon modes.
@@ -654,7 +663,7 @@ The lane manifest records an exact closed `source_probes` list only after this
 ignored test passes; it contains no native values and does not add target
 capability admissions. Existing reviewed manifests and the reviewed catalog
 remain historical evidence for their original shapes. The new assertions need
-genuine runs in all four exact lanes before a source compatibility claim.
+genuine runs on both active profiles before a source compatibility claim.
 
 The source test's `DaemonResourceSupportOracle` assertion compares typed
 `MemoryLimit` and `SwapLimit` reports with the already saved independent direct
@@ -668,7 +677,8 @@ adds a capability or admitted shape. The baseline list contains the original
 fifteen markers plus this new marker; membership completion retains its three
 markers, and the emitter rejects the old eighteen-marker list. Historical
 reviewed evidence bytes and catalogue admission remain unchanged. These are
-new assertion definitions: genuine passing four-lane exact-candidate runs and
+new assertion definitions: genuine passing exact-candidate runs on both
+upstream profiles and
 independent review are still required before source compatibility is claimed.
 The direct oracle and acquisition are separate observations in time; matching
 capture identity correlates typed evidence, not authentication or an atomic
@@ -715,7 +725,9 @@ effect in a published library build. After its shape-specific assertions pass,
 the test writes a private closed shape list. The manifest emitter checks that
 list against the full catalog admission set before declaring positive outcomes.
 
-The Debian guests are maintained test images published by containers#260.
+### Historical Debian guest fixture
+
+The Debian guests were maintained test images published by containers#260.
 Each contains native docker.io 20.10.5+dfsg1-1+deb11u2; the harness checks
 that installed package revision separately from /version. The upstream
 images contain Engine 29.8.1. No lane installs packages at runtime. Debian 11
@@ -743,7 +755,9 @@ readiness/product evidence; a separate removal control requires positive
 exact-full-ID CLI inventory, successful native `rm`, successful empty exact-ID
 re-inventory, and fresh server version/API facts.
 
-Run one lane with ./scripts/native-conformance.sh <lane> on Linux with
+### Active local lane execution
+
+Run one active upstream lane with ./scripts/native-conformance.sh <lane> on Linux with
 rootful Podman through passwordless sudo, at least 8 GiB free, and access
 to the pinned GHCR and BusyBox manifests. The script caps the nested daemon
 at 4 GiB storage, 4 GiB memory, two CPUs and 512 processes. It bounds the
@@ -768,8 +782,8 @@ They neither diagnose historical failures nor establish native or release eviden
 
 The canonical harness continues to serve local execution, `check.yml` main push,
 `native-validation.yml` reviewed dispatch and `release-validation.yml` exact-main
-dispatch. Renovate's original native-image manager still uniquely extracts the
-same five image/fixture tag-and-digest pairs; its paths, grouping and approvals
+dispatch. At that checkpoint, Renovate's native-image manager uniquely extracted the
+five image/fixture tag-and-digest pairs; its paths, grouping and approvals
 need no edit. BoxFerry's frozen producer receipt and script-digest catalogue binding
 remain unchanged: adopting a revised harness source separately requires an explicit
 consumer contract or a new independently verified producer build and receipt, not a
@@ -851,13 +865,13 @@ The success summary is printed only after all cleanup and absence readbacks
 pass; a manifest written earlier is not passing lane evidence by itself.
 
 Release validation checks the supplied full SHA against current `main`, runs
-the complete gate, runs all four native lanes independently, then rechecks
+the complete gate, runs both active native lanes independently, then rechecks
 current `main`. Its aggregate gate fails on any failed, skipped, or cancelled
-job. There is no publication or deployment job. The four native lanes run on
+job. There is no publication or deployment job. The two active native lanes run on
 main push and exact-candidate release validation, not on any PR. PRs run the
 complete offline gate and their aggregate explicitly reports offline-only
-evidence. Before marking the #13 harness PR ready, use the trusted-main
-validation-only dispatcher below to run all four native lanes against its
+evidence. In the historical #13 harness workflow, the trusted-main
+validation-only dispatcher was used against its
 exact reviewed draft head; passing PR CI alone is not native compatibility
 evidence. The main-push and release native gates remain mandatory after merge.
 Their time and resource budgets need review after genuine hosted runs. A lane
@@ -878,15 +892,16 @@ gh workflow run native-validation.yml --ref main \
 
 The dispatcher requires current write/maintain/admin permissions for both the
 original and rerun actors, validates the current PR head and repository identity,
-runs the exact candidate's complete offline gate, and only then runs four
-independent native lanes from that SHA. Each lane rechecks admission from
+runs the exact candidate's complete offline gate, and only then runs the two
+exact upstream native lanes from that SHA, `upstream-rootful` and
+`upstream-rootless`. Each lane rechecks admission from
 trusted `main` before candidate checkout, including when only one job is rerun.
 The final aggregate fails if admission, offline checks, any lane, or the final
 PR-head and actor recheck fails or is skipped. API uncertainty, including a
 token that cannot read collaborator permissions, fails closed and must not be
 bypassed. No PR event triggers this privileged workflow. It does not merge,
 publish, release, or deploy. A draft PR stays unmergeable during validation;
-after all four lanes genuinely pass, review the exact head and mark it ready
+after both active lanes genuinely pass, review the exact head and mark it ready
 before applying ordinary required-check and mergeability rules. For #13,
 its native script remains only in the candidate branch until its own
 implementation is verified and merged.
@@ -928,7 +943,7 @@ backoff bounded by the remaining deadline and the existing 100 ms cancellation
 interval. Blocking mode is restored only after successful admission. Other Unix
 platforms retain their existing timeout-connect path; this is not new macOS
 validation. These controls neither contact nor authenticate an Engine, and do
-not replace the complete and exact-candidate four-lane native gates.
+not replace the complete and exact-candidate native gates on both upstream profiles.
 
 The existing Renovate native `cargo` manager owns the unchanged `Cargo.toml`
 socket2 `=0.6.5` declaration and its lockfile resolution. This transport change
@@ -965,9 +980,9 @@ unlabelled requests and label-free external prerequisites. The native probe
 compares an independent CLI-created volume with the inert labelled request,
 including empty and non-ASCII/escaped values, then checks direct Engine inspect
 labels, data persistence across task-owned containers, ownership labels and
-exact cleanup. Its closed results are not catalogue admission: all four exact
-lanes must pass and be independently
-reviewed before an exact capability claim. Historical unlabelled `NamedVolume`
+exact cleanup. Its closed results are not catalogue admission: both exact
+upstream lanes must pass and be independently reviewed before an exact
+capability claim. Historical unlabelled `NamedVolume`
 evidence cannot prove `VolumeLabels`.
 
 The evidence emitter's bounded #31 prerequisite checkpoint maps complete,
@@ -982,12 +997,12 @@ admits a capability. This changes only future raw `capability_outcome` and
 `admitted_shapes` emission, not the source nineteen-marker set, historical
 records, schema or reviewed catalogue. Earlier #67 raw records did not emit
 these three groups and cannot be retroactively treated as having admitted
-them. Fresh exact-candidate four-lane runs, independent review and separate
+them. Fresh exact-candidate runs on both active profiles, independent review and separate
 new-cohort admission remain required. ADR 0012 explicitly supersedes ADR 0010's
 sequencing clause to permit sealed candidate records for pre-merge rehearsal;
 the six actual BoxFerry authored fixture volume-only mappings and consumer
 rehearsal still gate production merge/main/release, alongside fresh final-candidate
-four-lane native proof and complete gates. Those gates remain pending. No arbitrary
+two-profile native proof and complete gates. Those gates remain pending. No arbitrary
 destination prerequisite, data availability, application compatibility or
 release is established by this checkpoint. No native request, operational pin,
 dependency or Renovate extraction path changes are introduced.
@@ -1053,7 +1068,7 @@ Raw IDs, names, owner labels and run tokens are not emitted. These markers do
 not extend `capability_outcome`, `admitted_shapes`, production capabilities or
 the reviewed catalogue. The schema's reviewed-record root remains unchanged;
 dedicated `$defs` describe the separate raw group and private proof. Historical
-evidence is preserved byte-for-byte. Fresh exact-head four-lane success and
+evidence is preserved byte-for-byte. Fresh exact-head success on both upstream profiles and
 independent review are still required; this source checkpoint claims neither
 native compatibility nor #39 completion. In particular, #39 / PR #73's failed
 run [`37218370132`](https://github.com/Strukturpiloten/docker-lens/actions/runs/37218370132)
@@ -1148,8 +1163,9 @@ parameterized identity proof v2 alone adds `ContainerUser`/`ContainerWorkdir`,
 giving 20/21 groups and 32/34 shapes. The baseline ten-group proof input,
 historical raw/reviewed JSON remain unchanged. These intermediate mappings
 did not themselves admit groups; ADR 0016 now selects the independently
-authenticated coherent application source cohort. Tests cover both identity versions and all
-four exact lanes, complete groups, prescribed negatives, and fail-closed
+authenticated coherent application source cohort. The historical tests covered
+both identity versions and all four then-current lanes, complete groups,
+prescribed negatives, and fail-closed
 counterfactuals. These are source-evidence definitions, not reviewed admission.
 Capability admission remains
 separate and pending; neither an explicit boundary nor a missing file is a
@@ -1231,6 +1247,9 @@ timeout/recovery path that can outlive the prior eight-second client cutoff.
 RootlessKit v0.14.2's reviewed wrapper source supports investigation of an
 allocation/reservation collision, but that explanation remains a hypothesis.
 No oracle source is copied or translated into the implementation.
+
+**Historical Debian-only START allowance.** The following bound applied to the
+retired Debian profile and remains preserved for its original evidence.
 
 Only non-cleanup POST START requests for the exact registered canonical IDs and
 names of `multi-dynamic-oracle` and `multi-dynamic-rendered` get curl/outer
@@ -1365,8 +1384,8 @@ downloaded tool, image/version/digest pin, extraction path or manager is added
 or moved. Existing native script pins retain their Renovate ownership, grouping
 and approvals; historical records and catalogue admission stay unchanged.
 The failed-start helper is a DockerLens-only consumer of the canonical native
-harness; it introduces no BoxFerry dependency. Verified Renovate manager paths
-still own the unchanged five image references in `scripts/native-conformance.sh`
+harness; it introduces no BoxFerry dependency. At that checkpoint, verified Renovate manager paths
+owned the five image references in `scripts/native-conformance.sh`
 and the unchanged toolchain and Action references; the new stdlib helper adds
 no operational pin, manager, extraction path, grouping or approval change.
 Genuine exact-candidate native evidence remains integrator-owned and pending.
@@ -1376,10 +1395,10 @@ The #91 raw-port mapping has the same canonical consumer path: local execution,
 `scripts/native-evidence.py` only after the exact native tests pass. Lens products
 still have no BoxFerry dependency, and BoxFerry consumer gates remain separate.
 The changed Python mapping adds no operational pin or shared workflow definition;
-the existing Renovate native-image manager still owns the unchanged five
+the native-image manager at that checkpoint owned the five
 tag/digest pairs in `scripts/native-conformance.sh`. Its extraction paths,
 grouping and approvals and the existing Cargo/toolchain/Action managers need no
-change. Fresh complete gates, exact-head four-lane native validation, independent
+change. Fresh complete gates, exact-head native validation on both upstream profiles, independent
 evidence review and any required later consumer/admission work remain pending.
 Offline helper, emitter, harness and Rust controls do not establish native compatibility,
 BoxFerry application acceptance, #39 completion or a release. Historical
@@ -1440,7 +1459,7 @@ health or start-interval groups. Identity is not arbitrary-image startup or
 host UID mapping; bind configuration is not relabel effect evidence.
 
 This is pre-merge candidate rehearsal admission. Production merge/main/release
-still require complete final-edit gates, fresh nineteen-test four-lane proof
+still require complete final-edit gates, fresh 19-selector proof on both upstream profiles
 on the final candidate, fresh all six actual authored fixture volume-only consumer
 rehearsals required by ADR 0012, and fresh reviewed BoxFerry consumption of
 the actual authored Nextcloud/Supabase binds and desired external expectations.
@@ -1450,9 +1469,10 @@ changed admission candidate. #31/#343/#366 and full migration remain open.
 All four earlier raw/reviewed cohorts stay byte-exact: original run
 `36451790131` (10/20), #68 `37209363801` (13/23), #70 `37214738475` (14/24)
 and #88 `37439627551` (16/26), each attempt 1. Together with application source
-`37706460127`, these are the five retained historical cohorts. The active catalogue
-still has four identities, selecting only the ADR 0019 source cohort. Four raw
-members and four reviewed envelopes are added under the existing digest paths.
+`37706460127`, these are the five retained historical cohorts. The original ADR 0019 source
+cohort retains all four identities, with four raw members and four reviewed
+envelopes under the existing digest paths. [ADR 0070](decisions/0070-upstream-profile-qualification.md)
+currently selects only that cohort's two upstream records for the active catalogue.
 
 Records conform to [the schema](native-evidence.schema.json) and bind lane,
 build/package, Engine, advertised/acquisition/rendering APIs, mode, source SHA
@@ -1516,3 +1536,5 @@ evidence for a later catalog commit; each changed candidate and release still
 needs fresh complete checks and native validation. Never substitute the historical
 source SHA for the final candidate SHA or infer an API version from a release
 label. Public resolver and inert rendering tests cover the admitted records.
+
+Current image pins are listed under [active native image ownership](dependency-policy.md#active-native-image-ownership).

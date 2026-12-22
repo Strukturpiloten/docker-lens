@@ -1,11 +1,15 @@
 # Architecture decisions
 
+- [0070: Upstream native qualification profiles](0070-upstream-profile-qualification.md)
+  selects two active profiles and preserves historical evidence.
+
 Durable native boundaries and evidence/admission contracts:
 
 - [0001: Native boundaries](0001-native-boundaries.md)
 - [0002: Capture and offline target profiles](0002-capture-and-offline-target-profiles.md)
 - [0003: Inert standalone targets](0003-inert-standalone-targets.md)
 - [0004: Maintained native Engine images](0004-maintained-native-engine-images.md)
+  Active profile scope follows [ADR 0070](0070-upstream-profile-qualification.md).
 - [0005: Standalone migration checkpoint](0005-standalone-migration-checkpoint.md)
 - [0006: Typed standalone networks](0006-typed-standalone-networks.md)
 - [0007: Typed standalone containers](0007-typed-standalone-containers.md)
@@ -33,4 +37,5 @@ release. Historical evidence and earlier obligations are preserved.
 - [0022: Shared development automation](0022-shared-development-automation.md)
 
 - [0023: Development and published API checks](0023-development-and-published-api-checks.md)
+  Active profile scope follows [ADR 0070](0070-upstream-profile-qualification.md).
 - [0024: Protected DockerLens crate publication](0024-protected-crate-publication.md)

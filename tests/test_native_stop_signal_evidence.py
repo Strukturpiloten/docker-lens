@@ -11,7 +11,7 @@ class StopSignalEvidenceTests(unittest.TestCase):
     emit = external_evidence.ExternalNetworkEvidenceTests.emit
 
     def test_complete_effect_group_on_every_lane(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             record = json.loads(path.read_text())
@@ -23,7 +23,7 @@ class StopSignalEvidenceTests(unittest.TestCase):
                 self.assertNotIn(private, path.read_text())
 
     def test_missing_partial_or_foreign_proof_refuses_manifest(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for options in ({"stop_signal_missing": True}, {"stop_signal": {}}, {"stop_signal": "PRIVATE_CANARY"}):
                 result, path = self.emit(lane, **options)
                 self.assertNotEqual(result.returncode, 0)

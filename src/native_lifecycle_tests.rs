@@ -770,6 +770,7 @@ fn health_outcome(lane: &str, control: &Value, candidate: &Value) -> &'static st
 #[test]
 #[ignore = "requires isolated exact-profile Docker Engine and authenticated harness"]
 fn live_lifecycle_matches_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new_for("NATIVE_LIFECYCLE_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(
         "NATIVE_LIFECYCLE_CANDIDATE_SHA",

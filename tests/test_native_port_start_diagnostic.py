@@ -31,7 +31,7 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
         self.root.chmod(0o700)
         self.diag = self.root / "diagnostics"
         self.diag.mkdir(mode=0o700)
-        DIAG.prepare(self.root, RUN, "debian11-rootless")
+        DIAG.prepare(self.root, RUN, "upstream-rootless")
         self.log = self.diag / DIAG.LOG_FILE
         self.registration = self.diag / DIAG.REGISTRATION_FILE
         self.window = self.diag / DIAG.WINDOW_FILE
@@ -48,12 +48,12 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
             "Config": {"Labels": {"io.dockerlens.native-run": RUN}},
             "HostConfig": {"LogConfig": {"Type": "k8s-file", "Path": str(self.log)}},
         }
-        DIAG.register(self.root, RUN, "debian11-rootless", IMAGE, OUTER, self.fd, self.native)
+        DIAG.register(self.root, RUN, "upstream-rootless", IMAGE, OUTER, self.fd, self.native)
         self.record = {
             "schemaVersion": 1, "phase": "multi_dynamic_oracle_start", "status": "timeout",
-            "runId": RUN, "lane": "debian11-rootless", "candidateSha": CANDIDATE,
+            "runId": RUN, "lane": "upstream-rootless", "candidateSha": CANDIDATE,
             "outerId": OUTER, "outerName": f"dl-native-{RUN}", "createdId": CREATED,
-            "createdName": f"dl-port-{RUN}-multi-dynamic-oracle", "apiVersion": "1.41",
+            "createdName": f"dl-port-{RUN}-multi-dynamic-oracle", "apiVersion": "1.56",
             "startRealtimeNs": self.start, "endRealtimeNs": self.end,
             "cutoffEpoch": self.end // 10**9 + 60,
         }
@@ -74,7 +74,7 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
         return DIAG.Collector(int(time.clock_gettime(time.CLOCK_BOOTTIME) * 100), remaining, os.getpid())
 
     def observe(self, collector=None):
-        result = DIAG.observe(self.root, os.geteuid(), RUN, "debian11-rootless", CANDIDATE,
+        result = DIAG.observe(self.root, os.geteuid(), RUN, "upstream-rootless", CANDIDATE,
                               self.invocation, collector or self.collector(), self.fd, IMAGE)
         for secret in (CANARY, OUTER, CREATED, "18113", "/private/path", "2026-"):
             self.assertNotIn(secret, result)
@@ -89,7 +89,7 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o7777, 0o600)
         self.assertEqual(self.diag.stat().st_mode & 0o7777, 0o700)
         with self.assertRaises(FileExistsError):
-            DIAG.prepare(self.root, RUN, "debian11-rootless")
+            DIAG.prepare(self.root, RUN, "upstream-rootless")
 
     def test_registration_rejects_id_name_label_digest_driver_path_and_empty_prefix(self):
         prepared = json.loads(self.registration.read_bytes())
@@ -105,12 +105,12 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.write(self.registration, prepared)
                 with self.assertRaises(DIAG.Unavailable):
-                    DIAG.register(self.root, RUN, "debian11-rootless", IMAGE, OUTER,
+                    DIAG.register(self.root, RUN, "upstream-rootless", IMAGE, OUTER,
                                   self.fd, self.native | change)
         self.write(self.registration, prepared)
         self.log.write_bytes(b"")
         with self.assertRaises(DIAG.Unavailable):
-            DIAG.register(self.root, RUN, "debian11-rootless", IMAGE, OUTER, self.fd, self.native)
+            DIAG.register(self.root, RUN, "upstream-rootless", IMAGE, OUTER, self.fd, self.native)
 
     def test_only_actual_window_complete_rootless_stdout_stderr_are_classified(self):
         self.append(self.line(self.start, "DOCKERLENS_ROOTLESS_TRACE: rootlesskit " + CANARY)
@@ -128,8 +128,8 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
     def test_missing_other_stage_pending_stale_wrong_api_and_clock_windows_do_not_read_log(self):
         for mutation in (
             {"phase": "cleanup"}, {"status": "pending"}, {"status": "pass"},
-            {"runId": "Stale001"}, {"lane": "upstream-rootless"}, {"candidateSha": "e" * 40},
-            {"createdId": "short"}, {"outerId": "A" * 64}, {"apiVersion": "1.56"},
+            {"runId": "Stale001"}, {"lane": "debian11-rootless"}, {"candidateSha": "e" * 40},
+            {"createdId": "short"}, {"outerId": "A" * 64}, {"apiVersion": "1.41"},
             {"createdName": f"dl-port-{RUN}-multi-dynamic-rendered"}, {"schemaVersion": True},
             {"startRealtimeNs": self.end + 1}, {"endRealtimeNs": time.time_ns() + 10**10},
             {"startRealtimeNs": self.start - 200 * 10**9, "endRealtimeNs": self.end - 200 * 10**9},
@@ -167,24 +167,8 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
                 self.window.chmod(0o644) or "daemon", "permission")):
             self.assertNotIn("collector=complete", self.observe())
 
-    def test_only_exact_debian_rootless_oracle_window_allows_twenty_seven_seconds(self):
-        for duration, accepted in ((27 * 10**9, True), (27 * 10**9 + 1, False)):
-            record = self.record | {"startRealtimeNs": self.end - duration}
-            self.write(self.window, record)
-            held = DIAG.Window(self.root, os.geteuid())
-            try:
-                invocation = (record["startRealtimeNs"] - 10**9) // 1000
-                if accepted:
-                    self.assertEqual(held.validate(RUN, "debian11-rootless", CANDIDATE, invocation,
-                                                   time.time_ns()), record)
-                else:
-                    with self.assertRaises(DIAG.Unavailable):
-                        held.validate(RUN, "debian11-rootless", CANDIDATE, invocation, time.time_ns())
-            finally:
-                held.close()
-
     def test_other_profile_windows_keep_eleven_seconds_and_mismatches_never_gain_allowance(self):
-        for lane, api in (("debian11-rootful", "1.41"), ("upstream-rootful", "1.56"),
+        for lane, api in (("upstream-rootful", "1.56"),
                           ("upstream-rootless", "1.56")):
             for duration, accepted in ((11 * 10**9, True), (11 * 10**9 + 1, False)):
                 record = self.record | {"lane": lane, "apiVersion": api,
@@ -201,14 +185,14 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
                             held.validate(RUN, lane, CANDIDATE, invocation, time.time_ns())
                 finally:
                     held.close()
-        for change in ({"lane": "upstream-rootless"}, {"apiVersion": "1.56"},
+        for change in ({"lane": "debian11-rootless"}, {"apiVersion": "1.41"},
                        {"createdName": f"dl-port-{RUN}-multi-dynamic-rendered"}, {"phase": "cleanup"}):
             record = self.record | {"startRealtimeNs": self.end - 27 * 10**9} | change
             self.write(self.window, record)
             held = DIAG.Window(self.root, os.geteuid())
             try:
                 with self.assertRaises(DIAG.Unavailable):
-                    held.validate(RUN, "debian11-rootless", CANDIDATE,
+                    held.validate(RUN, "upstream-rootless", CANDIDATE,
                                   (record["startRealtimeNs"] - 10**9) // 1000, time.time_ns())
             finally:
                 held.close()
@@ -365,7 +349,7 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
                           + f"if (( read_count == 1 )); then builtin read \"$@\" <<< '100.00 0'; "
                           + f"else builtin read \"$@\" <<< '{end} 0'; fi; }}\n"
                           + f"SECONDS={seconds}; watchdog_pid=$$; script_dir=/private; run_dir=/private; "
-                          + f"run_id={RUN}; lane=debian11-rootless; NATIVE_PORT_CANDIDATE_SHA={CANDIDATE}; "
+                          + f"run_id={RUN}; lane=upstream-rootless; NATIVE_PORT_CANDIDATE_SHA={CANDIDATE}; "
                           + f"port_invocation_us=1234567890123456; port_start_log_fd=9; image={shlex.quote(IMAGE)}; "
                           + "port_start_failure_diagnostic\n")
                 result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
@@ -388,7 +372,7 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
             self.write(self.registration, value)
             for path in (self.root, self.diag, self.log, self.registration, self.window):
                 os.chown(path, uid, 65534)
-        args = [str(self.root), str(uid), RUN, "debian11-rootless", CANDIDATE,
+        args = [str(self.root), str(uid), RUN, "upstream-rootless", CANDIDATE,
                 str(self.invocation), str(int(time.clock_gettime(time.CLOCK_BOOTTIME) * 100)),
                 "100", str(os.getpid()), str(self.fd), IMAGE]
         identity = {"user": uid, "group": 65534} if os.geteuid() == 0 else {}
@@ -421,7 +405,7 @@ class NativePortStartDiagnosticTests(unittest.TestCase):
         script = (self.shell_function()
                   + f"\nscript_dir={shlex.quote(str(HELPER.parent))}; "
                   + f"run_dir={shlex.quote(str(self.root))}; run_id={RUN}; "
-                  + f"lane=debian11-rootless; NATIVE_PORT_CANDIDATE_SHA={CANDIDATE}; "
+                  + f"lane=upstream-rootless; NATIVE_PORT_CANDIDATE_SHA={CANDIDATE}; "
                   + f"port_invocation_us={self.invocation}; port_start_log_fd={self.fd}; "
                   + f"image={shlex.quote(IMAGE)}; "
                   + "sleep 20 & watchdog_pid=$!; "
