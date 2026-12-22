@@ -1,4 +1,4 @@
-//! Crate-owned candidate admission of four independently reviewed native records.
+//! Crate-owned admission of the upstream pair from a sealed historical cohort.
 //! The JSON is part of the published crate; no caller-supplied bytes enter here.
 //! Source evidence covers closed configured fields and bounded native behavior.
 //! SELinux effects, final-candidate and actual consumer gates remain separate.
@@ -18,9 +18,8 @@ const SOURCE_CANDIDATE: &str = "ef8b40c2d392c3983a3ebdc54730812352fe6b39";
 const SOURCE_RUN: &str =
     "https://github.com/Strukturpiloten/docker-lens/actions/runs/38106164571/attempts/1";
 
-// This is the exact admission set for the currently compiled cohort. A later
-// reviewed cohort must explicitly replace the set for each lane; extending the
-// schema vocabulary or checking in a native probe never changes this list.
+// Exact shape checks for each sealed cohort member, including retired records.
+// A new vocabulary entry or native probe never changes these shape sets.
 const REVIEWED_CAPABILITIES: &[Capability] = &[
     Capability::StandaloneContainer,
     Capability::NamedVolume,
@@ -200,6 +199,13 @@ fn expected_admission(
     }
 }
 
+// The sealed source cohort includes both retired Debian records. Only the
+// exact upstream pair can authorize new planning.
+const ACTIVE_LANES: [NativeEvidenceLane; 2] = [
+    NativeEvidenceLane::UpstreamRootful,
+    NativeEvidenceLane::UpstreamRootless,
+];
+
 const RECORDS: [(NativeEvidenceLane, &str, &str); 4] = [
     (
         NativeEvidenceLane::Debian11Rootful,
@@ -232,10 +238,65 @@ const RECORDS: [(NativeEvidenceLane, &str, &str); 4] = [
 ];
 
 pub(crate) fn records() -> Vec<TargetCapabilityRecord> {
+    ACTIVE_LANES
+        .into_iter()
+        .map(|active| {
+            let mut matching = RECORDS.iter().filter(|(lane, _, _)| *lane == active);
+            let (lane, record_hash, source) =
+                matching.next().expect("missing active profile record");
+            assert!(
+                matching.next().is_none(),
+                "duplicate active profile records"
+            );
+            record(*lane, record_hash, source)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn historical_records() -> Vec<TargetCapabilityRecord> {
     RECORDS
         .iter()
         .map(|(lane, record_hash, source)| record(*lane, record_hash, source))
         .collect()
+}
+
+#[test]
+fn historical_records_remain_readable_without_admitting_retired_profiles() {
+    use crate::version::{CapabilityError, TargetCapabilityCatalog};
+
+    let active = TargetCapabilityCatalog::reviewed();
+    let historical = historical_records();
+    assert_eq!(historical.len(), 4);
+    let profiles: Vec<_> = historical
+        .iter()
+        .map(|record| record.profile.clone())
+        .collect();
+    let historical = TargetCapabilityCatalog::from_test_records(historical).unwrap();
+    for profile in profiles {
+        let evidence = historical.resolve(&profile).unwrap();
+        assert_eq!(evidence.evidence_key(), profile.evidence_key());
+        match evidence.evidence().lane() {
+            NativeEvidenceLane::Debian11Rootful | NativeEvidenceLane::Debian11Rootless => {
+                assert!(!evidence.supports(Capability::PortHostIpv6));
+                assert!(matches!(
+                    active.resolve(&profile),
+                    Err(CapabilityError::ProfileNotReviewed)
+                ));
+                assert!(matches!(
+                    active.resolve_identity(profile.identity()),
+                    Err(CapabilityError::ProfileNotReviewed)
+                ));
+            }
+            NativeEvidenceLane::UpstreamRootful | NativeEvidenceLane::UpstreamRootless => {
+                assert!(evidence.supports(Capability::PortHostIpv6));
+                assert_eq!(
+                    active.resolve(&profile).unwrap().evidence(),
+                    evidence.evidence()
+                );
+            }
+        }
+    }
 }
 
 fn record(lane: NativeEvidenceLane, record_hash: &str, source: &str) -> TargetCapabilityRecord {

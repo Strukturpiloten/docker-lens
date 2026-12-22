@@ -74,3 +74,62 @@ mod native_target_tests;
 mod native_volume_label_tests;
 #[cfg(test)]
 mod native_volume_tests;
+
+#[cfg(test)]
+mod native_profile;
+
+#[cfg(test)]
+#[test]
+fn current_native_profile_refuses_retired_and_mismatched_selectors() {
+    let accepts = |[lane, mode, engine, api, package]: [Option<&str>; 5]| {
+        native_profile::is_current(lane, mode, engine, api, package)
+    };
+    for (lane, mode, opposite) in [
+        ("upstream-rootful", "rootful", "rootless"),
+        ("upstream-rootless", "rootless", "rootful"),
+    ] {
+        let exact = [
+            Some(lane),
+            Some(mode),
+            Some("29.8.1"),
+            Some("1.56"),
+            Some(""),
+        ];
+        assert!(accepts(exact));
+        for (index, wrong) in [
+            (0, None),
+            (1, None),
+            (1, Some(opposite)),
+            (2, None),
+            (2, Some("29.8.10")),
+            (3, None),
+            (3, Some("1.560")),
+            (3, Some("1.49")),
+            (4, None),
+            (4, Some("20.10.5+dfsg1-1+deb11u2")),
+        ] {
+            let mut candidate = exact;
+            candidate[index] = wrong;
+            assert!(!accepts(candidate));
+        }
+    }
+    for (lane, mode) in [
+        ("debian11-rootful", "rootful"),
+        ("debian11-rootless", "rootless"),
+    ] {
+        assert!(!accepts([
+            Some(lane),
+            Some(mode),
+            Some("20.10.5+dfsg1"),
+            Some("1.41"),
+            Some("20.10.5+dfsg1-1+deb11u2")
+        ]));
+        assert!(!accepts([
+            Some(lane),
+            Some(mode),
+            Some("29.8.1"),
+            Some("1.56"),
+            Some("")
+        ]));
+    }
+}

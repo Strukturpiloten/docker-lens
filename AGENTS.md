@@ -5,12 +5,12 @@ This file applies to the entire DockerLens repository.
 ## Product scope
 
 DockerLens contains native contracts, bounded explicit Unix-socket capture, and a pure
-Docker Engine decoder, with four exact profiles backed by reviewed native source
-records. Each changed candidate and release requires fresh complete and native
+Docker Engine decoder, with two active upstream profiles backed by reviewed
+native source records. Each changed candidate and release requires fresh complete and native
 gates before a compatibility claim. Read this file,
 `README.md`, `docs/architecture.md`, `docs/verification.md`, and relevant decisions before editing.
-An isolated four-lane native Engine conformance harness is implemented, and a
-historical four-lane source run passed. Standalone target
+An isolated native Engine conformance harness is implemented. Historical
+four-lane source evidence remains preserved. Standalone target
 planning and rendering produce inert data only; they do not contact a daemon.
 Pure decoder tests do not establish native compatibility. Product libraries must not depend on BoxFerry.
 
@@ -120,7 +120,7 @@ checks that declared minimum independently.
 
 Run `./scripts/format-lint.sh --fix`, then `./scripts/check-all.sh --check` after the final edit.
 The local gate covers formatting, Clippy, unit and documentation tests, policy tests, and docs.
-Main push and exact-candidate release validation separately require all four isolated native
+Main push and exact-candidate release validation separately require both active isolated native
 Engine lanes. PR workflows run the complete offline gate only; a green PR does not claim native
 evidence. The native harness uses bounded rootful outer Podman and rootful/rootless inner
 Docker; only genuine passing, independently reviewed lane evidence establishes compatibility.

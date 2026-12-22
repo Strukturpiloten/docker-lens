@@ -16,7 +16,7 @@ PORT_GROUPS = {
     "PortExposeOnly": ["ExposedOnlyPort"],
     "PortEphemeral": ["EphemeralHostPort"],
 }
-LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+LANES = ("upstream-rootful", "upstream-rootless")
 IPV6_SHAPES = ("FixedIpv6HostPort", "EphemeralIpv6HostPort")
 DEBIAN_REASONS = (
     "nested_default_bridge_ipv6_unavailable",
@@ -84,26 +84,12 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
                         {"shape": shape, "outcome": "observed"} for shape in legacy.PORT_SHAPES
                     ])
 
-    def test_each_prescribed_debian_negative_withholds_only_the_complete_ipv6_group(self):
-        for lane in LANES[:2]:
-            for identity_version in (1, 2):
-                for reason in DEBIAN_REASONS:
-                    for negatives in ((IPV6_SHAPES[0],), (IPV6_SHAPES[1],), IPV6_SHAPES):
-                        with self.subTest(lane=lane, identity_version=identity_version,
-                                          reason=reason, negatives=negatives):
-                            probes = {"schema_version": 1,
-                                      "positive": [s for s in legacy.PORT_SHAPES if s not in negatives],
-                                      "expected_negative": [
-                                          {"shape": s, "reason": reason} for s in negatives
-                                      ]}
-                            result, destination = self.emit_lane(lane, identity_version, probes)
-                            self.assertEqual(result.returncode, 0, result.stderr)
-                            record = self.assert_groups(destination, identity_version, ipv6=False)
-                            self.assertEqual(record["port_probes"], [
-                                {"shape": s, "outcome": "expected_negative", "reason": reason}
-                                if s in negatives else {"shape": s, "outcome": "observed"}
-                                for s in legacy.PORT_SHAPES
-                            ])
+    def test_retired_lanes_do_not_publish_even_prescribed_negatives(self):
+        for lane in ("debian11-rootful", "debian11-rootless"):
+            probes = {"schema_version": 1,
+                      "positive": [s for s in legacy.PORT_SHAPES if s not in IPV6_SHAPES],
+                      "expected_negative": [{"shape": s, "reason": DEBIAN_REASONS[0]} for s in IPV6_SHAPES]}
+            self.assert_rejected(*self.emit_lane(lane, 1, probes))
 
     def test_missing_or_duplicate_group_member_rejects_the_whole_manifest(self):
         for lane in LANES:
@@ -143,7 +129,7 @@ class PortCapabilityEvidenceTests(unittest.TestCase):
                               "expected_negative": [{"shape": member, "reason": reason}]}
                     with self.subTest(lane=lane, identity_version=identity_version, member=member):
                         self.assert_rejected(*self.emit_lane(lane, identity_version, probes))
-        for lane in LANES[2:]:
+        for lane in LANES:
             for reason in DEBIAN_REASONS:
                 probes = {"schema_version": 1,
                           "positive": [s for s in legacy.PORT_SHAPES if s not in IPV6_SHAPES],

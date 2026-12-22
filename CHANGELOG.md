@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Retire Debian 11 Engine profiles from active qualification under ADR 0070.
+  Both upstream Engine 29.8.1 profiles, rootful and rootless, must pass all 19
+  native checks on this branch. Earlier profile counts and gate requirements
+  below describe their original development checkpoints.
+
 - Raise the minimum supported Rust version from 1.85.0 to 1.98.1, matching the
   pinned development toolchain. Consumers must upgrade Rust before building.
 - Select ADR 0019's authenticated configured stop-signal source cohort for

@@ -23,7 +23,7 @@ class NetworkAttachmentEvidenceTests(unittest.TestCase):
                              package="20.10.5+dfsg1-1+deb11u2" if debian else "", **options)
 
     def test_complete_native_groups_project_only_closed_markers_for_all_lanes(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane)
                 self.assertEqual(result.returncode, 0, result.stderr)

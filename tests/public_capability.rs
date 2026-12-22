@@ -25,9 +25,14 @@ fn api(minor: u16) -> ApiVersion {
 #[test]
 fn exact_profiles_admit_reviewed_prerequisites_but_keep_other_groups_closed() {
     let catalog = TargetCapabilityCatalog::reviewed();
-    assert_eq!(catalog.profiles().len(), 4);
-    for profile in catalog.profiles() {
+    assert_eq!(catalog.profiles().len(), 2);
+    for (profile, (mode, lane)) in catalog.profiles().zip([
+        (DaemonMode::Rootful, NativeEvidenceLane::UpstreamRootful),
+        (DaemonMode::Rootless, NativeEvidenceLane::UpstreamRootless),
+    ]) {
         let resolved = catalog.resolve(profile).unwrap();
+        assert_eq!(profile.mode(), mode);
+        assert_eq!(resolved.evidence().lane(), lane);
         assert_eq!(
             resolved.evidence().candidate_sha(),
             "ef8b40c2d392c3983a3ebdc54730812352fe6b39"
@@ -107,10 +112,8 @@ fn exact_profiles_admit_reviewed_prerequisites_but_keep_other_groups_closed() {
         ] {
             assert!(!resolved.supports(capability));
         }
-        assert_eq!(
-            resolved.supports(Capability::PortHostIpv6),
-            matches!(profile.identity().build(), EngineBuild::Upstream)
-        );
+        assert_eq!(profile.identity().build(), &EngineBuild::Upstream);
+        assert!(resolved.supports(Capability::PortHostIpv6));
     }
 }
 
@@ -474,7 +477,7 @@ fn sealed_application_ports_preserve_each_complete_common_group() {
 }
 
 #[test]
-fn sealed_ipv6_ports_are_upstream_only_for_fixed_and_ephemeral_shapes() {
+fn both_active_profiles_render_fixed_and_ephemeral_ipv6_ports() {
     let catalog = TargetCapabilityCatalog::reviewed();
     for profile in catalog.profiles() {
         for port in [
@@ -494,24 +497,13 @@ fn sealed_ipv6_ports_are_upstream_only_for_fixed_and_ephemeral_shapes() {
                 .unwrap(),
             ];
             let intent = container_target(container);
-            let resolved = catalog.resolve(profile).unwrap();
-            if matches!(profile.identity().build(), EngineBuild::DebianPackage(_)) {
-                assert!(matches!(
-                    DockerPlanner.plan(&intent, &resolved),
-                    Err(PlanningError::MissingCapability {
-                        field: TargetField::PortHostIpv6,
-                        ..
-                    })
-                ));
-            } else {
-                let complete = complete_application(profile, &intent);
-                assert_eq!(
-                    complete["requests"][0]["body"]["HostConfig"]["PortBindings"]["80/tcp"],
-                    serde_json::json!([{"HostIp":"::1","HostPort": match port {
-                        PortHostPort::Fixed(_) => "8080", PortHostPort::Ephemeral => "",
-                    }}])
-                );
-            }
+            let complete = complete_application(profile, &intent);
+            assert_eq!(
+                complete["requests"][0]["body"]["HostConfig"]["PortBindings"]["80/tcp"],
+                serde_json::json!([{"HostIp":"::1","HostPort": match port {
+                    PortHostPort::Fixed(_) => "8080", PortHostPort::Ephemeral => "",
+                }}])
+            );
         }
     }
 }
@@ -937,28 +929,9 @@ fn public_identity_values_reject_malformed_syntax_without_disclosing_values() {
 }
 
 fn reviewed_prerequisite_context(profile: &TargetProfile) -> serde_json::Value {
-    let (build, release, rendering_api, acquisition_api, rootful_key, rootless_key) =
-        match profile.identity().build() {
-            EngineBuild::DebianPackage(_) => (
-                serde_json::json!({
-                    "kind": "debian_package",
-                    "revision": "20.10.5+dfsg1-1+deb11u2",
-                }),
-                "20.10.5+dfsg1",
-                "1.41",
-                "1.41",
-                "ae366c50cb7213cf62f75b0cee002ec1f81c7ec56b0518053575c0c2f2c74033",
-                "3f207baae9a2fd58f1a02b4f2c0cc282f10ab36b70e1497ed36e7a5c58a954fd",
-            ),
-            EngineBuild::Upstream => (
-                serde_json::json!({"kind": "upstream"}),
-                "29.8.1",
-                "1.56",
-                "1.49",
-                "1a128e59871f6a22c69618c5c01d5909bf928d3de4f1eb03957af6cd12c6464b",
-                "90d64a85ec81af3a1b69520555c6c160b70c8631b14519fec28e1b1fb742c95b",
-            ),
-        };
+    assert_eq!(profile.identity().build(), &EngineBuild::Upstream);
+    let rootful_key = "1a128e59871f6a22c69618c5c01d5909bf928d3de4f1eb03957af6cd12c6464b";
+    let rootless_key = "90d64a85ec81af3a1b69520555c6c160b70c8631b14519fec28e1b1fb742c95b";
     let (mode, evidence_key) = match profile.mode() {
         DaemonMode::Rootful => ("rootful", rootful_key),
         DaemonMode::Rootless => ("rootless", rootless_key),
@@ -966,11 +939,11 @@ fn reviewed_prerequisite_context(profile: &TargetProfile) -> serde_json::Value {
     };
     serde_json::json!({
         "kind": "target",
-        "build": build,
-        "engine_release": release,
-        "advertised_api_version": rendering_api,
-        "acquisition_api_version": acquisition_api,
-        "rendering_api_version": rendering_api,
+        "build": {"kind": "upstream"},
+        "engine_release": "29.8.1",
+        "advertised_api_version": "1.56",
+        "acquisition_api_version": "1.49",
+        "rendering_api_version": "1.56",
         "daemon_mode": mode,
         "evidence_sha256": evidence_key,
     })
@@ -1003,7 +976,7 @@ fn reviewed_profiles_plan_and_render_exact_prerequisites_and_internal_bridge() {
     ])
     .unwrap();
     let catalog = TargetCapabilityCatalog::reviewed();
-    assert_eq!(catalog.profiles().len(), 4);
+    assert_eq!(catalog.profiles().len(), 2);
     for profile in catalog.profiles() {
         let admitted = catalog.resolve(profile).unwrap();
         let graph = DockerPlanner.plan(&intent, &admitted).unwrap();
@@ -1056,19 +1029,13 @@ fn reviewed_profiles_plan_and_render_exact_prerequisites_and_internal_bridge() {
 fn literal_label_artifact(profile: &TargetProfile) -> &'static str {
     // Independently authored wire expectations, not bytes obtained from the renderer.
     match (profile.identity().build(), profile.mode()) {
-        (EngineBuild::DebianPackage(_), DaemonMode::Rootful) => {
-            "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"debian_package\",\"revision\":\"20.10.5+dfsg1-1+deb11u2\"},\"engine_release\":\"20.10.5+dfsg1\",\"advertised_api_version\":\"1.41\",\"acquisition_api_version\":\"1.41\",\"rendering_api_version\":\"1.41\",\"daemon_mode\":\"rootful\",\"evidence_sha256\":\"ae366c50cb7213cf62f75b0cee002ec1f81c7ec56b0518053575c0c2f2c74033\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.41/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
-        }
         (EngineBuild::Upstream, DaemonMode::Rootful) => {
             "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"upstream\"},\"engine_release\":\"29.8.1\",\"advertised_api_version\":\"1.56\",\"acquisition_api_version\":\"1.49\",\"rendering_api_version\":\"1.56\",\"daemon_mode\":\"rootful\",\"evidence_sha256\":\"1a128e59871f6a22c69618c5c01d5909bf928d3de4f1eb03957af6cd12c6464b\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.56/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
-        }
-        (EngineBuild::DebianPackage(_), DaemonMode::Rootless) => {
-            "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"debian_package\",\"revision\":\"20.10.5+dfsg1-1+deb11u2\"},\"engine_release\":\"20.10.5+dfsg1\",\"advertised_api_version\":\"1.41\",\"acquisition_api_version\":\"1.41\",\"rendering_api_version\":\"1.41\",\"daemon_mode\":\"rootless\",\"evidence_sha256\":\"3f207baae9a2fd58f1a02b4f2c0cc282f10ab36b70e1497ed36e7a5c58a954fd\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.41/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
         }
         (EngineBuild::Upstream, DaemonMode::Rootless) => {
             "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"upstream\"},\"engine_release\":\"29.8.1\",\"advertised_api_version\":\"1.56\",\"acquisition_api_version\":\"1.49\",\"rendering_api_version\":\"1.56\",\"daemon_mode\":\"rootless\",\"evidence_sha256\":\"90d64a85ec81af3a1b69520555c6c160b70c8631b14519fec28e1b1fb742c95b\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.56/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
         }
-        (_, DaemonMode::Unknown) => panic!("reviewed profiles must bind a daemon mode"),
+        _ => panic!("only the exact upstream profiles can render"),
     }
 }
 
@@ -1084,7 +1051,7 @@ fn candidate_label_profiles_render_literal_complete_artifacts_and_protect_debug(
     ])])
     .unwrap();
     let catalog = TargetCapabilityCatalog::reviewed();
-    assert_eq!(catalog.profiles().len(), 4);
+    assert_eq!(catalog.profiles().len(), 2);
     for profile in catalog.profiles() {
         let admitted = catalog.resolve(profile).unwrap();
         let graph = DockerPlanner.plan(&intent, &admitted).unwrap();
@@ -1264,9 +1231,9 @@ fn label_candidates_reject_wrong_mode_evidence_and_api_before_planning() {
 }
 
 #[test]
-fn public_catalog_resolves_four_exact_profiles_and_renders_inert_requests() {
+fn public_catalog_resolves_both_exact_upstream_profiles_and_renders_inert_requests() {
     let catalog = TargetCapabilityCatalog::reviewed();
-    assert_eq!(catalog.profiles().len(), 4);
+    assert_eq!(catalog.profiles().len(), 2);
     for profile in catalog.profiles() {
         let admitted = catalog.resolve(profile).unwrap();
         assert!(admitted.supports(Capability::VolumeLabels));
@@ -1338,7 +1305,10 @@ fn public_catalog_resolves_four_exact_profiles_and_renders_inert_requests() {
 
     assert_eq!(caller_claim.identity(), &identity);
     assert_eq!(caller_claim.evidence_key().as_sha256_bytes(), &[7; 32]);
-    assert!(catalog.resolve_identity(&identity).is_ok());
+    assert!(matches!(
+        catalog.resolve_identity(&identity),
+        Err(CapabilityError::ProfileNotReviewed)
+    ));
     assert!(matches!(
         catalog.resolve(&caller_claim),
         Err(CapabilityError::ProfileNotReviewed)
@@ -1346,7 +1316,7 @@ fn public_catalog_resolves_four_exact_profiles_and_renders_inert_requests() {
 }
 
 #[test]
-fn exact_debian11_candidates_admit_only_reviewed_identity_dimensions() {
+fn retired_debian11_identities_and_their_neighbors_are_not_reviewed() {
     let catalog = TargetCapabilityCatalog::reviewed();
     let release = EngineRelease::new("20.10.5+dfsg1".into()).unwrap();
     let package = "20.10.5+dfsg1-1+deb11u2";
@@ -1360,7 +1330,10 @@ fn exact_debian11_candidates_admit_only_reviewed_identity_dimensions() {
             mode,
         )
         .unwrap();
-        assert!(catalog.resolve_identity(&exact).is_ok());
+        assert!(matches!(
+            catalog.resolve_identity(&exact),
+            Err(CapabilityError::ProfileNotReviewed)
+        ));
         let neighbors = [
             TargetProfileIdentity::new(
                 EngineBuild::DebianPackage(

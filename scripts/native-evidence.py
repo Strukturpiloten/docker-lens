@@ -50,7 +50,7 @@ REQUIRED_SHAPES = {
     "RestartPolicy": ("RestartNo", "RestartAlways", "RestartUnlessStopped",
                       "RestartOnFailureUnlimited", "RestartOnFailureLimited"),
 }
-LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+LANES = ("upstream-rootful", "upstream-rootless")
 SOURCE_PROBES = (
     "DiscoveryMetadata", "ExactContainerId", "ExactContainerName",
     "LiteralNamePrefix", "ExactLabel", "ExplicitAllContainers",
@@ -390,24 +390,18 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     if not re.fullmatch(r"[a-zA-Z0-9]{8}", run_id):
         raise ValueError("invalid identity run token")
     if not re.fullmatch(
-        r"ghcr\.io/strukturpiloten/docker-(?:debian-11|29)-(?:rootful|rootless):"
+        r"ghcr\.io/strukturpiloten/docker-29-(?:rootful|rootless):"
         r"v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}", image,
-    ) or image.rsplit("/", 1)[1].split(":", 1)[0] != "docker-" + (
-        "debian-11" if lane.startswith("debian11-") else "29"
-    ) + "-" + mode:
+    ) or image.rsplit("/", 1)[1].split(":", 1)[0] != "docker-29-" + mode:
         raise ValueError("invalid native image identity")
-    if lane.startswith("debian11-"):
-        if package != "20.10.5+dfsg1-1+deb11u2":
-            raise ValueError("invalid Debian package revision")
-    elif package:
+    if package:
         raise ValueError("upstream image has no Debian Engine package")
 
     version = json.loads(version_path.read_text(encoding="utf-8"))
     engine = version.get("Version")
     maximum = version.get("ApiVersion")
     minimum = version.get("MinAPIVersion")
-    expected_engines = ("20.10.5", "20.10.5+dfsg1") if lane.startswith("debian11-") else ("29.8.1",)
-    if engine not in expected_engines:
+    if engine != "29.8.1":
         raise ValueError("unexpected Engine release")
     if not all(isinstance(value, str) and re.fullmatch(r"1\.[0-9]{1,3}", value)
                for value in (maximum, minimum)):
@@ -518,7 +512,6 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
                              "ContainerWorkdir": ["ContainerWorkdir"]})
     # read_port_proof has already required all eight ordered, bound outcomes.
     # Map only complete positive groups, matching NativeCapabilityShape::required_for.
-    # A prescribed Debian IPv6 boundary withholds that whole group, not the others.
     observed_port_shapes = {entry["shape"] for entry in port_probes
                             if entry["outcome"] == "observed"}
     for capability, required in PORT_CAPABILITY_SHAPES.items():

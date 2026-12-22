@@ -8,25 +8,17 @@ source "$script_dir/native-version.sh"
 UPSTREAM_ROOTFUL_IMAGE='ghcr.io/strukturpiloten/docker-29-rootful:v29.8.1@sha256:bc71d19fbcd6d84d1452f61e6c3cbac77b6acaba214d7eb830b79124d1a4d563'
 # renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-29-rootless
 UPSTREAM_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-29-rootless:v29.8.1@sha256:075f6b6e6f15960ebf3bca6496331ee6b0e32d96b7824cbac382ae5b296f0d7c'
-# renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-rootful
-DEBIAN_ROOTFUL_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-rootful:v1.0.0@sha256:656ab906588fcf0acfc66e48ff22e1cd56003495ea43b7066f307db9c7f63124'
-# renovate: datasource=docker depName=ghcr.io/strukturpiloten/docker-debian-11-rootless
-DEBIAN_ROOTLESS_IMAGE='ghcr.io/strukturpiloten/docker-debian-11-rootless:v1.0.0@sha256:44eadaa886f56d64a3b47fdcee6a812045e0faf6ca207501fd35d1118840f41f'
 # renovate: datasource=docker depName=docker.io/library/busybox
 FIXTURE_IMAGE='docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e'
-# The image's native Debian package revision is distinct from its Engine release.
-DEBIAN_DOCKER_PACKAGE='20.10.5+dfsg1-1+deb11u2'
 
 usage() {
-  echo "usage: $0 {debian11-rootful|debian11-rootless|upstream-rootful|upstream-rootless}" >&2
+  echo "usage: $0 {upstream-rootful|upstream-rootless}" >&2
   exit 2
 }
 
 [[ $# == 1 ]] || usage
 lane=$1
 case "$lane" in
-  debian11-rootful) image=$DEBIAN_ROOTFUL_IMAGE; expected_mode=rootful; expected_release='20.10.5' ;;
-  debian11-rootless) image=$DEBIAN_ROOTLESS_IMAGE; expected_mode=rootless; expected_release='20.10.5' ;;
   upstream-rootful) image=$UPSTREAM_ROOTFUL_IMAGE; expected_mode=rootful; expected_release='29.8.1' ;;
   upstream-rootless) image=$UPSTREAM_ROOTLESS_IMAGE; expected_mode=rootless; expected_release='29.8.1' ;;
   *) usage ;;
@@ -355,22 +347,10 @@ watchdog() {
   done
 }
 storage_mount="$volume:$(if [[ $expected_mode == rootless ]]; then printf /home/docker/.local/share/docker; else printf /var/lib/docker; fi):U"
-if [[ $lane == debian11-rootless ]]; then
-  # Historical Debian rootless runc cannot RO-remount the named volume when
-  # its outer data store inherits nosuid,nodev. Scope this to the disposable
-  # privileged nesting volume; do not change host mount or AppArmor policy.
-  storage_mount+=,suid,dev
-fi
 # Keep the image's native daemon launcher. Its second Unix listener is bind-mounted
 # for explicit local test capture; neither listener is exposed over TCP.
 start=(/usr/local/bin/start-dockerd --host=unix:///dockerlens-native/docker.sock)
-if [[ $lane == debian11-rootless ]]; then
-  start+=(--storage-driver=vfs)
-fi
 run_flags=(--image-volume=ignore)
-if [[ $lane == debian11-rootless ]]; then
-  run_flags+=(--oom-score-adj=0 --security-opt apparmor=unconfined)
-fi
 validated_outer_ipv4() {
   local role=$1 name=$2 attachment
   case $role in sidecar | daemon) ;; *) return 1 ;; esac
@@ -669,15 +649,6 @@ done
   diagnose_native_startup
   exit 1
 }
-if [[ $lane == debian11-rootless ]]; then
-  # Linux mountinfo reports suid/dev by absence of nosuid/nodev. Check the
-  # effective mount, not merely the requested Podman volume options.
-  if ! timeout --signal=TERM --kill-after=2s 15s "${podman_cmd[@]}" exec "$container" cat /proc/self/mountinfo 2>/dev/null |
-    python3 "$script_dir/native-storage-options.py" /home/docker/.local/share/docker; then
-    echo 'Debian rootless outer data-root mount lacks required effective options' >&2
-    exit 1
-  fi
-fi
 
 api_get() {
   local path=$1 target=$2
@@ -697,24 +668,14 @@ server_version=$(json_key "$run_dir/version.json" Version)
   echo "unexpected Engine release or API in $lane" >&2; exit 1;
 }
 api_get "/v$api_version/info" "$run_dir/info.json"
-if [[ $lane == debian11-* ]]; then
-  installed_docker_package=$("${podman_cmd[@]}" exec "$container" dpkg-query -W -f='${Version}' docker.io)
-  [[ $installed_docker_package == "$DEBIAN_DOCKER_PACKAGE" ]] || {
-    echo 'Debian docker.io revision differs from published image contract' >&2
-    exit 1
-  }
-else
-  installed_docker_package=
-fi
-python3 - "$run_dir/info.json" "$expected_mode" "$lane" <<'PY'
+installed_docker_package=
+python3 - "$run_dir/info.json" "$expected_mode" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding='utf-8') as stream:
     info = json.load(stream)
 rootless = info.get('Rootless') is True or 'name=rootless' in info.get('SecurityOptions', [])
 if rootless != (sys.argv[2] == 'rootless'):
     raise SystemExit('inner daemon mode differs from native lane')
-if sys.argv[3] == 'debian11-rootless' and info.get('Driver') != 'vfs':
-    raise SystemExit('Debian rootless daemon storage driver differs from native lane')
 PY
 
 inner_docker=("${podman_cmd[@]}" exec "$container" docker -H unix:///dockerlens-native/docker.sock)

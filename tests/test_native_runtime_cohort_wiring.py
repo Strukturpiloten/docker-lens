@@ -205,8 +205,8 @@ class RuntimeCohortEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
-    def test_four_lanes_emit_only_closed_unadmitted_fields_and_existing_counts(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+    def test_both_upstream_lanes_emit_only_closed_unadmitted_fields_and_existing_counts(self):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             raw = path.read_text()
@@ -229,7 +229,7 @@ class RuntimeCohortEvidenceTests(unittest.TestCase):
                 self.assertNotIn(private, raw)
 
     def test_every_child_proof_is_mandatory_on_each_lane(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for key in ("runtime_filesystem_missing", "tmpfs_effect_missing"):
                 result, path = self.emit(lane, **{key: True})
                 self.assertNotEqual(result.returncode, 0)

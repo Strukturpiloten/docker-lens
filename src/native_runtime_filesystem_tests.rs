@@ -322,6 +322,7 @@ fn observe(run: &mut HealthRun, index: usize, image: &Value) -> Value {
 #[test]
 #[ignore = "unregistered preparation; requires reviewed bound outer cleanup owner and exact native harness"]
 fn live_runtime_filesystem_matches_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new_for("NATIVE_RUNTIME_FILESYSTEM_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(
         "NATIVE_RUNTIME_FILESYSTEM_CANDIDATE_SHA",

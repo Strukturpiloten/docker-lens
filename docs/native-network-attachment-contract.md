@@ -1,5 +1,10 @@
 # Bounded native network attachment source proof
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `network-attachments-v1` is a test-only source-proof contract for four ordered
 shapes: `NetworkCreateLabels`, `NetworkPrimaryAliases`,
 `NetworkSecondaryAliases`, and `NetworkSecondaryConnect`. Together these cover
@@ -86,7 +91,7 @@ exactly. Its fields are:
   single expected outer network; it corroborates inner mode using Engine info,
   Docker CLI info, and exactly one dockerd process's effective UID.
 
-The four lanes are Debian 11 and upstream, each rootful/rootless. Debian's
+The historical four lanes were Debian 11 and upstream, each rootful/rootless. Debian's
 Engine release is `20.10.5` or `20.10.5+dfsg1`, package is
 `20.10.5+dfsg1-1+deb11u2`, and rendering/acquisition API is `1.41`. Upstream's
 Engine release is `29.8.1`, package is empty, rendering API is `1.56`, and the
@@ -178,14 +183,14 @@ drop cleanup is not completion evidence.
 The primary has integrated the Rust module, exact runner, canonical harness
 context forwarding and fail-closed emitter after the health-proof checkpoint.
 The reviewed-record schema and active catalogue are unchanged. Complete gates
-and authentic four-lane native qualification remain separate obligations;
+and authentic native qualification on both upstream profiles remain separate obligations;
 implemented definitions and synthetic controls are not runtime evidence.
 
 Focused pure controls are the Rust DNS, independent literal-wire, and cleanup
 reserve/collision tests in the owning module, plus
 `python3 -m unittest discover -s tests -p 'test_native_network_attachment_proof.py'`.
 The primary must run the canonical complete gates after its final integration
-edit and independently review fresh exact-candidate four-lane native evidence,
+edit and independently review fresh exact-candidate native evidence on both upstream profiles,
 archive/manifest bindings, native test success, and cleanup. No source control,
 dependency pin, Renovate extraction path, or historical admission record is
 changed by this proof implementation.

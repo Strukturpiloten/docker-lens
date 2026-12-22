@@ -22,8 +22,8 @@ class BindRelabelEvidenceTests(unittest.TestCase):
         return self.run_emit(version, lane=lane, mode=mode, image=image,
                              package="20.10.5+dfsg1-1+deb11u2" if debian else "", **options)
 
-    def test_all_four_lanes_project_complete_configured_groups_only(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+    def test_both_upstream_lanes_project_complete_configured_groups_only(self):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane)
                 self.assertEqual(result.returncode, 0, result.stderr)

@@ -102,6 +102,42 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn(b"cannot distinguish a personal review from administrator bypass", run.stdout)
 
+    def test_reusable_validation_refuses_missing_or_wrong_native_lane_binding(self):
+        guard = step_script(VALIDATION, "Fail on skipped, cancelled, or failed validation")
+        context = dict(
+            os.environ,
+            EXPECTED_SHA=SHA,
+            PUBLISHED_API_CANDIDATE_SHA=SHA,
+            CANDIDATE_RESULT="success",
+            NATIVE_RESULT="success",
+            DEPENDENCIES_RESULT="success",
+            API_RESULT="success",
+            SHARED_RESULT="success",
+            ROOTFUL_SHA=SHA,
+            ROOTLESS_SHA=SHA,
+        )
+        for change in (
+            {},
+            {"ROOTFUL_SHA": ""},
+            {"ROOTLESS_SHA": ""},
+            {"ROOTFUL_SHA": "b" * 40},
+            {"ROOTLESS_SHA": "b" * 40},
+            {"NATIVE_RESULT": "skipped"},
+            {"NATIVE_RESULT": "failure"},
+            {"NATIVE_RESULT": "cancelled"},
+            {"PUBLISHED_API_CANDIDATE_SHA": "b" * 40},
+            {"SHARED_RESULT": "failure"},
+        ):
+            with self.subTest(change=change):
+                run = subprocess.run(
+                    ["bash", "-c", guard],
+                    env=context | change,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(run.returncode == 0, not change, run.stderr)
+
     def test_candidate_admission_refuses_non_main_even_at_the_expected_sha(self):
         guard = step_script(VALIDATION, "Require an exact main dispatch before checking out code")
         self.assertLess(

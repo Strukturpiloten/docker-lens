@@ -1,6 +1,6 @@
 # Shared development automation
 
-DockerLens owns its product tests, native admission, four exact native lanes,
+DockerLens owns its product tests, native admission, two exact upstream lanes,
 privacy, budgets and cleanup. BoxFerry owns common development mechanics only.
 The Cargo product graph does not acquire a BoxFerry dependency.
 
@@ -78,7 +78,7 @@ Check binds every PR/queue comparison to its independently checked-out base and
 actual tested merge revision. Main is complete. Its one Required CI aggregate
 rejects missing/failed/cancelled jobs and unexpected skips. PR/queue native
 skips are intentional and claim no native compatibility. Main requires the
-unchanged four-lane native result. The existing main-only hosted prerequisite
+required two-profile native result. The existing main-only hosted prerequisite
 diagnostic and reviewed exact-PR native dispatcher retain their separate
 authority.
 
@@ -107,16 +107,14 @@ DockerLens's published `0.1.0` remains the baseline. See
 [ADR 0023](decisions/0023-development-and-published-api-checks.md) and
 [release guidance](releasing.md).
 
-## Fixed qualified native fixtures
+## Fixed native fixture pins
 
-During this overhaul, routine Renovate updates are disabled only for the five
-qualified tag/digest tuples in `scripts/native-conformance.sh`: the GHCR
-`docker-29-rootful`, `docker-29-rootless`, `docker-debian-11-rootful` and
-`docker-debian-11-rootless` images under `strukturpiloten`, plus
-`docker.io/library/busybox`. This follows the same temporary qualified-fixture
-choice as the workspace's FCOS/Podman targets. Docker #127 owns separately
-reviewed replacements and fresh native qualification. No manual-review-only
-Renovate PR stream is retained. Ordinary Rust dependencies, development tools,
+Routine Renovate updates are disabled for the three active tag/digest tuples
+in `scripts/native-conformance.sh`. They are `docker-29-rootful` and
+`docker-29-rootless` under `ghcr.io/strukturpiloten`, and
+`docker.io/library/busybox`. Replacements require separate review and fresh
+native qualification. Historical Debian pins remain in their evidence records. No manual-only Renovate
+stream is added. Ordinary Rust dependencies, development tools,
 shared sources, nearby image names and other paths remain automatic under the
 shared integrity, age and compatibility rules.
 
