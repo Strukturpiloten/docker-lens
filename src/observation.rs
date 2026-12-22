@@ -2,6 +2,14 @@
 
 use crate::evidence::ProtectedValue;
 
+/// Protected replay marks an unavailable native value with a closed envelope.
+pub(crate) fn is_redacted(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == 1
+            && object.get("__docker_lens_redacted__") == Some(&serde_json::Value::Bool(true))
+    })
+}
+
 /// A local opaque reference, never a name or daemon identifier.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ResourceRef(u64);

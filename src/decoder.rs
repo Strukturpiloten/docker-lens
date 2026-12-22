@@ -9,10 +9,12 @@ use std::num::NonZeroU16;
 
 use serde_json::Value;
 
-use crate::acquisition::{ReadRequest, RootKind, SelectedRoot, Selector, selected_ids};
+use crate::acquisition::{
+    ReadRequest, RelatedResources, RootKind, SelectedRoot, Selector, selected_ids,
+};
 use crate::evidence::{Capture, ProtectedValue};
 use crate::finding::{Finding, FindingCode, Severity};
-use crate::observation::{Availability, FieldPath, Observed, Origin, ResourceRef};
+use crate::observation::{Availability, FieldPath, Observed, Origin, ResourceRef, is_redacted};
 use crate::resource_support::ResourceSupportObservation;
 use crate::version::{ApiVersion, DaemonFacts, DaemonMode, EngineRelease, ObservationId};
 
@@ -42,7 +44,7 @@ pub enum DecodeError {
 /// from the daemon release and cannot be reconstructed from `/version`.
 pub struct DecodedVersion {
     pub daemon: DaemonFacts,
-    /// Independent `/info` memory/swap reports from this capture, not capabilities.
+    /// Independent `/info` resource/cgroup reports from this capture, not capabilities.
     pub resource_support: ResourceSupportObservation,
     pub client_release: Option<ProtectedValue>,
     pub distribution_package_revision: Option<ProtectedValue>,
@@ -72,6 +74,79 @@ impl std::fmt::Debug for DecodedInventory {
             .field("volumes", &self.volumes.len())
             .field("findings", &self.findings)
             .finish_non_exhaustive()
+    }
+}
+
+/// An inventory and its configured mount details from the same capture.
+pub struct DecodedInventoryWithMountDetails {
+    inventory: DecodedInventory,
+    tmpfs_modes: Vec<Vec<Observed<u32>>>,
+}
+
+impl DecodedInventoryWithMountDetails {
+    #[must_use]
+    pub fn inventory(&self) -> &DecodedInventory {
+        &self.inventory
+    }
+
+    #[must_use]
+    pub fn into_inventory(self) -> DecodedInventory {
+        self.inventory
+    }
+
+    /// Visit each container with the details decoded from its own inspect.
+    pub fn containers(&self) -> impl ExactSizeIterator<Item = ContainerMountDetails<'_>> {
+        self.inventory
+            .containers
+            .iter()
+            .zip(&self.tmpfs_modes)
+            .map(|(container, tmpfs_modes)| ContainerMountDetails {
+                container,
+                tmpfs_modes,
+            })
+    }
+}
+
+pub struct ContainerMountDetails<'a> {
+    container: &'a ContainerObservation,
+    tmpfs_modes: &'a [Observed<u32>],
+}
+
+impl<'a> ContainerMountDetails<'a> {
+    #[must_use]
+    pub fn container(&self) -> &'a ContainerObservation {
+        self.container
+    }
+
+    /// Details in inspect order. The container observation retains the
+    /// availability of the collection when it has no rows.
+    pub fn configured_mounts(&self) -> impl ExactSizeIterator<Item = ConfiguredMountDetails<'a>> {
+        self.container
+            .runtime
+            .configured_mounts
+            .value()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .zip(self.tmpfs_modes)
+            .map(|(mount, tmpfs_mode)| ConfiguredMountDetails { mount, tmpfs_mode })
+    }
+}
+
+pub struct ConfiguredMountDetails<'a> {
+    mount: &'a ConfiguredMountObservation,
+    tmpfs_mode: &'a Observed<u32>,
+}
+
+impl<'a> ConfiguredMountDetails<'a> {
+    #[must_use]
+    pub fn mount(&self) -> &'a ConfiguredMountObservation {
+        self.mount
+    }
+
+    /// Effective numeric mode from `HostConfig.Mounts[].TmpfsOptions.Mode`.
+    #[must_use]
+    pub fn tmpfs_mode(&self) -> &'a Observed<u32> {
+        self.tmpfs_mode
     }
 }
 
@@ -349,14 +424,6 @@ pub struct VolumeObservation {
     pub mountpoint: Observed<ProtectedValue>,
     pub options: Observed<Vec<MapEntryObservation>>,
     pub labels: Observed<Vec<LabelObservation>>,
-}
-
-/// Only the decoder's explicit redaction envelope is recognized. Native
-/// JSON with this shape is conservatively unavailable; it never yields data.
-fn is_redacted(value: &Value) -> bool {
-    value.as_object().is_some_and(|object| {
-        object.len() == 1 && object.get("__docker_lens_redacted__") == Some(&Value::Bool(true))
-    })
 }
 
 fn field_value<'a>(
@@ -714,12 +781,15 @@ fn devices(value: &Value) -> Result<Vec<DeviceObservation>, DecodeError> {
         .collect()
 }
 
-fn configured_mounts(value: &Value) -> Result<Vec<ConfiguredMountObservation>, DecodeError> {
+fn configured_mounts(
+    value: &Value,
+    mut tmpfs_modes: Option<&mut Vec<Observed<u32>>>,
+) -> Result<Vec<ConfiguredMountObservation>, DecodeError> {
     array(value, FieldPath::RuntimeMount)?
         .iter()
         .map(|item| {
             object(item, FieldPath::RuntimeMount)?;
-            Ok(ConfiguredMountObservation {
+            let mount = ConfiguredMountObservation {
                 kind: string_field(item, &["Type"], FieldPath::RuntimeMount, Origin::Effective)?,
                 source: string_field(
                     item,
@@ -757,7 +827,23 @@ fn configured_mounts(value: &Value) -> Result<Vec<ConfiguredMountObservation>, D
                     FieldPath::RuntimeMount,
                     Origin::Effective,
                 )?,
-            })
+            };
+            if let Some(modes) = tmpfs_modes.as_deref_mut() {
+                modes.push(observed(
+                    item,
+                    &["TmpfsOptions", "Mode"],
+                    FieldPath::RuntimeMount,
+                    Origin::Effective,
+                    |value| {
+                        let mode = value
+                            .as_u64()
+                            .ok_or(DecodeError::InvalidShape(FieldPath::RuntimeMount))?;
+                        u32::try_from(mode)
+                            .map_err(|_| DecodeError::InvalidValue(FieldPath::RuntimeMount))
+                    },
+                )?);
+            }
+            Ok(mount)
         })
         .collect()
 }
@@ -1019,7 +1105,10 @@ fn restart_policy(value: &Value) -> Result<RestartPolicy, DecodeError> {
     })
 }
 
-fn runtime(root: &Value) -> Result<RuntimeObservation, DecodeError> {
+fn runtime(
+    root: &Value,
+    tmpfs_modes: Option<&mut Vec<Observed<u32>>>,
+) -> Result<RuntimeObservation, DecodeError> {
     let effective = Origin::Effective;
     let string_array = |path: &[&str], field| {
         observed(root, path, field, effective, |value| {
@@ -1120,7 +1209,7 @@ fn runtime(root: &Value) -> Result<RuntimeObservation, DecodeError> {
             &["HostConfig", "Mounts"],
             FieldPath::RuntimeMount,
             effective,
-            configured_mounts,
+            |mounts| configured_mounts(mounts, tmpfs_modes),
         )?,
         volumes_from: string_array(&["HostConfig", "VolumesFrom"], FieldPath::RuntimeMount)?,
         devices: observed(
@@ -1161,7 +1250,11 @@ fn container_summary(root: &Value) -> Result<ContainerSummary, DecodeError> {
     })
 }
 
-fn container(root: &Value, reference: ResourceRef) -> Result<ContainerObservation, DecodeError> {
+fn container(
+    root: &Value,
+    reference: ResourceRef,
+    tmpfs_modes: Option<&mut Vec<Observed<u32>>>,
+) -> Result<ContainerObservation, DecodeError> {
     object(root, FieldPath::Other)?;
     Ok(ContainerObservation {
         reference,
@@ -1281,7 +1374,7 @@ fn container(root: &Value, reference: ResourceRef) -> Result<ContainerObservatio
             Origin::Effective,
             restart_policy,
         )?,
-        runtime: runtime(root)?,
+        runtime: runtime(root, tmpfs_modes)?,
     })
 }
 
@@ -1432,6 +1525,26 @@ fn listed_id(item: &Value, field: FieldPath, key: &str) -> Result<String, Decode
 /// Decode a completed capture. A completed capture can be caller-supplied and
 /// is not itself proof of daemon contact or an atomic daemon snapshot.
 pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError> {
+    decode(capture, None)
+}
+
+/// Decode the capture with the effective mode of each configured mount.
+/// A present malformed mode is rejected when this view is requested.
+pub fn decode_capture_with_mount_details(
+    capture: &Capture,
+) -> Result<DecodedInventoryWithMountDetails, DecodeError> {
+    let mut tmpfs_modes = Vec::new();
+    let inventory = decode(capture, Some(&mut tmpfs_modes))?;
+    Ok(DecodedInventoryWithMountDetails {
+        inventory,
+        tmpfs_modes,
+    })
+}
+
+fn decode(
+    capture: &Capture,
+    mut tmpfs_modes: Option<&mut Vec<Vec<Observed<u32>>>>,
+) -> Result<DecodedInventory, DecodeError> {
     if capture.exchanges().len() > MAX_COLLECTION_ITEMS {
         return Err(DecodeError::CollectionTooLarge);
     }
@@ -1446,11 +1559,7 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
                 mode: DaemonMode::Unknown,
                 capabilities: Vec::new(),
             },
-            resource_support: ResourceSupportObservation {
-                observation_id: capture.observation_id(),
-                memory_limit: Observed::unavailable(Availability::Missing, Origin::Effective),
-                swap_limit: Observed::unavailable(Availability::Missing, Origin::Effective),
-            },
+            resource_support: ResourceSupportObservation::missing(capture.observation_id()),
             client_release: None,
             distribution_package_revision: None,
             requested_api_versions: Vec::new(),
@@ -1469,6 +1578,9 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
         std::array::from_fn(|_| HashSet::new());
     let mut inspected_containers_by_ref = HashMap::new();
     let mut selected_from_list: Option<HashSet<String>> = None;
+    let mut expected_related = capture.selector().map(RelatedResources::for_selector);
+    let mut inspected_related = RelatedResources::default();
+    let mut container_list_seen = false;
     let mut version_seen = false;
     let mut info_seen = false;
     for exchange in capture.exchanges() {
@@ -1528,6 +1640,24 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
                     FieldPath::ResourceLimit,
                     Origin::Effective,
                 )?;
+                result.version.resource_support.pids_limit = bool_field(
+                    &body,
+                    &["PidsLimit"],
+                    FieldPath::ResourceLimit,
+                    Origin::Effective,
+                )?;
+                result.version.resource_support.cgroup_driver = string_field(
+                    &body,
+                    &["CgroupDriver"],
+                    FieldPath::ResourceLimit,
+                    Origin::Effective,
+                )?;
+                result.version.resource_support.cgroup_version = string_field(
+                    &body,
+                    &["CgroupVersion"],
+                    FieldPath::ResourceLimit,
+                    Origin::Effective,
+                )?;
                 if let Some(release) = release_field(&body, "ServerVersion")? {
                     if result
                         .version
@@ -1578,9 +1708,10 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
                 }
             }
             ReadRequest::ListContainers => {
-                if selected_from_list.is_some() {
+                if capture.selector().is_some() && container_list_seen {
                     return Err(DecodeError::ConflictingFacts);
                 }
+                container_list_seen = true;
                 if let Some(
                     selector @ (Selector::ContainerNames(_)
                     | Selector::NamePrefix(_)
@@ -1656,13 +1787,38 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
                 if !seen_resources.insert((kind, reference)) {
                     return Err(DecodeError::DuplicateResource);
                 }
+                if let Some(expected) = &mut expected_related {
+                    match exchange.request() {
+                        ReadRequest::InspectContainer(_) => expected
+                            .include_container(&body)
+                            .map_err(|_| DecodeError::IncompleteInventory)?,
+                        ReadRequest::InspectNetwork(id) => {
+                            inspected_related.networks.insert(
+                                id.clone(),
+                                capture.network_name_fallbacks().contains(&reference),
+                            );
+                        }
+                        ReadRequest::InspectVolume(name) => {
+                            inspected_related.volumes.insert(name.clone());
+                        }
+                        _ => unreachable!("inspect request matched above"),
+                    }
+                }
                 inspected_ids[kind].insert(id.to_owned());
                 if kind == 0 {
                     inspected_containers_by_ref.insert(reference, id.to_owned());
                 }
                 match kind {
                     0 => {
-                        let container = container(&body, reference)?;
+                        let mut modes = Vec::new();
+                        let container = container(
+                            &body,
+                            reference,
+                            tmpfs_modes.is_some().then_some(&mut modes),
+                        )?;
+                        if let Some(details) = tmpfs_modes.as_deref_mut() {
+                            details.push(modes);
+                        }
                         if let Some(mounts) = container.mounts.value() {
                             for (index, mount) in mounts.iter().enumerate() {
                                 if mount.kind == MountKind::Other
@@ -1780,6 +1936,44 @@ pub fn decode_capture(capture: &Capture) -> Result<DecodedInventory, DecodeError
     }) {
         return Err(DecodeError::IncompleteInventory);
     }
+    if let Some((selector, expected)) = capture.selector().zip(expected_related) {
+        let binding = selector.root_binding();
+        let root_inspections = match binding.0 {
+            RootKind::Container => result.containers.len(),
+            RootKind::Network => result.networks.len(),
+            RootKind::Volume => result.volumes.len(),
+        };
+        let uses_list = matches!(
+            selector,
+            Selector::Discovery
+                | Selector::ContainerNames(_)
+                | Selector::NamePrefix(_)
+                | Selector::Label { .. }
+                | Selector::AllContainers
+        );
+        if inspected_related != expected
+            || container_list_seen != uses_list
+            || result.selected_roots.len() != root_inspections
+            || result.selected_roots.len() != capture.bounds().selected_resources
+            || result
+                .selected_roots
+                .iter()
+                .any(|root| (root.kind, root.reason) != binding)
+            || (binding.0 != RootKind::Container || matches!(selector, Selector::Discovery))
+                && !result.containers.is_empty()
+        {
+            return Err(DecodeError::IncompleteInventory);
+        }
+        if let Selector::ContainerIds(ids) = selector {
+            let expected: HashSet<_> = ids
+                .iter()
+                .map(crate::acquisition::NativeId::as_str)
+                .collect();
+            if expected != inspected_ids[0].iter().map(String::as_str).collect() {
+                return Err(DecodeError::IncompleteInventory);
+            }
+        }
+    }
     if (0..3).any(|kind| {
         !(capture.discovery_only() && kind == 0)
             && !listed_ids[kind].is_empty()
@@ -1825,7 +2019,9 @@ mod resource_support_tests {
     use super::*;
     use crate::acquisition::{Budget, Limits};
     use crate::evidence::HttpStatus;
-    use crate::resource_support::{ReportedResourceSupport, ResourceSupportError};
+    use crate::resource_support::{
+        ReportedCgroupDriver, ReportedCgroupVersion, ReportedResourceSupport, ResourceSupportError,
+    };
     use crate::version::{
         Capability, CapabilityFact, CapabilityScope, CapabilityState, FactProvenance,
         TargetCapabilityCatalog,
@@ -1845,11 +2041,11 @@ mod resource_support_tests {
         budget
             .record_request(ReadRequest::DaemonVersion, None, None)
             .unwrap();
+        let version = format!(
+            r#"{{"Version":"20.10.5+dfsg1","ApiVersion":"1.{api_minor}","MinAPIVersion":"1.41"}}"#
+        );
         budget
-            .read_response(
-                HttpStatus::new(200).unwrap(),
-                &br#"{"Version":"20.10.5+dfsg1","ApiVersion":"1.49","MinAPIVersion":"1.41"}"#[..],
-            )
+            .read_response(HttpStatus::new(200).unwrap(), version.as_bytes())
             .unwrap();
         if let Some(info) = info {
             budget
@@ -1867,7 +2063,7 @@ mod resource_support_tests {
     }
 
     #[test]
-    fn literal_memory_and_swap_reports_preserve_independent_states() {
+    fn literal_resource_booleans_preserve_independent_states() {
         let cases = [
             (
                 None,
@@ -1900,35 +2096,231 @@ mod resource_support_tests {
                 ReportedResourceSupport::ReportedAvailableUnverified,
             ),
         ];
-        for api_minor in [41, 49] {
+        for api_minor in [41, 49, 56] {
             for (memory, memory_availability, memory_value, memory_assessment) in cases {
                 for (swap, swap_availability, swap_value, swap_assessment) in cases {
-                    let fields: Vec<_> = [("MemoryLimit", memory), ("SwapLimit", swap)]
+                    for (pids, pids_availability, pids_value, pids_assessment) in cases {
+                        let fields: Vec<_> = [
+                            ("MemoryLimit", memory),
+                            ("SwapLimit", swap),
+                            ("PidsLimit", pids),
+                        ]
                         .into_iter()
                         .filter_map(|(name, value)| {
                             value.map(|value| format!("\"{name}\":{value}"))
                         })
                         .collect();
+                        let body = format!("{{{}}}", fields.join(","));
+                        let capture = resource_capture(api_minor, Some(&body));
+                        let decoded = decode_capture(&capture).unwrap();
+                        let reports = &decoded.version.resource_support;
+                        assert_eq!(reports.observation_id, capture.observation_id());
+                        assert_eq!(
+                            reports.observation_id,
+                            decoded.version.daemon.observation_id
+                        );
+                        assert_eq!(reports.memory_limit.availability, memory_availability);
+                        assert_eq!(reports.swap_limit.availability, swap_availability);
+                        assert_eq!(reports.pids_limit.availability, pids_availability);
+                        assert_eq!(reports.memory_limit.origin, Origin::Effective);
+                        assert_eq!(reports.swap_limit.origin, Origin::Effective);
+                        assert_eq!(reports.pids_limit.origin, Origin::Effective);
+                        assert_eq!(reports.memory_limit.value().copied(), memory_value);
+                        assert_eq!(reports.swap_limit.value().copied(), swap_value);
+                        assert_eq!(reports.pids_limit.value().copied(), pids_value);
+                        let assessed = reports.assess(decoded.observation_id).unwrap();
+                        assert_eq!(assessed.memory_limit, memory_assessment);
+                        assert_eq!(assessed.swap_limit, swap_assessment);
+                        assert_eq!(assessed.pids_limit, pids_assessment);
+                        assert_eq!(assessed.cgroup_driver, ReportedCgroupDriver::Unknown);
+                        assert_eq!(assessed.cgroup_version, ReportedCgroupVersion::Unknown);
+                        assert!(decoded.version.daemon.capabilities.is_empty());
+                        assert_eq!(capture.exchanges().len(), 2);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cgroup_strings_preserve_independent_availability_exact_values_and_privacy() {
+        let cases = [
+            (
+                None,
+                Availability::Missing,
+                None,
+                ReportedCgroupDriver::Unknown,
+                ReportedCgroupVersion::Unknown,
+            ),
+            (
+                Some("null"),
+                Availability::Null,
+                None,
+                ReportedCgroupDriver::Unknown,
+                ReportedCgroupVersion::Unknown,
+            ),
+            (
+                Some(r#"{"__docker_lens_redacted__":true}"#),
+                Availability::Redacted,
+                None,
+                ReportedCgroupDriver::Unknown,
+                ReportedCgroupVersion::Unknown,
+            ),
+            (
+                Some(r#""""#),
+                Availability::Empty,
+                Some(""),
+                ReportedCgroupDriver::Unknown,
+                ReportedCgroupVersion::Unknown,
+            ),
+            (
+                Some(r#""none""#),
+                Availability::Present,
+                Some("none"),
+                ReportedCgroupDriver::None,
+                ReportedCgroupVersion::Unrecognized,
+            ),
+            (
+                Some(r#""cgroupfs""#),
+                Availability::Present,
+                Some("cgroupfs"),
+                ReportedCgroupDriver::Cgroupfs,
+                ReportedCgroupVersion::Unrecognized,
+            ),
+            (
+                Some(r#""systemd""#),
+                Availability::Present,
+                Some("systemd"),
+                ReportedCgroupDriver::Systemd,
+                ReportedCgroupVersion::Unrecognized,
+            ),
+            (
+                Some(r#""1""#),
+                Availability::Present,
+                Some("1"),
+                ReportedCgroupDriver::Unrecognized,
+                ReportedCgroupVersion::V1,
+            ),
+            (
+                Some(r#""2""#),
+                Availability::Present,
+                Some("2"),
+                ReportedCgroupDriver::Unrecognized,
+                ReportedCgroupVersion::V2,
+            ),
+            (
+                Some(r#"" Systemd ""#),
+                Availability::Present,
+                Some(" Systemd "),
+                ReportedCgroupDriver::Unrecognized,
+                ReportedCgroupVersion::Unrecognized,
+            ),
+            (
+                Some(r#""02""#),
+                Availability::Present,
+                Some("02"),
+                ReportedCgroupDriver::Unrecognized,
+                ReportedCgroupVersion::Unrecognized,
+            ),
+            (
+                Some(r#""private-resource-canary""#),
+                Availability::Present,
+                Some("private-resource-canary"),
+                ReportedCgroupDriver::Unrecognized,
+                ReportedCgroupVersion::Unrecognized,
+            ),
+        ];
+        for api_minor in [41, 49, 56] {
+            for (driver, driver_availability, driver_value, driver_assessment, _) in cases {
+                for (version, version_availability, version_value, _, version_assessment) in cases {
+                    let mut fields: Vec<_> = [("CgroupDriver", driver), ("CgroupVersion", version)]
+                        .into_iter()
+                        .filter_map(|(name, value)| {
+                            value.map(|value| format!("\"{name}\":{value}"))
+                        })
+                        .collect();
+                    fields.push("\"PidsLimit\":false".to_owned());
                     let body = format!("{{{}}}", fields.join(","));
                     let capture = resource_capture(api_minor, Some(&body));
                     let decoded = decode_capture(&capture).unwrap();
                     let reports = &decoded.version.resource_support;
-                    assert_eq!(reports.observation_id, capture.observation_id());
+                    assert_eq!(reports.cgroup_driver.availability, driver_availability);
+                    assert_eq!(reports.cgroup_version.availability, version_availability);
+                    assert_eq!(reports.cgroup_driver.origin, Origin::Effective);
+                    assert_eq!(reports.cgroup_version.origin, Origin::Effective);
                     assert_eq!(
-                        reports.observation_id,
-                        decoded.version.daemon.observation_id
+                        reports.cgroup_driver.value().map(ProtectedValue::as_bytes),
+                        driver_value.map(str::as_bytes)
                     );
-                    assert_eq!(reports.memory_limit.availability, memory_availability);
-                    assert_eq!(reports.swap_limit.availability, swap_availability);
-                    assert_eq!(reports.memory_limit.origin, Origin::Effective);
-                    assert_eq!(reports.swap_limit.origin, Origin::Effective);
-                    assert_eq!(reports.memory_limit.value().copied(), memory_value);
-                    assert_eq!(reports.swap_limit.value().copied(), swap_value);
-                    let assessed = reports.assess(decoded.observation_id).unwrap();
-                    assert_eq!(assessed.memory_limit, memory_assessment);
-                    assert_eq!(assessed.swap_limit, swap_assessment);
+                    assert_eq!(
+                        reports.cgroup_version.value().map(ProtectedValue::as_bytes),
+                        version_value.map(str::as_bytes)
+                    );
+                    let assessment = reports.assess(capture.observation_id()).unwrap();
+                    assert_eq!(assessment.cgroup_driver, driver_assessment);
+                    assert_eq!(assessment.cgroup_version, version_assessment);
+                    assert_eq!(
+                        assessment.pids_limit,
+                        ReportedResourceSupport::ReportedUnavailable
+                    );
+                    assert_eq!(assessment.memory_limit, ReportedResourceSupport::Unknown);
+                    assert_eq!(assessment.swap_limit, ReportedResourceSupport::Unknown);
+                    assert!(!format!("{reports:?}").contains("private-resource-canary"));
+                    assert!(!format!("{assessment:?}").contains("private-resource-canary"));
                     assert!(decoded.version.daemon.capabilities.is_empty());
                     assert_eq!(capture.exchanges().len(), 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cgroup_metadata_does_not_infer_or_override_a_resource_report() {
+        for api_minor in [41, 49, 56] {
+            let capture = resource_capture(
+                api_minor,
+                Some(r#"{"PidsLimit":true,"CgroupDriver":"none","CgroupVersion":"1"}"#),
+            );
+            let decoded = decode_capture(&capture).unwrap();
+            let assessment = decoded
+                .version
+                .resource_support
+                .assess(capture.observation_id())
+                .unwrap();
+            assert_eq!(
+                assessment.pids_limit,
+                ReportedResourceSupport::ReportedAvailableUnverified
+            );
+            assert_eq!(assessment.cgroup_driver, ReportedCgroupDriver::None);
+            assert_eq!(assessment.cgroup_version, ReportedCgroupVersion::V1);
+            assert_eq!(assessment.memory_limit, ReportedResourceSupport::Unknown);
+            assert_eq!(assessment.swap_limit, ReportedResourceSupport::Unknown);
+            assert!(decoded.version.daemon.capabilities.is_empty());
+        }
+    }
+
+    #[test]
+    fn malformed_cgroup_strings_reject_without_native_values() {
+        for api_minor in [41, 49, 56] {
+            for name in ["CgroupDriver", "CgroupVersion"] {
+                for malformed in [
+                    "false",
+                    "true",
+                    "0",
+                    "1",
+                    "2",
+                    "2.0",
+                    "[]",
+                    "{}",
+                    r#"{"__docker_lens_redacted__":false}"#,
+                    r#"{"__docker_lens_redacted__":true,"private-resource-canary":true}"#,
+                ] {
+                    let body = format!("{{\"{name}\":{malformed}}}");
+                    let error = decode_capture(&resource_capture(api_minor, Some(&body)))
+                        .err()
+                        .unwrap();
+                    assert_eq!(error, DecodeError::InvalidShape(FieldPath::ResourceLimit));
+                    assert_eq!(format!("{error:?}"), "InvalidShape(ResourceLimit)");
                 }
             }
         }
@@ -1941,12 +2333,35 @@ mod resource_support_tests {
         let reports = &decoded.version.resource_support;
         assert_eq!(reports.memory_limit.availability, Availability::Missing);
         assert_eq!(reports.swap_limit.availability, Availability::Missing);
+        assert_eq!(reports.pids_limit.availability, Availability::Missing);
+        assert_eq!(reports.cgroup_driver.availability, Availability::Missing);
+        assert_eq!(reports.cgroup_version.availability, Availability::Missing);
+        for field in [
+            &reports.memory_limit,
+            &reports.swap_limit,
+            &reports.pids_limit,
+        ] {
+            assert_eq!(field.origin, Origin::Effective);
+            assert!(field.value().is_none());
+        }
+        for field in [&reports.cgroup_driver, &reports.cgroup_version] {
+            assert_eq!(field.origin, Origin::Effective);
+            assert!(field.value().is_none());
+        }
         let assessment = reports.assess(capture.observation_id()).unwrap();
         assert_eq!(assessment.memory_limit, ReportedResourceSupport::Unknown);
         assert_eq!(assessment.swap_limit, ReportedResourceSupport::Unknown);
+        assert_eq!(assessment.pids_limit, ReportedResourceSupport::Unknown);
+        assert_eq!(assessment.cgroup_driver, ReportedCgroupDriver::Unknown);
+        assert_eq!(assessment.cgroup_version, ReportedCgroupVersion::Unknown);
         assert_eq!(capture.exchanges().len(), 1);
 
-        let other_capture = resource_capture(41, Some(r#"{"MemoryLimit":true,"SwapLimit":false}"#));
+        let other_capture = resource_capture(
+            41,
+            Some(
+                r#"{"MemoryLimit":true,"SwapLimit":false,"PidsLimit":true,"CgroupDriver":"systemd","CgroupVersion":"2"}"#,
+            ),
+        );
         let other = decode_capture(&other_capture).unwrap();
         assert_eq!(decoded.version.daemon.release, other.version.daemon.release);
         assert_eq!(
@@ -1968,34 +2383,44 @@ mod resource_support_tests {
 
     #[test]
     fn malformed_resource_booleans_fail_with_value_free_errors() {
-        for name in ["MemoryLimit", "SwapLimit"] {
-            for malformed in [
-                r#""private-resource-canary""#,
-                "0",
-                "1",
-                "[]",
-                "{}",
-                r#"{"__docker_lens_redacted__":false}"#,
-                r#"{"__docker_lens_redacted__":true,"private-resource-canary":true}"#,
-            ] {
-                let other_name = if name == "MemoryLimit" {
-                    "SwapLimit"
-                } else {
-                    "MemoryLimit"
-                };
-                let body = format!("{{\"{name}\":{malformed},\"{other_name}\":true}}");
-                let error = decode_capture(&resource_capture(41, Some(&body)))
-                    .err()
-                    .unwrap();
-                assert_eq!(error, DecodeError::InvalidShape(FieldPath::ResourceLimit));
-                assert_eq!(format!("{error:?}"), "InvalidShape(ResourceLimit)");
+        for api_minor in [41, 49, 56] {
+            for name in ["MemoryLimit", "SwapLimit", "PidsLimit"] {
+                for malformed in [
+                    r#""private-resource-canary""#,
+                    r#""""#,
+                    "0",
+                    "1",
+                    "1.0",
+                    "-1",
+                    "[]",
+                    "{}",
+                    r#"{"__docker_lens_redacted__":false}"#,
+                    r#"{"__docker_lens_redacted__":true,"private-resource-canary":true}"#,
+                ] {
+                    let other_name = if name == "MemoryLimit" {
+                        "SwapLimit"
+                    } else {
+                        "MemoryLimit"
+                    };
+                    let body = format!("{{\"{name}\":{malformed},\"{other_name}\":true}}");
+                    let error = decode_capture(&resource_capture(api_minor, Some(&body)))
+                        .err()
+                        .unwrap();
+                    assert_eq!(error, DecodeError::InvalidShape(FieldPath::ResourceLimit));
+                    assert_eq!(format!("{error:?}"), "InvalidShape(ResourceLimit)");
+                }
             }
         }
     }
 
     #[test]
     fn reported_true_with_failed_effect_evidence_stays_unverified() {
-        let capture = resource_capture(41, Some(r#"{"MemoryLimit":true,"SwapLimit":true}"#));
+        let capture = resource_capture(
+            41,
+            Some(
+                r#"{"MemoryLimit":true,"SwapLimit":true,"PidsLimit":true,"CgroupDriver":"systemd","CgroupVersion":"2"}"#,
+            ),
+        );
         let mut decoded = decode_capture(&capture).unwrap();
         // Separate, caller-supplied negative effect evidence cannot be promoted
         // by a daemon's positive report. It is not native compatibility proof.
@@ -2028,6 +2453,12 @@ mod resource_support_tests {
             assessment.swap_limit,
             ReportedResourceSupport::ReportedAvailableUnverified
         );
+        assert_eq!(
+            assessment.pids_limit,
+            ReportedResourceSupport::ReportedAvailableUnverified
+        );
+        assert_eq!(assessment.cgroup_driver, ReportedCgroupDriver::Systemd);
+        assert_eq!(assessment.cgroup_version, ReportedCgroupVersion::V2);
         assert_eq!(decoded.version.daemon.capabilities, vec![failed_effect]);
         let catalog = TargetCapabilityCatalog::reviewed();
         assert_eq!(catalog.profiles().len(), 4);
@@ -2037,6 +2468,12 @@ mod resource_support_tests {
                     .resolve(profile)
                     .unwrap()
                     .supports(Capability::MemoryLimit)
+            );
+            assert!(
+                !catalog
+                    .resolve(profile)
+                    .unwrap()
+                    .supports(Capability::PidsLimit)
             );
         }
     }
@@ -2048,6 +2485,188 @@ mod selector_replay_tests {
     use crate::acquisition::{Budget, Limits, NativeId, SelectionReason};
     use crate::evidence::HttpStatus;
     use std::time::Duration;
+
+    fn replay_fixture(
+        selector: Option<Selector>,
+        exchanges: Vec<(ReadRequest, Option<ResourceRef>, &str)>,
+        roots: Vec<ResourceRef>,
+        fallbacks: HashSet<ResourceRef>,
+    ) -> Capture {
+        let limits = Limits {
+            max_requests: 16,
+            max_selected_resources: 8,
+            max_expansions: 8,
+            max_response_bytes: 4096,
+            max_total_bytes: 8192,
+            max_elapsed: Duration::from_secs(2),
+        };
+        let mut budget = Budget::new(limits).unwrap();
+        let api = ApiVersion::new(NonZeroU16::new(1).unwrap(), 49);
+        budget.record_selection(roots.len()).unwrap();
+        for (request, resource, body) in exchanges {
+            budget.record_request(request, resource, Some(api)).unwrap();
+            budget
+                .read_response(HttpStatus::new(200).unwrap(), body.as_bytes())
+                .unwrap();
+        }
+        let capture = budget
+            .into_capture()
+            .unwrap()
+            .with_network_name_fallbacks(fallbacks);
+        if let Some(selector) = selector {
+            let (kind, reason) = selector.root_binding();
+            capture
+                .with_selected_roots(
+                    roots
+                        .into_iter()
+                        .map(|resource| SelectedRoot {
+                            resource,
+                            kind,
+                            reason,
+                        })
+                        .collect(),
+                )
+                .with_selector(selector)
+        } else {
+            capture
+        }
+    }
+
+    #[test]
+    fn scoped_replay_requires_referenced_network_and_volume_but_not_unselected_peer() {
+        let selected = "a".repeat(64);
+        let peer = "b".repeat(64);
+        let network = "c".repeat(64);
+        let list = format!(
+            r#"[{{"Id":"{selected}","Names":["/app"]}},{{"Id":"{peer}","Names":["/peer"]}}]"#
+        );
+        let container = format!(
+            r#"{{"Id":"{selected}","NetworkSettings":{{"Networks":{{"shared":{{"NetworkID":""}}}}}},"Mounts":[{{"Type":"volume","Name":"data"}}]}}"#
+        );
+        let network_body = format!(r#"{{"Id":"{network}","Name":"shared"}}"#);
+        for (scoped, has_network, has_volume, extra_volume, correct_lookup, success) in [
+            (true, true, true, false, true, true),
+            (true, false, true, false, true, false),
+            (true, true, false, false, true, false),
+            (true, true, true, true, true, false),
+            (true, true, true, false, false, false),
+            (false, false, false, false, true, true),
+        ] {
+            let root = ResourceRef::new(1);
+            let mut rows = vec![
+                (ReadRequest::ListContainers, None, list.as_str()),
+                (
+                    ReadRequest::InspectContainer(NativeId::new(selected.clone()).unwrap()),
+                    Some(root),
+                    container.as_str(),
+                ),
+            ];
+            let mut fallbacks = HashSet::new();
+            if has_network {
+                let reference = ResourceRef::new(2);
+                let lookup = if correct_lookup {
+                    fallbacks.insert(reference);
+                    "shared"
+                } else {
+                    network.as_str()
+                };
+                rows.push((
+                    ReadRequest::InspectNetwork(NativeId::new(lookup.to_owned()).unwrap()),
+                    Some(reference),
+                    &network_body,
+                ));
+            }
+            if has_volume {
+                rows.push((
+                    ReadRequest::InspectVolume(NativeId::new("data".to_owned()).unwrap()),
+                    Some(ResourceRef::new(3)),
+                    r#"{"Name":"data"}"#,
+                ));
+            }
+            if extra_volume {
+                rows.push((
+                    ReadRequest::InspectVolume(NativeId::new("unrelated".to_owned()).unwrap()),
+                    Some(ResourceRef::new(4)),
+                    r#"{"Name":"unrelated"}"#,
+                ));
+            }
+            let selector = scoped
+                .then(|| Selector::ContainerNames(vec![NativeId::new("app".to_owned()).unwrap()]));
+            let capture = replay_fixture(selector, rows, vec![root], fallbacks);
+            let decoded = decode_capture(&capture);
+            if success {
+                let decoded = decoded.unwrap();
+                assert_eq!(decoded.containers.len(), 1);
+                assert_eq!(decoded.discovered_containers.len(), 2);
+                assert_eq!(decoded.networks.len(), usize::from(has_network));
+                assert_eq!(decoded.volumes.len(), usize::from(has_volume));
+            } else {
+                assert_eq!(decoded.unwrap_err(), DecodeError::IncompleteInventory);
+            }
+        }
+    }
+
+    #[test]
+    fn scoped_replay_redacted_reference_collections_add_no_lookup() {
+        let selected = "a".repeat(64);
+        let body = format!(
+            r#"{{"Id":"{selected}","NetworkSettings":{{"Networks":{{"__docker_lens_redacted__":true}}}},"Mounts":{{"__docker_lens_redacted__":true}}}}"#
+        );
+        let selector = Selector::ContainerIds(vec![NativeId::new(selected.clone()).unwrap()]);
+        let root = ResourceRef::new(1);
+        let capture = replay_fixture(
+            Some(selector),
+            vec![(
+                ReadRequest::InspectContainer(NativeId::new(selected).unwrap()),
+                Some(root),
+                &body,
+            )],
+            vec![root],
+            HashSet::new(),
+        );
+        let decoded = decode_capture(&capture).unwrap();
+        assert!(decoded.networks.is_empty() && decoded.volumes.is_empty());
+        assert_eq!(
+            decoded.containers[0].networks.availability,
+            Availability::Redacted
+        );
+        assert_eq!(
+            decoded.containers[0].mounts.availability,
+            Availability::Redacted
+        );
+    }
+
+    #[test]
+    fn scoped_replay_distinguishes_explicit_resource_roots_from_list_metadata() {
+        let network = NativeId::new("a".repeat(64)).unwrap();
+        let name = NativeId::new("data".to_owned()).unwrap();
+        let network_body = format!(r#"{{"Id":"{}","Name":"isolated"}}"#, network.as_str());
+        let root = ResourceRef::new(1);
+        for (selector, request, body, kind) in [
+            (
+                Selector::NetworkIds(vec![network.clone()]),
+                ReadRequest::InspectNetwork(network),
+                network_body.as_str(),
+                RootKind::Network,
+            ),
+            (
+                Selector::VolumeNames(vec![name.clone()]),
+                ReadRequest::InspectVolume(name),
+                r#"{"Name":"data"}"#,
+                RootKind::Volume,
+            ),
+        ] {
+            let capture = replay_fixture(
+                Some(selector),
+                vec![(request, Some(root), body)],
+                vec![root],
+                HashSet::new(),
+            );
+            let decoded = decode_capture(&capture).unwrap();
+            assert!(decoded.discovered_containers.is_empty());
+            assert_eq!(decoded.selected_roots[0].kind, kind);
+        }
+    }
 
     #[test]
     fn replay_rejects_uninspected_matching_prefix_peer() {
