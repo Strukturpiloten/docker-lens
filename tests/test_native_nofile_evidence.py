@@ -15,7 +15,7 @@ import test_native_external_network_evidence as canonical
 from test_native_nofile_proof import refuse_case, unreference_slots
 
 ROOT = Path(__file__).resolve().parents[1]
-LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+LANES = ("upstream-rootful", "upstream-rootless")
 SECRET = "PRIVATE_NOFILE_EMITTER_CANARY"
 EXACT_UNLIMITED = {"soft64_hard_unlimited": "exact_hard_unlimited_finite_soft_emfile",
                    "both_unlimited": "exact_both_unlimited_bounded_success"}
@@ -78,7 +78,7 @@ class NofileEvidenceTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), (json.dumps(expected, sort_keys=True, indent=2) + "\n").encode())
         self.assertNotIn(SECRET, path.read_text())
 
-    def test_four_lanes_and_both_backends_require_closed_resource_dispositions(self):
+    def test_both_upstream_lanes_and_both_backends_require_closed_resource_dispositions(self):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):

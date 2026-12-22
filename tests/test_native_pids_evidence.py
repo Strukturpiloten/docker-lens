@@ -8,7 +8,7 @@ import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
 from test_native_pids_proof import fixture as pids_fixture, reader
 
-LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+LANES = ("upstream-rootful", "upstream-rootless")
 SECRET = "PRIVATE_PIDS_CANARY"
 OUTCOMES = {
     "admission": "unadmitted", "scope": "controlled_live_leaf_enforcement_only",
@@ -46,7 +46,7 @@ class PidsEvidenceTests(unittest.TestCase):
         self.assertEqual(result.stderr, "native evidence rejected\n")
         self.assertNotIn(SECRET, result.stderr)
 
-    def test_four_lanes_and_both_backends_add_only_closed_unadmitted_metadata(self):
+    def test_both_upstream_lanes_and_both_backends_add_only_closed_unadmitted_metadata(self):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):

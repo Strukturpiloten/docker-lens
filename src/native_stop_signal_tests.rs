@@ -382,6 +382,7 @@ fn observe(run: &mut HealthRun, index: usize, base_id: &Value) -> Value {
 #[test]
 #[ignore = "requires isolated exact-profile Docker Engine and authenticated harness"]
 fn live_stop_signal_matches_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new_for("NATIVE_STOP_SIGNAL_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(
         "NATIVE_STOP_SIGNAL_CANDIDATE_SHA",

@@ -100,7 +100,7 @@ class HealthBoundaryEvidenceTests(unittest.TestCase):
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
     def test_all_lanes_emit_only_closed_source_configuration_outcomes(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             record = json.loads(path.read_text())
@@ -117,7 +117,7 @@ class HealthBoundaryEvidenceTests(unittest.TestCase):
                 self.assertNotIn(private, path.read_text())
 
     def test_missing_proof_refuses_all_lanes_without_publishing(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane, health_boundary_missing=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(path.exists())

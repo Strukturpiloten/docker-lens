@@ -14,7 +14,7 @@ import test_native_external_network_evidence as canonical
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ("shm_size", "supplementary_groups", "kernel_settings")
 KERNEL_PRIVATE_FILENAME = "kernel-settings-v4.json"
-LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
+LANES = ("upstream-rootful", "upstream-rootless")
 SECRET = "PRIVATE_NEW_FAMILY_CANARY"
 PROJECTION_KEY = "shm_size_supplementary_groups_projection_contract"
 PROJECTION_CONTRACT = "shm-size-supplementary-groups-native-source-v2"
@@ -39,7 +39,7 @@ class SourceFamilyEvidenceTests(unittest.TestCase):
             environment["NATIVE_OUTER_ENGINE"] = backend
         return subprocess.run(result.args, env=environment, capture_output=True, text=True, timeout=5, check=False)
 
-    def test_all_four_lanes_and_both_backends_project_only_complete_finite_groups(self):
+    def test_both_upstream_lanes_and_both_backends_project_only_complete_finite_groups(self):
         for lane in LANES:
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):

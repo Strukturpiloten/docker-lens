@@ -1,5 +1,10 @@
 # Explicit logging native source contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 [ADR 0050](decisions/0050-logging-native-source-proof.md) defines logging32,
 registered after unchanged original29/read, memory30/read and capabilities31/read.
 The canonical sequence has 32 invocations and eleven delegated cleanup scopes.
@@ -166,19 +171,19 @@ reads must still fit their existing limits in each real lane.
 Focused Python controls execute the actual reader, shell frame and
 existing HTTP helper against authored fixtures. They do not execute an Engine.
 The registered Rust module still requires independent review, the
-complete final-source gate and fresh exact-candidate four-profile native evidence
+complete final-source gate and fresh exact-candidate native evidence on both upstream profiles
 for the full32-call sequence, including actual canary/refusal, option strings,
 context bytes, time and cleanup. Existing historical evidence is not refreshed.
 
 Current official Docker logging configuration/json-file/local/dual-logging docs
 were resolved via Context7 on2026-11-01 under `/docker/docs` during contract
 research. Versioned read-only Moby v20.10.5 and docker-v29.8.1 `daemon/logs.go` and
-`daemon/logger/logger.go` motivate the closed none refusal; actual pinned Debian
-and upstream behavior remains a required observation. Oracle source/docs are
+`daemon/logger/logger.go` motivate the closed none refusal; actual pinned upstream behavior remains a required observation. Earlier Debian
+observations remain historical. Oracle source/docs are
 Apache-2.0; no implementation is copied, translated, vendored or redistributed.
 The implementation contract records exact source links and profile commands.
 
-ADR0007, public LogConfig policy, all four profile pins, catalogue, software
-versions, dependency manifests, lockfile and Renovate ownership/extraction remain
-unchanged. No new dependency/image/tool or manager is introduced. This source
+That source slice left ADR0007, public LogConfig policy, its then-current
+profile pins, catalogue, software versions, dependency manifests, lockfile and
+Renovate ownership/extraction unchanged. No new dependency/image/tool or manager is introduced. This source
 slice grants no BoxFerry/application acceptance, release or deployment authority.

@@ -774,6 +774,7 @@ fn outer_snapshot(run: &HealthRun) -> Value {
 #[test]
 #[ignore = "requires isolated exact-profile Docker Engine and authenticated harness"]
 fn live_command_clear_matches_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new_for("NATIVE_COMMAND_CLEAR_PROOF_PATH", FILENAME);
     let inherited_target = ProofTarget::new_for(
         "NATIVE_COMMAND_CLEAR_INHERITED_CMD_PROOF_PATH",

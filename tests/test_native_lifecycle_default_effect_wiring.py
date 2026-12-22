@@ -177,8 +177,8 @@ class DefaultEffectEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
-    def test_four_lanes_emit_only_closed_source_effects_without_catalogue_changes(self):
-        for lane in ("upstream-rootful", "upstream-rootless", "debian11-rootful", "debian11-rootless"):
+    def test_both_upstream_lanes_emit_only_closed_source_effects_without_catalogue_changes(self):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             raw = path.read_text()
@@ -199,14 +199,14 @@ class DefaultEffectEvidenceTests(unittest.TestCase):
                 self.assertNotIn(private, raw)
 
     def test_missing_private_proof_refuses_every_lane(self):
-        for lane in ("upstream-rootful", "upstream-rootless", "debian11-rootful", "debian11-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane, lifecycle_default_effect_missing=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(path.exists())
             self.assertEqual(result.stderr.strip(), "native evidence rejected")
 
     def test_legacy_schedule_never_projects_a_supported_zero_claim(self):
-        for lane in ("upstream-rootful", "upstream-rootless", "debian11-rootful", "debian11-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             proof_path = path.parent.parent / FILENAME

@@ -1,5 +1,10 @@
 # Native configured stop-signal contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `stop-signal-v1` is a separate DockerLens #112 test-only source proof. It neither
 changes `health-metadata-v1` nor itself admits a sealed capability. Existing `StopSignal`
 target/evidence vocabulary is reused; no health/start-interval, timeout, init or
@@ -109,7 +114,7 @@ exit/stopped-state facts and absence. The executable strict schema is
 `scripts/native_stop_signal_proof.py`. This is trusted-harness completion, not
 cryptographic attestation against a privileged writer.
 
-The nineteen-argument emitter remains unchanged. After sixteen required tests,
+At the ADR 0019 source checkpoint, the nineteen-argument emitter remained unchanged. After sixteen required tests,
 the fixed new private file permits only `stop_signal_contract`,
 `stop_signal_probes` and the complete raw StopSignal singleton. With identity-v2
 and prescribed Debian IPv6 boundaries, raw counts are Debian **30/47**
@@ -121,8 +126,9 @@ Local/main/reviewed-dispatch/release share `scripts/native-conformance.sh`; no
 consumer workflow or nineteen-argument caller changes. Other Lens products and
 the website do not consume this private Docker protocol. BoxFerry's separate
 admission/producer receipts and application gates remain; no Lens depends on it.
-The same five image tag/digest pairs stay solely in the canonical harness under
-the existing Renovate manager, grouping and manual approvals. Cargo/lockfile,
+At the ADR 0019 source checkpoint, the harness owned five image tag/digest pairs
+under its Renovate manager. See [active native image ownership](dependency-policy.md#active-native-image-ownership)
+for the three current pins. Cargo/lockfile,
 toolchain and Action pins/ownership are unchanged. No pin/dependency/tool or
 extraction path is added, changed, moved or removed.
 
@@ -137,7 +143,7 @@ Authenticated source run `38106164571` and independent sanitized review establis
 trusted-harness/public-projection source evidence, not direct private-proof or
 host-inventory inspection. ADR 0019's changed admission candidate still needs
 fresh final-edit complete gates, genuine authenticated exact-final-candidate
-sixteen-test four-lane execution and independent review, all six actual authored
+32-invocation execution on both upstream profiles and independent review, all six actual authored
 volume-only rehearsals, and actual Nextcloud/Supabase bind/desired-external
 consumer gates. Historical health/source evidence, the failed #112 observations
 and old consumer receipts cannot substitute. No application/native-final-candidate,

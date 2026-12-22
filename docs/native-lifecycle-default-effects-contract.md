@@ -1,5 +1,10 @@
 # Lifecycle default/zero source-effect contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 Recovered for the first bounded #31 stage from committed `ed445233...` plus the
 original-run-bound absence guard `14827e26...`, retained in the preserved
 `cead64a...`/`f406cb22...` source. No later broker/transport/admission changes are
@@ -90,6 +95,6 @@ paths remain private. Sealed records and historical receipts stay unchanged.
 
 No software/tool/runtime pin or pin location changes; existing Renovate ownership
 and extraction remain applicable. Final-edit complete gates, fresh authenticated
-exact-candidate twenty-one-test four-lane execution, independent review and
+exact-candidate 32-invocation execution on both upstream profiles, independent review and
 required consumer rehearsals remain mandatory. Source/inert controls prove none
 of the outstanding genuine native gates.

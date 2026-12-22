@@ -118,7 +118,8 @@ class SupplementaryGroupsSourceTests(unittest.TestCase):
         for requirement in (r'\bmandatory\b[^.]*\binvocation 25\b',
                             r'\bstrict\b[^.]*\breader\b[^.]*\bwithout\b[^.]*\bemission\b',
                             r'\bsynthetic\b[^.]*\bnot\b[^.]*\bnative qualification\b',
-                            r'\bexact-candidate\b[^.]*\b32-invocation\b[^.]*\bfour-lane\b',
+                            r'\bexact-candidate\b[^.]*\b32-invocation\b[^.]*\bboth upstream Engine 29\.8\.1 profiles\b'
+                            r'[^.]*(?:rootful[^.]*rootless|rootless[^.]*rootful)\b',
                             r'\bno\b[^.]*\breviewed catalogue admission\b',
                             r'\bno\b[^.]*\bnative compatibility\b'):
             self.assertRegex(normalized, requirement)

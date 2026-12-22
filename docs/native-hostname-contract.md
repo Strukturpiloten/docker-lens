@@ -1,5 +1,10 @@
 # Finite hostname and resolver source contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 [ADR 0046](decisions/0046-hostname-resolver-source-proof-v2.md) expands mandatory
 invocation 22, `native_health_metadata_tests::lifecycle::hostname::live_hostname_matches_engine`,
 under its existing owner. [ADR 0047](decisions/0047-device-mapping-native-source-proof.md)
@@ -179,7 +184,7 @@ capability_admission and false catalogue_admission. The hostname fields remain
 [ADR 0059](decisions/0059-resolver-raw-source-projection.md) adds two complete groups
 to the existing raw maps after that same strict read. `DnsServers` requires
 `DnsIpv4` and `DnsIpv6`. `ExtraHosts` requires `ExtraHostsIpv4` and
-`ExtraHostsIpv6`. Both groups are required on all four lanes. The maps carry
+`ExtraHostsIpv6`. Both groups are required on both active upstream lanes. The maps carry
 shape names only. The private configured values, file observations, identities
 and paths stay private. The reader and emitter argument lists and the compiled
 reviewed catalogue keep their existing contracts.
@@ -187,7 +192,7 @@ reviewed catalogue keep their existing contracts.
 ## Qualification and consumers
 
 Fresh complete final-source gates, independent review and genuine exact-head
-four-lane qualification remain required. Existing baselines remain Debian 11
+two-profile qualification remain required. Historical baselines included Debian 11
 Docker 20.10.5+dfsg1/package20.10.5+dfsg1-1+deb11u2/API 1.41 and upstream 29.8.1/
 rendering API 1.56/acquisition API 1.49, each rootful/rootless. Synthetic and offline
 checks establish no native byte/time fit, compatibility or application acceptance.
@@ -196,7 +201,7 @@ source/binary is copied or redistributed. Existing Apache-2.0 provenance applies
 
 Saved BoxFerry b24fb69b92236c6aa7becca3f2602b421d583ce2 has no private-hostname or
 public-hostname-field consumer in its scripts/crates/tests. Its closed reviewed-
-profile reader consumes the unchanged digest-bound four-lane catalogue and
+profile reader consumed the then-current digest-bound four-lane catalogue and
 schema 1 identity records. This bounded source inspection requires no consumer
 edit; it is not a new source-pair test or application acceptance. Saved receipts
 remain bound to their original sources. Other Lens/website consumers are not

@@ -1,11 +1,16 @@
 # Prepared Docker explicit source expectations
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `scripts/native_outer_docker_source.py` is a pure, test-private preparation for
 DockerLens issue 31. It performs no I/O, launch, inspection, discovery, default
 resolution, source acquisition, publication or cleanup. It imports only Python
-stdlib helpers. The existing Podman refusal and current 26-call coordinator are
-unchanged. It is not connected to strict PIDs27, its readers or the emitter;
-unresolved PIDs27 still blocks canonical nofile28.
+stdlib helpers. At that checkpoint, the Podman refusal and 26-call coordinator were unchanged.
+The preparation was not connected to strict PIDs27, its readers or the emitter.
+Current PIDs27 and nofile28 requirements are described in the verification guide.
 
 ## Independent inputs, not a self-oracle
 

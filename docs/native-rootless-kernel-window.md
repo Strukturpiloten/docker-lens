@@ -1,5 +1,9 @@
 # Failure-only rootless kernel window
 
+This diagnostic describes a historical four-profile checkpoint. Current
+qualification follows [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+
+
 The original nineteen-test native harness has one optional, read-only kernel
 journal snapshot. It runs only after the existing exact RootlessKit self-reexec
 line yields `permission_denied`, `operation_not_permitted`, or `ambiguous`, in
@@ -115,7 +119,8 @@ and manual runner-image review exception still applies.
 
 Hermetic tests exercise synthetic journal records and fake processes only.
 They are not host observations or native qualification. Fresh exact-candidate
-complete and four-lane gates and independent review remain integrator-owned.
+complete and four-lane gates and independent review were integrator-owned at
+that checkpoint.
 The [systemd journal JSON format](https://systemd.io/JOURNAL_EXPORT_FORMATS/)
 and [journalctl timestamp/filter interface](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 were checked through Context7 against the upstream documentation; no oracle

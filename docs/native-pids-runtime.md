@@ -1,5 +1,10 @@
 # Prepared PIDs runtime locator and root source session
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 The original-owner integration described by [ADR 0041](decisions/0041-original-owner-pids-experiment.md)
 and [the owner contract](native-pids-owner.md) now wires this fixed source
 session into canonical invocation 27. Statements below that its owner/reader
@@ -326,8 +331,9 @@ Common fields are exactly `version:1`, consecutive integer `sequence`, and `op`.
 RootBindRuntime additionally accepts exactly `context`, `outer_pid`,
 `outer_start`, `owner_labels`, `external_source`. Context has exactly backend (`podman`/`docker`),
 candidate (40 lowercase hexadecimal), run (1–128 ASCII token characters), lane
-(`debian11-rootful`, `debian11-rootless`, `upstream-rootful`,
-`upstream-rootless`) and outer_id (64 lowercase hexadecimal). PID/start are
+(active `upstream-rootful` or `upstream-rootless`, with historical
+`debian11-rootful` and `debian11-rootless` values retained for old evidence)
+and outer_id (64 lowercase hexadecimal). PID/start are
 numeric locators, not CID authentication. The fixed factory opens/checks the
 actual outer leader/private-init/root/namespace/cgroup objects and derives
 UID/executable/Engine/API expectations from the closed lane table. It executes
@@ -579,7 +585,7 @@ Still pending: original owner integration/barriers, independent worker-report
 mapping, strict producer acceptance of the implemented ancestor/global/raw
 counter observations and causal effect predicates, strict private
 proof reader, original-context root/sudo tests, complete final gate and fresh
-four-lane native qualification. No OCI/birth/log attestation is added.
+native qualification on both upstream profiles. No OCI/birth/log attestation is added.
 
 No dependency, image/tool/workflow pin, manifest, lockfile, canonical coordinator
 or Renovate extraction path is changed. Existing manager ownership, grouping,

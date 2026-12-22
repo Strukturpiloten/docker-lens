@@ -766,6 +766,7 @@ fn cleanup_receipt(cleaned: DisposalTrace, started_ns: u128, finished_ns: u128) 
 #[test]
 #[ignore = "requires isolated explicitly selected native Engine"]
 fn live_named_capabilities_match_engine() {
+    crate::native_profile::require_current();
     let started = Instant::now();
     let backend = source_outer_backend();
     let target = ProofTarget::new_for("NATIVE_CAPABILITIES_PROOF_PATH", FILENAME);

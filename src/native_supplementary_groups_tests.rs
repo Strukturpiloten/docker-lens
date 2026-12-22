@@ -906,6 +906,7 @@ fn acquisition(run: &HealthRun, states: &[GroupState], outer_backend: SourceOute
 #[test]
 #[ignore = "requires exact disposable native harness"]
 fn live_supplementary_groups_match_engine() {
+    crate::native_profile::require_current();
     let outer_backend = source_outer_backend();
     let started = Instant::now();
     let target = ProofTarget::new_for("NATIVE_SUPPLEMENTARY_GROUPS_PROOF_PATH", FILENAME);

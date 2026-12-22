@@ -1,5 +1,10 @@
 # Finite ShmSize source-effect contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `shm-size-v2` is a recovered lifecycle child for DockerLens #39/#31, appended as mandatory
 invocation 24 after the unchanged first 23 and command-clear validator. It has
 its own one-child subshell using the existing outer cleanup owner, without
@@ -8,13 +13,13 @@ precedes optional public emission. [ADR 0060](decisions/0060-shm-size-supplement
 projects the complete finite singleton into current raw evidence. The compiled
 catalogue retains its reviewed selection.
 Source, synthetic tests and a passing offline gate do not establish native
-qualification. Fresh exact-candidate four-lane execution and independent review
+qualification. Fresh exact-candidate execution on both upstream profiles and independent review
 remain necessary. Host capture is deferred; this source uses only the existing
 disposable native harness, never an ambient daemon or host setting.
 
-## Scoped failure-only observation
+## Historical Debian failure-only observation
 
-The approved hosted test diagnostic applies only when the rendered
+The historical hosted test diagnostic applied only when the rendered
 `one_mib_plus_byte` slot 7 START returns HTTP 500 with reason `unknown` in the
 exact Debian 11 rootless fixture and bound lane, mode, Engine and API context.
 It can print closed labels in the job log from that original response. The
@@ -206,7 +211,7 @@ five owner scopes: the original five children, hostname alone, then one scope
 per new family. Command-clear remains outside every owner scope. Mandatory
 strict readers run immediately after each new child, even without emission,
 and before the AppArmor non-acceptance barrier. Fresh exact-candidate
-32-invocation four-lane qualification and independent review remain required.
+32-invocation qualification on both upstream profiles and independent review remain required.
 There is no reviewed catalogue admission or native compatibility claim.
 
 ## v2 unaligned configured and effective capacity
@@ -239,19 +244,20 @@ same-path canary until all eight seed writes have finished. The effect loop
 still reads back each canary before removing it and retains the original
 capacity and saturation checks, post-effect readbacks and acquisition.
 
-The comparison removes seven completed seed execs from the eighth START
+The historical comparison removed seven completed seed execs from the eighth START
 prefix and runs every seed with all eight fixtures intended to be live.
 Timing changes as well. The canaries witness retention across seed writes.
 They no longer witness whether subsequent container launches disturbed
 earlier canaries. A repeated eighth START refusal can establish that the
 prior seed execs were unnecessary for that observed failure. A passing START
 alone does not identify a cause. Any later failure still blocks qualification.
-The comparison preserves the v2 proof, all four profiles and their mandatory
-readers. One hosted attempt requires separate approval after independent
+The historical comparison preserved the v2 proof, all four profiles and their mandatory
+readers. That hosted comparison required separate approval after independent
 review, renewed signed authority and the exact gates.
 
-The v2 totals are 91 Debian / 90 upstream ordinary calls on Podman and 93 / 92
-on Docker, plus 72 owned cleanup captures at most 737,280 bytes. The caps,
+The v2 upstream totals are 90 ordinary calls on Podman and 92 on Docker, plus
+72 owned cleanup captures at most 737,280 bytes. Historical Debian totals were
+91 and 93 respectively. The caps,
 reserves, roster and authority remain the same. Work reserves 46 seconds for
 cleanup and 22 seconds for final authentication and proof publication. Cleanup
 uses at most 46 seconds and preserves the final allowance. The original image

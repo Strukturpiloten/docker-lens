@@ -1691,6 +1691,7 @@ impl LiveKernelWork<'_> {
 #[test]
 #[ignore = "requires exact disposable native harness"]
 fn live_kernel_settings_match_engine() {
+    crate::native_profile::require_current();
     let outer_backend = source_outer_backend();
     let target = ProofTarget::new_for("NATIVE_KERNEL_SETTINGS_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(

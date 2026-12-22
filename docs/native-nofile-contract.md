@@ -1,5 +1,10 @@
 # Diagonal nofile source-only contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 The current packet is **private schema 2** under
 [ADR 0056](decisions/0056-nofile-case-bridge-proof-schema-2.md). Its fixed filename
 and contract/status remain `nofile-v1.json` / `nofile-v1`; current readers reject
@@ -37,7 +42,7 @@ Strict PIDs/delegation and hosted-runtime prerequisites cannot be skipped or
 weakened to run nofile. Original lane EXIT cleanup remains mandatory. Source
 wiring and synthetic controls do not prove native execution or qualification;
 independent review, complete final-source gates and fresh exact-candidate
-four-lane32-call evidence remain pending. No raw admission, catalogue,
+32-invocation evidence on both upstream profiles remain pending. No raw admission, catalogue,
 19-argument emitter ABI, product API/version or software pin is changed. The
 explicitly versioned fixture adds two bridge lifecycles and changes the
 inspect-expansion cap from ten to eleven; every original global cap remains.
@@ -466,7 +471,7 @@ implements the experiment independently and redistributes no oracle source.
 No archive/tool/native workload is run by this change's validation.
 
 Outstanding native assumptions: the exact pinned image's awk build implements
-those behaviors; inherited FIFO/argv/procfs witnesses work in all four lanes;
+those behaviors; inherited FIFO/argv/procfs witnesses work in both active profiles;
 explicit `-1` requests and precise runtime refusal diagnostics match the closed
 contract; unlimited normalization, if any, is observed honestly; real captures
 and cleanup fit the unchanged byte/time budgets. Unsupported awk behavior or

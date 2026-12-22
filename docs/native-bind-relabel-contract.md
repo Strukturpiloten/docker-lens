@@ -1,5 +1,10 @@
 # Bounded configured-bind native proof
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `bind-relabel-config-v1` is a test-only proof of retained configuration under
 [ADR 0015](decisions/0015-bind-relabel-intent.md). Its four ordered shapes are
 `BindMountSharedRelabelReadWrite`, `BindMountSharedRelabelReadOnly`,
@@ -166,7 +171,7 @@ The source seam supplies the Rust module, private Python reader, independent
 pure controls, and this contract. Primary integration implements module
 registration, exact wrapper selection and closed markers, harness environment
 forwarding/invocation, independently derived expected context, and raw emitter/schema
-plumbing. Complete gates and fresh four-lane native qualification remain required.
+plumbing. Complete gates and fresh native qualification on both upstream profiles remain required.
 The proof needs no new software
 dependency, operational pin, or Renovate extraction path.
 
@@ -178,7 +183,7 @@ other byte pool; exact acquisition boundaries; foreign-identity refusal;
 independent literal modes, and rendered equality on both APIs and daemon modes.
 No host test or offline control qualifies native behavior. All project checks
 must run in the primary-controlled DevContainer, followed by independently
-reviewed exact-candidate Debian/upstream rootful/rootless evidence and verified
+reviewed exact-candidate upstream rootful/rootless evidence and verified
 cleanup. The integrated harness requires this fourteenth native test and
 independently observes the daemon UID before accepting its private proof.
 Implementation does not establish qualification, publication, catalogue

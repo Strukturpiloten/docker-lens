@@ -53,8 +53,8 @@ class ExternalNetworkEvidenceTests(unittest.TestCase):
         self.assertEqual(output.stderr.strip(), "native evidence rejected")
         self.assertNotIn(SECRET, output.stdout + output.stderr)
 
-    def test_all_four_canonical_lanes_emit_only_complete_group_and_closed_projection(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+    def test_both_upstream_lanes_emit_only_complete_group_and_closed_projection(self):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -74,7 +74,7 @@ class ExternalNetworkEvidenceTests(unittest.TestCase):
                     self.assertNotIn(private, path.read_text())
 
     def test_missing_proof_is_mandatory_on_every_lane(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane, external_network_missing=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(path.exists())

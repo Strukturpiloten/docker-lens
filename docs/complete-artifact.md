@@ -43,7 +43,7 @@ authored `Labels` object only when nonempty; an external-volume prerequisite
 never contains or applies labels. The labelled create branch remains
 retained in ADR 0016's coherent candidate for pre-merge consumer rehearsal under
 [ADR 0012](decisions/0012-candidate-volume-label-admission.md). Production
-merge/main/release remain blocked on fresh exact-final-candidate four-lane
+merge/main/release remain blocked on fresh exact-final-candidate two-profile
 native proof, independently reviewed six-authored-fixture volume-only consumer
 rehearsal, reviewed actual Nextcloud/Supabase schema-2 bind consumers and complete
 gates; the version 1 format and inert API are unchanged.

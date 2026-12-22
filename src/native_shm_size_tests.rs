@@ -568,6 +568,7 @@ fn acquire_shm(
 #[test]
 #[ignore = "requires exact native harness and bound outer owner"]
 fn live_shm_size_effects_match_engine() {
+    crate::native_profile::require_current();
     let outer_backend = source_outer_backend();
     let started = Instant::now();
     let target = ProofTarget::new_for("NATIVE_SHM_SIZE_PROOF_PATH", FILENAME);

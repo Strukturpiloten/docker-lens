@@ -12,7 +12,6 @@ from pathlib import Path
 from test_native_outer_runtime import OBS, shell
 
 ROOTLESS_IMAGES = {
-    "debian11-rootless": "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless",
     "upstream-rootless": "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless",
 }
 
@@ -41,15 +40,6 @@ native_outer_create_daemon held''',
         result = shell("native_outer_box_bootstrap")
         self.assertEqual(result.returncode, 0, result.stderr)
         producer_configs = {
-            "debian11-rootless": ("/etc/strukturpiloten/docker/daemon.json", """{
-  "hosts": ["unix:///run/user/1000/docker.sock", "unix:///dockerlens-native/docker.sock"],
-  "data-root": "/home/docker/.local/share/docker",
-  "exec-root": "/run/user/1000/docker",
-  "rootless": true,
-  "exec-opts": ["native.cgroupdriver=systemd"],
-  "storage-driver": "vfs"
-}
-"""),
             "upstream-rootless": ("/etc/systemd/user/docker.service", """[Unit]
 Description=DockerLens upstream rootless conformance daemon
 After=dbus.socket
@@ -109,7 +99,7 @@ WantedBy=default.target
 
     def test_box_guest_readback_refuses_wrong_effective_uid_or_socket(self):
         programs = shell(r'''native_outer_command() { printf '%s\0' "$7"; }
-native_outer_systemd_guest_check "$1" /boxferry-core debian11-rootless''', args=("a" * 64,))
+native_outer_systemd_guest_check "$1" /boxferry-core upstream-rootless''', args=("a" * 64,))
         self.assertEqual(programs.returncode, 0, programs.stderr)
         root_check, user_check, empty = programs.stdout.split("\0")
         self.assertEqual(empty, "")
@@ -157,7 +147,7 @@ esac
             user_check = user_check.replace('"$1/docker.sock"', shlex.quote(str(export)))
             user_check = user_check.replace("/run/user/1000/docker.sock", shlex.quote(str(user)))
 
-            def check(program, socket_uid="1000", lane="debian11-rootless", driver="vfs", driver_status=0):
+            def check(program, socket_uid="1000", lane="upstream-rootless", driver="vfs", driver_status=0):
                 return subprocess.run(
                     ["/bin/sh", "-ec", program, "docker-systemd-check", "/boxferry-core", lane],
                     env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "MOCK_SOCKET_UID": socket_uid,
@@ -180,9 +170,6 @@ esac
                 exported.bind(str(export))
                 internal.bind(str(user))
                 self.assertEqual(check(user_check, driver="vfs").returncode, 0)
-                self.assertNotEqual(check(user_check, driver="overlay2").returncode, 0)
-                self.assertNotEqual(check(user_check, driver="").returncode, 0)
-                self.assertNotEqual(check(user_check, driver="vfs", driver_status=1).returncode, 0)
                 self.assertEqual(check(user_check, lane="upstream-rootless", driver_status=1).returncode, 0)
                 self.assertNotEqual(check(user_check, "1001").returncode, 0)
                 user.unlink()
@@ -207,25 +194,24 @@ esac
                         self.assertIn(argument, argv)
                     mount = "dl-native-data-Ab12Cd34:/home/docker/.local/share/docker"
                     if engine == "podman":
-                        mount += ":nocopy,suid,dev" if lane == "debian11-rootless" else ":nocopy"
+                        mount += ":nocopy"
                         self.assertIn("--systemd=always", argv)
                         self.assertIn("--cgroup-conf=memory.swap.max=0", argv)
                     else:
                         self.assertNotIn("--systemd=always", argv)
                         self.assertIn("--memory-swap=4g", argv)
                     self.assertIn(mount, argv)
-                    self.assertEqual("--oom-score-adj=0" in argv, lane == "debian11-rootless")
+                    self.assertNotIn("--oom-score-adj=0", argv)
 
     def test_wrong_lane_owner_guest_or_bind_directory_refused_before_runtime(self):
         for changes in ({"owner": "io.boxferry.docker-core-run"}, {"guest": "/boxferry-core"},
-                        {"socket": "/foreign/socket"}, {"family": ROOTLESS_IMAGES["debian11-rootless"]}):
+                        {"socket": "/foreign/socket"}, {"family": "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless"}):
             with self.subTest(changes=changes):
                 result = self.create("docker", "upstream-rootless", **changes)
                 self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
 
     def test_existing_dockerlens_and_boxferry_families_keep_their_legacy_launch(self):
-        families = {"debian11-rootless": "ghcr.io/strukturpiloten/docker-debian-11-rootless",
-                    "upstream-rootless": "ghcr.io/strukturpiloten/docker-29-rootless"}
+        families = {"upstream-rootless": "ghcr.io/strukturpiloten/docker-29-rootless"}
         owners = {"io.dockerlens.native-run": "/dockerlens-native",
                   "io.boxferry.docker-core-run": "/boxferry-core"}
         for engine in ("podman", "docker"):

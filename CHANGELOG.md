@@ -21,12 +21,14 @@
   unset. Planning an explicit memory limit requires `Capability::MemoryLimit`.
   Reviewed target profiles allow only 64 MiB for finite limits. When rendered,
   `MemoryLimit::Unlimited` writes `HostConfig.Memory` as zero.
+- Debian 11 Engine profiles are retired for 0.2.0. The active profiles are
+  upstream Engine 29.8.1 rootful and rootless.
 - Device mappings are deferred from 0.2.0. The product capability catalogue
   withholds `DeviceMappings`. Follow
   [issue #344](https://github.com/Strukturpiloten/docker-lens/issues/344)
   for future support.
-- Finite rootless PIDs settings require `Capability::PidsLimit`, which all
-  four reviewed profiles withhold. Where the capability is admitted, rendering
+- Finite rootless PIDs settings require `Capability::PidsLimit`, which both
+  active reviewed profiles withhold. Where the capability is admitted, rendering
   a finite limit adds a typed unresolved destination prerequisite. Use
   `RenderedArtifact::destination_pids_prerequisites()` and assess against a
   caller-selected destination capture. Compatible reported metadata leaves

@@ -2232,8 +2232,9 @@ fn publish(path: &Path, directory: &Path, filename: &str, proof: &Value) {
 }
 
 #[test]
-#[ignore = "requires the exact isolated four-lane Engine harness"]
+#[ignore = "requires the exact isolated upstream Engine harness"]
 fn live_network_attachments_match_engine() {
+    crate::native_profile::require_current();
     let mut run = Run::new();
     let mut roles = Vec::new();
     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

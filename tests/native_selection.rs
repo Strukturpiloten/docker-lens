@@ -591,6 +591,7 @@ impl Drop for MembershipFixtures {
 #[test]
 #[ignore = "requires the isolated native Engine harness"]
 fn live_network_membership_matches_engine() {
+    native_profile::require_current();
     eprintln!("DOCKERLENS_NATIVE_CHECK: source_network_membership");
     let directory = PathBuf::from(required("NATIVE_CAPTURE_DIR"));
     let socket = PathBuf::from(required("NATIVE_ENGINE_SOCKET"));
@@ -757,6 +758,7 @@ fn append_membership_probes(directory: &Path) {
 #[test]
 #[ignore = "requires the isolated native Engine harness"]
 fn live_native_selection_and_source_observations() {
+    native_profile::require_current();
     eprintln!("DOCKERLENS_NATIVE_CHECK: source_fixture_oracles");
     let endpoint = Endpoint::unix_socket(PathBuf::from(required("NATIVE_ENGINE_SOCKET")));
     let directory = PathBuf::from(required("NATIVE_CAPTURE_DIR"));
@@ -1282,3 +1284,6 @@ fn live_native_selection_and_source_observations() {
     fs::write(source_path, serde_json::to_vec(&SOURCE_PROBES).unwrap())
         .expect("private source evidence write");
 }
+
+#[path = "../src/native_profile.rs"]
+mod native_profile;

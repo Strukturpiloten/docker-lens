@@ -105,8 +105,8 @@ class ParameterizedIdentityTests(unittest.TestCase):
                             self.assertEqual(destination.read_bytes(), published)
                     self.assertIs(sys.modules[substituted.__name__], substituted)
 
-    def test_all_four_lanes_map_only_complete_parameterized_raw_identity(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+    def test_both_upstream_lanes_map_only_complete_parameterized_raw_identity(self):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 debian = lane.startswith("debian11")
                 mode = lane.rsplit("-", 1)[1]

@@ -8,8 +8,10 @@ approves crate publication in GitHub after the exact candidate has passed valida
 
 Require reviewed product and downstream evidence under [DockerLens #31](https://github.com/Strukturpiloten/docker-lens/issues/31)
 and [BoxFerry #343](https://github.com/Strukturpiloten/boxferry/issues/343). Preserve
-the reviewed target profiles, complete local and package gates, external-consumer
-checks and actual four-lane native evidence. Older runs do not qualify a new SHA.
+exact upstream records, complete local and package gates, external-consumer
+checks and actual native evidence for both upstream Engine 29.8.1 profiles,
+rootful and rootless, each completing all 32 invocations. See [active verification](verification.md#active-native-qualification).
+Older runs do not qualify a new SHA.
 The [migration ledger](standalone-migration-ledger.md) retains the
 application-derived consumer obligations, including [ADR 0012](decisions/0012-candidate-volume-label-admission.md).
 A small consumer smoke test cannot establish application acceptance. Native
@@ -41,8 +43,9 @@ gh workflow run release-validation.yml --ref main -f "expected_sha=$candidate_sh
 Inspect the package listing for the declared boundaries in `Cargo.toml`.
 Dispatching `release-validation.yml` on main runs the exact-candidate gate
 directly. Dispatching `release.yml` on main runs the same gate through its
-same-commit call to `release-validation.yml`. Both require four independent
-native lanes, the published API baseline, shared dependencies and a final
+same-commit call to `release-validation.yml`. Both require the upstream Engine
+29.8.1 rootful and rootless profiles, each completing all 32 invocations, the
+published API baseline, shared dependencies and a final
 current-main recheck. Failed, absent, skipped, cancelled or mismatched
 prerequisites block the gate. Development API results cannot substitute for the
 published baseline.

@@ -4865,6 +4865,7 @@ fn write_private_proof(path: &Path, directory: &Path, proof: &Value) {
 #[test]
 #[ignore = "requires the isolated exact-version native Engine harness"]
 fn live_port_publications_match_engine() {
+    crate::native_profile::require_current();
     let mut run = NativeRun::new();
     let directory = PathBuf::from(required("NATIVE_CAPTURE_DIR"));
     let path = PathBuf::from(required("NATIVE_PORT_PROBES_PATH"));

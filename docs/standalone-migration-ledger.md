@@ -1,5 +1,10 @@
 # Standalone Docker migration ledger
 
+Current qualification follows [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+The active Engine profiles are upstream 29.8.1 rootful and rootless. Earlier
+cohort records and Debian-specific counts below retain their historical scope.
+
+
 ## Finite identity and security raw source evidence
 
 [ADR 0062](decisions/0062-finite-identity-security-raw-source-projection.md) projects
@@ -11,15 +16,17 @@ capability output distinguishes configured retention and the measured
 namespace-local PID1 state from independent CLI-only causal comparisons.
 [ADR 0019](decisions/0019-reviewed-stop-signal-cohort.md) already covers the
 existing StopSignal singleton. The new projections remain raw source evidence
-pending fresh four-lane qualification and independent catalogue selection.
+pending fresh qualification on both upstream profiles and independent catalogue
+selection.
 The BoxFerry authored-intent and export gaps remain separate.
 
 ## Lifecycle raw source evidence
 
 [ADR 0057](decisions/0057-lifecycle-raw-source-projection.md) recovers the #122
 raw projection from all five strict lifecycle readers. Stop timeout, init,
-read-only rootfs and tmpfs map to complete groups on all four lanes. Health
-start interval maps only on upstream and retains the exact Debian negative.
+read-only rootfs and tmpfs map to complete groups on both active upstream lanes.
+The earlier four-lane projection included the exact Debian health-start-interval
+negative.
 Fresh native proof and independent reviewed catalogue selection are separate
 requirements. The current reviewed catalogue is still selected by ADR 0037.
 
@@ -36,7 +43,8 @@ labels through `resource-logging-native-source-v2` after strict validation.
 These fixtures cover exact configured values and one bounded read or
 prescribed refusal. LogConfig and LogOptionMaxSize admission still require
 independently reviewed exact-profile evidence. The 32-invocation, eleven-owner
-sequence needs fresh four-lane qualification, measured fit and verified cleanup.
+sequence needs fresh qualification on both upstream profiles, measured fit and
+verified cleanup.
 
 ## Named capabilities source invocation 31
 
@@ -48,7 +56,7 @@ transitions; the three unmodified product artifacts establish exact configured
 retention and consistent namespace-local kernel state against measured defaults.
 The mandatory private reader recomputes the receipt. ADR 0062 adds the finite
 raw projection and leaves catalogue admission pending. Complete final-source review/gates and fresh exact-candidate
-four-lane whole 32 time/output fit and cleanup remain pending. Logging32 follows capabilities31/read under ADR 0050.
+time and output fit and cleanup on both 32-invocation profiles remain pending. Logging32 follows capabilities31/read under ADR 0050.
 
 ## Inner memory source invocation 30
 
@@ -61,8 +69,9 @@ parent release and the genuine final Engine flag. Private guest root `/` is vali
 hidden ancestors remain unobserved. Actual child 137 and supervisor-propagated
 parent 137 are distinct. [ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md)
 adds finite memory case dispositions to current raw evidence after strict validation;
-capability and catalogue admission remain unchanged. Complete final-source gates, independent review and fresh four-profile
-whole 32 execution/fit/cleanup remain pending. Capabilities31 source follows
+capability and catalogue admission remain unchanged. Complete final-source gates,
+independent review and fresh 32-invocation execution, fit and cleanup on both
+upstream profiles remain pending. Capabilities31 source follows
 under ADR 0049; logging32/read follows under ADR 0050.
 
 
@@ -100,8 +109,9 @@ connectivity, IPv6-network, application-acceptance or publication claim follows.
 This is the finite checkpoint for DockerLens #3, not a completed migration or a
 compatibility claim. DockerLens 0.1.0 supplies the foundation: bounded explicit
 read-only Unix-socket acquisition, pure typed inspection, and inert standalone
-planning/rendering for four exact reviewed historical profiles. The source and
-target contracts are separate. A captured effective `Config.*` value does not
+planning/rendering. The original 0.1.0 catalogue covered four profiles. Current
+reviewed target selection follows [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+The source and target contracts are separate. A captured effective `Config.*` value does not
 prove authored intent, and a target field is never inferred from it without a
 BoxFerry loss decision.
 
@@ -150,8 +160,8 @@ renderer branch exists.
 
 DockerLens #94 adds closed bind-relabel source interpretation and optional
 shared/private target intent under [ADR 0015](decisions/0015-bind-relabel-intent.md).
-ADR 0016 now admits only complete configured-retention groups on all four
-candidate profiles. Conditional schema-2 source/SELinux obligations remain
+At that checkpoint ADR 0016 admitted only complete configured-retention groups
+on all four candidate profiles. Conditional schema-2 source/SELinux obligations remain
 unchanged. Fresh final-candidate native proof and reviewed actual authored
 Nextcloud/Supabase BoxFerry bind consumers remain required; no source existence,
 host label, SELinux enforcement or full migration claim follows from admission.
@@ -177,7 +187,7 @@ The #49 candidate selects the complete label group from independently reviewed
 #70 source evidence for pre-merge consumer rehearsal only. [ADR 0012](decisions/0012-candidate-volume-label-admission.md)
 supersedes ADR 0010's sequencing clause, not its protected-value or inert-target
 contract. Production merge/main/release remain blocked on fresh exact-final-candidate
-four-lane native proof, independent review of all six actual authored fixture
+two-profile native proof, independent review of all six actual authored fixture
 volume-only mappings and consumer rehearsal, and complete gates. A volume-only
 rehearsal cannot establish six-application or full migration acceptance; wider
 #31/#343/#366 evidence remains open.
@@ -188,7 +198,7 @@ identity, labelled volumes, complete common port/health/network-attachment and
 configured-bind groups, adding only the complete external Internal false/true
 expectation group. All five historical cohorts remain byte-exact. Ready/merge,
 main admission and release still require fresh complete and exact-final-candidate
-fifteen-test four-lane native gates, fresh all six actual authored fixture
+32-invocation gates on both upstream profiles, fresh all six actual authored fixture
 volume-only consumer rehearsals, and fresh reviewed actual Nextcloud/Supabase
 bind and desired external-expectation consumers. No full application
 or migration acceptance is established; #31/#343/#366 remain open.
@@ -196,7 +206,7 @@ or migration acceptance is established; #31/#343/#366 remain open.
 | #30 target branch | Typed request contract | Remaining proof / owner |
 | --- | --- | --- |
 | Publication | `PortPublication` has exposed-only or ordered `HostBinding` values; each binding distinguishes omitted/explicit IPv4 or IPv6 `HostIp` and fixed/ephemeral `HostPort`. Duplicate or wildcard-overlapping fixed bindings fail before planning. | #31 must inspect resulting fixed/repeated/dynamic bindings, loopback isolation and IPv6 behavior per exact lane; #343 must retain authored address versus observed assigned port. |
-| Process and health | Command and entrypoint distinguish native omission, clear intent and exec. Command clear with inherited or cleared entrypoint fails intent validation; ADR 0037 selects only explicit exec entrypoint plus clear command for candidate rehearsal. Health test distinguishes exec, one shell string, disabled and inherited absence; timing retains omitted versus explicit start values. | Independently reviewed source run 40119803977 proves accepted Cmd `[]` under that guard, including the entrypoint-only control with intentionally identical process effect. The admission head still needs fresh complete/package/native26 and actual consumer gates. `EntrypointClear` remains withheld. The additional authored control compares a literal Engine `Entrypoint: []` request with omitted `Cmd` against the real renderer and requires the inherited image command to run as PID 1. Fresh exact four-lane proof and independent review remain due. #343 must not infer authored clear from effective source `Config.Cmd`. No empty-string workaround, generic API floor, or offline-only compatibility claim. |
+| Process and health | Command and entrypoint distinguish native omission, clear intent and exec. Command clear with inherited or cleared entrypoint fails intent validation; ADR 0037 selects only explicit exec entrypoint plus clear command for candidate rehearsal. Health test distinguishes exec, one shell string, disabled and inherited absence; timing retains omitted versus explicit start values. | Independently reviewed source run 40119803977 proves accepted Cmd `[]` under that guard, including the entrypoint-only control with intentionally identical process effect. The admission head still needs fresh complete/package/native gates and actual consumer gates. `EntrypointClear` remains withheld. The additional authored control compares a literal Engine `Entrypoint: []` request with omitted `Cmd` against the real renderer and requires the inherited image command to run as PID 1. Fresh proof on both upstream profiles and independent review remain due. #343 must not infer authored clear from effective source `Config.Cmd`. No empty-string workaround, generic API floor, or offline-only compatibility claim. |
 | Identity and runtime | Protected labels/user/workdir/hostname; typed tmpfs, read-only rootfs, init, stop settings, limits, devices, caps/security/sysctls/groups, DNS/extra hosts and logging render behind individual capabilities. | #31 checks resulting process, mount, resolver and security/resource behavior. #343 maps each neutral field or records actionable loss; a typed branch alone does not close the full application contract. |
 
 The existing source-to-target rows below remain the finite release blockers.
@@ -215,9 +225,8 @@ through a generic unsupported result.
 
 The required migration set is the six repository-owned application scenarios
 (Forgejo, Immich, Nextcloud, Observability, Paperless-ngx, and Supabase),
-plus a small four-lane standalone
-rehearsal. The BoxFerry fixture files are the scenario authority; this ledger
-records native prerequisites and ownership, not a duplicate of their manifests.
+plus both core modes and the rootful Forgejo and Nextcloud counterparts. The
+BoxFerry fixture files are the scenario authority; this ledger records native prerequisites and ownership, not a duplicate of their manifests.
 In particular, Supabase's loopback Kong publication and internal backend plus
 edge attachment, Forgejo's loopback ports and external network, Observability's
 structured host IP and read-only shared mount, and Nextcloud's explicit command
@@ -236,8 +245,8 @@ is only an intermediate native smoke.
 | Health | Decoder distinguishes `CMD`, `CMD-SHELL`, `NONE`, start period, and start interval. Target emits only exec `CMD` with interval/timeout/retries. | Typed shell and disabled forms plus start period, with version-boundary behavior and protected command bytes. Do not silently map `NONE` to an absent check. Native assertions must inspect and exercise each emitted form. | DockerLens #30; BoxFerry #343 |
 | Container runtime | Decoder has image, environment, user, working directory, hostname, labels, mounts, command, entrypoint, restart and effective/runtime port/network data. Target has image, env, fixed TCP/UDP ports, bind/named-volume mounts, exec command/entrypoint, exec health, restart. | Typed settings required by BoxFerry's neutral `Service`: identity, root filesystem mode, limits, security, mounts, name resolution, stop and logging settings listed below. Missing required core fields block a full standalone migration claim even when a lossy route diagnoses them. No generic JSON escape hatch; each admitted branch needs independent native behavior evidence. | DockerLens #30; BoxFerry #343 |
 | Graph and loss | Graph validates declared references, cycles, API floor and catalog facts; rendered output is inert newline-delimited POST descriptions. | Multi-network and external-reference dependency rules, per-setting capability decisions, explicit source evidence, protected values and actionable loss diagnostics. No executor, build context, Swarm service, Kubernetes, or Windows contract is added. | DockerLens #3 integrator; BoxFerry #343 |
-| Native conformance | Four historical records cover Debian 11 and upstream Engine 29, each rootful/rootless, for the 0.1.0 closed shapes only. | #31 adds independent request/result assertions for each new shape and boundary, then fresh complete and all four native lanes for the exact candidate. Only independently reviewed per-lane manifests may extend the catalog. A green offline test, old record, or one lane cannot promote new capability facts. | DockerLens #31 |
-| Consumer and application behavior | DockerLens does not depend on BoxFerry and does not start containers. | BoxFerry #343 owns neutral import/export, protected-value handling, structured loss policy, and route tests. #366 owns the bounded four-lane app rehearsal: the BoxFerry-owned isolated test harness applies generated create requests and separately starts the resulting test containers, seeds prerequisites, checks peer traffic and reacquisition, then grows to six apps as native shapes arrive. The product never executes output. | BoxFerry #343 and #366 |
+| Native conformance | Four historical records cover Debian 11 and upstream Engine 29, each rootful/rootless, for the 0.1.0 closed shapes only. | #31 adds independent request/result assertions for each new shape and boundary, then fresh complete checks and both active native lanes for the exact candidate. Only independently reviewed per-lane manifests may extend the catalog. A green offline test, old record, or one lane cannot promote new capability facts. | DockerLens #31 |
+| Consumer and application behavior | DockerLens does not depend on BoxFerry and does not start containers. | BoxFerry #343 owns neutral import/export, protected-value handling, structured loss policy and route tests. #366 owns six application rehearsals, both core modes and the rootful Forgejo and Nextcloud counterparts. Its isolated harness applies and starts test requests, checks peer traffic and reacquisition. | BoxFerry #343 and #366 |
 
 ## Required source-to-target decisions
 

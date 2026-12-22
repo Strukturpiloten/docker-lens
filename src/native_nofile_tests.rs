@@ -2463,6 +2463,7 @@ fn nofile_unknown_create_id_never_invokes_inner_cleanup() {
 #[test]
 #[ignore = "prepared source; requires exact isolated native lane and bound outer owner"]
 fn live_nofile_limits_and_effects_match_engine() {
+    crate::native_profile::require_current();
     let outer_backend = source_outer_backend();
     let started = Instant::now();
     let target = ProofTarget::new_for("NATIVE_NOFILE_PROOF_PATH", FILENAME);

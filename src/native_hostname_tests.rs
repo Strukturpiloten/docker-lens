@@ -712,6 +712,7 @@ fn combined_cleanup_room(backend: SourceOuterBackend, calls: usize, bytes: usize
 #[test]
 #[ignore = "requires the isolated native Engine harness"]
 fn live_hostname_matches_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new_for("NATIVE_HOSTNAME_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(
         "NATIVE_HOSTNAME_CANDIDATE_SHA",

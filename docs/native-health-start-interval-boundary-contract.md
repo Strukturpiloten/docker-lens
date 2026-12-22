@@ -1,5 +1,10 @@
 # Health-start-interval omission/zero representation contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 Recovered for the first bounded #31 stage from committed `f73fd928...` and the
 preserved historical `cead64a...`/`f406cb22...` source. The current safety base,
 pins and experimental non-acceptance remain intact. This is the twentieth call
@@ -81,6 +86,6 @@ native-image grouping and disabled automerge. Historical oracle references above
 are intentionally outside the automatic operational update stream.
 
 Source/inert controls do not prove native qualification. Complete final-edit
-gates, fresh exact-candidate twenty-one-test four-lane execution, independent review
+gates, fresh exact-candidate 32-invocation execution on both upstream profiles, independent review
 and required BoxFerry consumer rehearsals remain mandatory. This representation
 probe does not close #114/#39/#31/#3 or BoxFerry #343/#366 and requests no release.

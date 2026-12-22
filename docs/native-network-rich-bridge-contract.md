@@ -1,5 +1,10 @@
 # Finite rich-bridge and authored endpoint source proof
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 Canonical call 6 keeps the original rich-network assertions and the legacy
 22-marker file. It also checks a separate owned, finite rich-bridge control
 under the same attachment owner and call-6 cutoff. Call 7 still consumes the
@@ -127,5 +132,5 @@ simultaneous secondary reconnect and the two-family primary reservation and
 allocation result in each role. The raw v1 projection still describes the
 original internal cases. Capability maps, the catalogue and historical evidence
 are unchanged. Exact-candidate behavior, timing, bytes and verified cleanup
-remain due for all four lanes. Native exhaustion behavior, NAT and default host
+remain due for both active upstream lanes. Native exhaustion behavior, NAT and default host
 publication remain outside this proof.

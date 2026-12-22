@@ -577,18 +577,13 @@ class RootFactoryTests(unittest.TestCase):
         script = (root / "scripts/native-conformance.sh").read_text()
         ceiling = (root / "src/acquisition.rs").read_text()
         self.assertIn("const MAX_KNOWN_API_MINOR: u16 = 49;", ceiling)
-        self.assertEqual(set(s.LANES), {"debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"})
+        self.assertEqual(set(s.LANES), {"upstream-rootful", "upstream-rootless"})
         for lane, (uid, executable, engine, api) in s.LANES.items():
             self.assertIn(lane + ") image=", script)
             self.assertEqual(uid, 1000 if lane.endswith("rootless") else 0)
-            if lane.startswith("debian11"):
-                self.assertEqual((executable, engine, api), (("usr", "sbin", "dockerd"), profiles["debian_engine"],
-                    profiles["debian_acquisition_rendering_and_advertised_api"]))
-                self.assertIn("DEBIAN_DOCKER_PACKAGE='" + profiles["debian_package"] + "'", script)
-            else:
-                self.assertEqual((executable, engine, api), (("usr", "local", "bin", "dockerd"),
-                                                           profiles["upstream_engine"], profiles["upstream_acquisition_api"]))
-                self.assertIn(":v" + engine + "@sha256:", script)
+            self.assertEqual((executable, engine, api), (("usr", "local", "bin", "dockerd"),
+                                                       profiles["upstream_engine"], profiles["upstream_acquisition_api"]))
+            self.assertIn(":v" + engine + "@sha256:", script)
 
     def run_factory(self, operation, *, rootful=False, before_capture=None):
         from test_native_pids_locator import LocatorTests

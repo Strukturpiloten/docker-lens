@@ -1017,7 +1017,7 @@ class ReviewedCatalogTests(unittest.TestCase):
                 with self.subTest(lane=lane, fault=fault), self.assertRaises(ValueError):
                     bind_cohorts(reviewed, native, COHORTS)
 
-    def test_rust_record_tuples_pair_exact_lane_digest_and_file(self) -> None:
+    def test_historical_rust_records_pair_exact_lane_digest_and_file(self) -> None:
         source = (ROOT / "src/reviewed_catalog.rs").read_text(encoding="utf-8")
         section = source.split("const RECORDS:", 1)[1].split("pub(crate) fn records", 1)[0]
         tuples = list(RECORD_TUPLE.finditer(section))
@@ -1033,6 +1033,19 @@ class ReviewedCatalogTests(unittest.TestCase):
             self.assertEqual(match["digest"], reviewed[lane])
             self.assertEqual(match["path_digest"], reviewed[lane])
             self.assertEqual(match["digest"], COMMAND_CLEAR_REVIEWED[lane])
+
+    def test_active_catalogue_requires_only_the_exact_upstream_pair(self) -> None:
+        source = (ROOT / "src/reviewed_catalog.rs").read_text(encoding="utf-8")
+        lanes = source.split("const ACTIVE_LANES:", 1)[1].split("];", 1)[0]
+        self.assertEqual(re.findall(r"NativeEvidenceLane::(\w+)", lanes),
+                         ["UpstreamRootful", "UpstreamRootless"])
+        active = source.split("pub(crate) fn records()", 1)[1].split("#[cfg(test)]", 1)[0]
+        self.assertIn("ACTIVE_LANES", active)
+        self.assertIn('expect("missing active profile record")', active)
+        self.assertIn('"duplicate active profile records"', active)
+        self.assertNotIn("historical_records()", active)
+        self.assertIn("from_records(crate::reviewed_catalog::records())",
+                      (ROOT / "src/version.rs").read_text(encoding="utf-8"))
 
     def test_four_records_bind_exact_manifest_bytes_and_shapes(self) -> None:
         native_records = hashed_json("native")
@@ -1132,7 +1145,7 @@ class ReviewedCatalogTests(unittest.TestCase):
                 self.assertEqual(len(manifest["network_probes"]), 22)
                 self.assertEqual(len(manifest["volume_probes"]), 6)
 
-    def test_compiled_candidate_has_exact_per_lane_complete_groups(self) -> None:
+    def test_sealed_cohort_has_exact_per_lane_complete_groups(self) -> None:
         source = (ROOT / "src/reviewed_catalog.rs").read_text(encoding="utf-8")
         self.assertIn(f'const SOURCE_CANDIDATE: &str = "{COMMAND_CLEAR_CANDIDATE}";', source)
         self.assertIn(f'"{COMMAND_CLEAR_RUN}";', source)

@@ -642,7 +642,7 @@ fn observed_context_rejects_missing_changed_identity_ranges_and_unbounded_versio
 
 #[test]
 fn offline_context_checks_observable_projection_without_claiming_build_authentication() {
-    for record in crate::reviewed_catalog::records()
+    for record in crate::reviewed_catalog::historical_records()
         .into_iter()
         .filter(|record| record.profile.mode() == DaemonMode::Rootless)
     {
@@ -717,7 +717,7 @@ fn catalogue_with_test_pids(mut record: TargetCapabilityRecord) -> TargetCapabil
 
 #[test]
 fn offline_pids_profile_selects_only_measured_count_or_authored_unlimited() {
-    for record in crate::reviewed_catalog::records() {
+    for record in crate::reviewed_catalog::historical_records() {
         let is_rootless = record.profile.mode() == DaemonMode::Rootless;
         let profile = record.profile.clone();
         let pids_error = crate::target::PlanningError::MissingCapability {

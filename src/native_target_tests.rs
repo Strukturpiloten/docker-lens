@@ -27,8 +27,8 @@ use crate::target::{
 };
 use crate::version::{
     ApiVersion, Capability, CapabilityFact, CapabilityScope, CapabilityState, DaemonMode,
-    DebianPackageRevision, EngineBuild, FactProvenance, TargetCapabilities,
-    TargetCapabilityCatalog, TargetProfileIdentity, ValidatedCapabilities,
+    EngineBuild, FactProvenance, TargetCapabilities, TargetCapabilityCatalog,
+    TargetProfileIdentity, ValidatedCapabilities,
 };
 use serde_json::{Value, json};
 
@@ -1661,6 +1661,7 @@ fn rendered_retirement_requires_exact_healthy_ownership_and_verifies_absence() {
 #[test]
 #[ignore = "requires isolated rootful/rootless inner Engine and exact test-only resources"]
 fn live_target_render_matches_engine() {
+    crate::native_profile::require_current();
     let socket = PathBuf::from(required("NATIVE_ENGINE_SOCKET"));
     let source_id = required("NATIVE_CONTAINER_ID");
     let api_version = required("NATIVE_API_VERSION");
@@ -2076,17 +2077,6 @@ fn live_target_render_matches_engine() {
     planner
         .plan(&intent, &observed)
         .expect("probed shapes plan in observed scope");
-    let build = match required("NATIVE_LANE").as_str() {
-        "debian11-rootful" | "debian11-rootless" => EngineBuild::DebianPackage(
-            DebianPackageRevision::new(required("NATIVE_DOCKER_PACKAGE"))
-                .expect("native Debian package revision"),
-        ),
-        "upstream-rootful" | "upstream-rootless" => {
-            assert!(required("NATIVE_DOCKER_PACKAGE").is_empty());
-            EngineBuild::Upstream
-        }
-        _ => panic!("unrecognized native lane"),
-    };
     let (api_major, api_minor) = api_version
         .split_once('.')
         .expect("native advertised API version");
@@ -2095,7 +2085,7 @@ fn live_target_render_matches_engine() {
         api_minor.parse().expect("native API minor"),
     );
     let identity = TargetProfileIdentity::new(
-        build,
+        EngineBuild::Upstream,
         facts.release.clone().expect("observed Engine release"),
         rendering_api,
         acquisition_api,

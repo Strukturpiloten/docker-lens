@@ -16,8 +16,8 @@ class LifecycleEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
     rerun = external.ExternalNetworkEvidenceTests.rerun
 
-    def test_four_lanes_publish_exact_closed_source_groups(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+    def test_both_upstream_lanes_publish_exact_closed_source_groups(self):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -63,26 +63,8 @@ class LifecycleEvidenceTests(unittest.TestCase):
             self.assertEqual(family["then"]["properties"][key], {"not": {"required": ["HealthStartInterval"]}})
             self.assertEqual(family["else"]["properties"][key], {"required": ["HealthStartInterval"]})
 
-    def test_debian_effective_marker_refuses_instead_of_granting_or_silently_discarding_it(self):
-        result, path = self.emit("debian11-rootful")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        proof = path.parent.parent / "lifecycle-v1.json"
-        # This is a valid effective fixture from the private reader's point of
-        # view when supplied the same Debian lane. The raw projection requires
-        # the independently prescribed negative alongside both other readers.
-        value = json.loads(proof.read_text())
-        effective = legacy.lifecycle_fixture("debian11-rootful", negative=False, control_age=8)
-        value["health_start_interval"] = effective["health_start_interval"]
-        for record in value["health_start_interval"]["containers"]:
-            record["image"] = value["context"]["fixture_image"]
-        self.assertEqual(reader.validate_lifecycle_proof(value, value["context"]),
-                         ("stop_timeout_effective", "health_start_interval_effective"))
-        proof.write_text(json.dumps(value))
-        path.unlink()
-        self.rerun(result, path)
-
     def test_missing_proof_refuses_every_lane(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane, lifecycle_missing=True)
                 self.assertNotEqual(result.returncode, 0)

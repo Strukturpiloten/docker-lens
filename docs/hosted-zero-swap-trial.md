@@ -1,6 +1,10 @@
 # Hosted zero-swap boot trial
 
-Run **Hosted zero-swap boot trial** manually on protected DockerLens `main`.
+This Debian-fixture trial is retired from active automation under
+[ADR 0070](decisions/0070-upstream-profile-qualification.md). The following
+operating description and evidence are retained as history.
+
+The trial was a manual dispatch from protected DockerLens `main`.
 The workflow has no inputs. It checks out its exact workflow SHA with
 read-only contents permission and without persisting credentials. It is a
 separate infrastructure trial on the standard x64 `ubuntu-26.04` runner, whose
@@ -62,7 +66,7 @@ An unverified cleanup keeps the trial incomplete. The attempt never edits the de
 policy. Direct KVM success does not select this launcher.
 
 The fixed cloud-image release and tool versions are in
-[scripts/hosted-zero-swap-pins.json](../scripts/hosted-zero-swap-pins.json).
+[scripts/hosted-zero-swap-pins.json](https://github.com/Strukturpiloten/docker-lens/blob/769757351a5bb043853198f1e40f2d0d7714c140/scripts/hosted-zero-swap-pins.json).
 The collector verifies Ubuntu's signed checksum file against the pinned
 cloud-image signing fingerprint, checks the exact image row, hashes the image
 bytes, and checks that QEMU recognizes a standalone QCOW2 image. A fresh 8 GiB
@@ -148,7 +152,7 @@ In particular, a held/broken message does not prove a package hold. Guards,
 successful operations and unrelated failures do not produce these fields.
 
 After a native plan failure only, the trusted host-only
-[package helper](../scripts/hosted_zero_swap_packages.py) may make one
+[package helper](https://github.com/Strukturpiloten/docker-lens/blob/769757351a5bb043853198f1e40f2d0d7714c140/scripts/hosted_zero_swap_packages.py) may make one
 unprivileged, read-only `apt-cache policy` query for the five pinned host names
 using the same private lists and configuration. The optional
 `host_package_policy` maps those fixed names to `installed` values
@@ -178,6 +182,6 @@ or missing result leaves the trial incomplete. GitHub may forcibly stop a
 canceled job before artifact upload. No raw stdout/stderr, inventories,
 credentials, filesystem content or VM disks enter the artifact.
 
-A completed trial establishes the observed hosted boot and container
-prerequisite. The exact candidate still needs all four native lanes and their
-independent readers before compatibility can be claimed.
+A completed trial established the observed hosted boot and container
+prerequisite. At that historical checkpoint, exact-candidate qualification
+required all four native lanes and their independent readers.

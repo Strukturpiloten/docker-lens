@@ -686,6 +686,7 @@ fn logging_pending_cleanup_and_final_reads_use_checked_original_capacity() {
 #[test]
 #[ignore = "requires exact isolated native lane"]
 fn live_logging_matches_engine() {
+    crate::native_profile::require_current();
     let backend = source_outer_backend();
     let started = Instant::now();
     let target = ProofTarget::new_for("NATIVE_LOGGING_PROOF_PATH", FILENAME);

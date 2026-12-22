@@ -56,8 +56,9 @@ The planner and proposal do not select evidence.
 ## Upstream rootless paired refusal
 
 The unchanged CLI and independently authored rendered request are both
-required. On Engine 29.8.1, rendering API 1.56, acquisition API 1.49 and daemon
-UID 1000 in the upstream rootless lane, the CLI must exit 1 and name the held
+required. For the paired-refusal outcome only, on upstream rootless Engine
+29.8.1 with rendering API 1.56, acquisition API 1.49 and daemon UID 1000,
+the CLI must exit 1 and name the held
 ID in its START error trailer. The rendered empty START POST must return HTTP
 400 and the full single-message Engine JSON body over a successful transport.
 Each error must establish the pinned runc device-node bind of the renamed
@@ -69,8 +70,8 @@ Individual errors and matching inspect digests stay within private custody.
 Both positive reads and both independently measured refusals are distinct
 completed outcomes. A mixed pair, generic START/output failure, unmatched
 transport or inspect, and unverified cleanup fail. A successful role performs
-the same held-descriptor live read before deciding the pair outcome. Both
-rootful lanes and Debian rootless require the positive reads.
+the same held-descriptor live read before deciding the pair outcome. The
+upstream rootful lane requires both positive reads.
 
 ## Liability, custody and fixed accounting
 
@@ -85,16 +86,16 @@ No counters, deadline or cleanup reserve are reset.
 
 | Component | Ordinary calls | Captured-output allowance |
 | --- | --- | --- |
-| Bound outer, context and borrowed image | 8 upstream / 9 Debian, plus selected Docker backend extra 1 | Existing shared bounded captures; actual charges retained |
+| Bound outer, context and borrowed image | 8 upstream, plus selected Docker backend extra 1 | Existing shared bounded captures; actual charges retained |
 | Oracle control | 8: fresh name, create, bound name, configured-before, start, running, exec/read, running-after | Five inspect captures at 65550+8192; three successful CLI create/start/read outputs at most 1024+8192 each |
 | Rendered control | The same 8 calls | Five inspect captures and API create at 65550+8192; empty API start and exec/read at most 1024+8192 each |
 | Final daemon health | 1 | 65550+8192 |
 | Final borrowed image and outer reads | 2 plus selected Docker backend extra 1 | 2*(65550+8192), plus Docker extra 65536 |
 | Terminal cleanup | Separate 18 = 2*(5+2*2) | At most 18*(8192+2048) = 184320 |
 
-Ordinary totals are 27/28 calls for Podman upstream/Debian and 29/30 for Docker
-upstream/Debian on the positive route. The paired upstream refusal uses six
-calls per role and four fewer ordinary calls. Its rendered START error body
+Ordinary totals are 27 calls for Podman and 29 for Docker on the active
+upstream positive route. The historical Debian totals were 28 and 30. The
+paired upstream refusal uses six calls per role and four fewer ordinary calls. Its rendered START error body
 is bounded to 8192 bytes. Existing snapshot code alone charges the selected
 backend. Its two 65536-byte extras remain in actual ordinary accounting.
 Before mutation a checked guard reserves the pending positive and refusal work
@@ -132,20 +133,23 @@ emitter repeats device custody/context/semantic validation and accepts only the
 exact typed three-key unadmitted reader result before any raw output. The
 current raw manifest then includes the fixed `device_mapping_source` disposition
 for either the owned read or the profiled paired refusal. The positive
-`device-mapping-v1` shape is preserved for historical evidence. The refusal
+`device-mapping-v1` shape remains valid for current positive reads and
+historical evidence. The refusal
 uses the `device-mapping-refusal-v1` contract within the same private file
 and emits only `paired_renamed_device_bind_enoent` as its outcome. Neither raw
 label grants capability or catalogue admission. The 0.2.0 scope and future
 work are recorded in [issue #344](https://github.com/Strukturpiloten/docker-lens/issues/344).
 
-Independent synthetic controls cover all four lanes and both selected backends,
+Independent synthetic controls cover the active upstream profiles and both selected backends,
 rebound hashes, false configuration/role/device/rdev/read/process/context,
 private-file and directory replacement, malformed/oversized custody, timeout and
 cancellation dispositions, exact counters, cleanup uncertainty, selection,
 original deadline and strict invocation/reader order. These are offline source
 checks, not genuine device reads. Final-source complete gates, independent review
-and fresh exact-candidate Debian11 API1.41 and upstream API1.56 rootful/rootless
-whole 32-call runs with actual reads and verified cleanup remain required.
+and fresh exact-candidate upstream Engine 29.8.1 rootful and rootless
+32-invocation runs remain required, with both held reads on upstream rootful
+and either both held reads or the exact bound paired ENOENT on upstream
+rootless, followed by verified cleanup.
 Memory proof source now follows under ADR 0048, with native qualification still
 pending. Named capability source is appended under ADR 0049; logging32/read follows under ADR 0050. This device
 slice closes none of those obligations. Catalogue admission, historical 57-shape preservation,

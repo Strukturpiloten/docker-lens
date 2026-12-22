@@ -271,8 +271,6 @@ SLOT_LABEL = "io.dockerlens.native-pids-slot"
 # applying these image UID coordinates in the reader namespace. No observed
 # peer chooses an expectation. See pids-exact-daemon-expectations-r1.md.
 LANES = {
-    "debian11-rootful": (0, ("usr", "sbin", "dockerd"), "20.10.5+dfsg1", "1.41"),
-    "debian11-rootless": (1000, ("usr", "sbin", "dockerd"), "20.10.5+dfsg1", "1.41"),
     "upstream-rootful": (0, ("usr", "local", "bin", "dockerd"), "29.8.1", "1.49"),
     "upstream-rootless": (1000, ("usr", "local", "bin", "dockerd"), "29.8.1", "1.49"),
 }

@@ -1,5 +1,10 @@
 # Named capabilities native source contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 [ADR 0049](decisions/0049-named-capabilities-native-source-proof.md) appends
 capabilities31 after the unchanged thirty invocations and their immediate readers.
 There are eleven delegated cleanup owners. PIDs27/read → nofile28/read → device29/read
@@ -38,8 +43,9 @@ phases allocate up to 112 seconds for Work, 46 for terminal cleanup and 22 for f
 terminal charges. One deadline applies and an earlier inherited deadline wins.
 Ordinary elapsed is total elapsed minus that same terminal interval, counted
 once. Original limits remain 134 seconds ordinary, 46 cleanup and 180 overall.
-The final allocation differs from the earlier post-cleanup ordinary launch limit and tightens pre-cleanup time. Actual fit and fresh exact-candidate
-four-profile qualification remain pending.
+The final allocation differs from the earlier post-cleanup ordinary launch limit
+and tightens pre-cleanup time. Actual fit and fresh exact-candidate qualification
+on both upstream profiles remain pending.
 
 ## Historical v1 contract
 

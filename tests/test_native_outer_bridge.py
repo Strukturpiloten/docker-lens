@@ -121,7 +121,7 @@ exec {sys.executable} "$@"
         python.chmod(0o700)
 
         for engine, lane, family, network, namespace in (
-            ("podman", "debian11-rootless", "docker-debian-11-conformance-rootless", "podman", "CgroupMode"),
+            ("podman", "upstream-rootless", "docker-29-8-1-conformance-rootless", "podman", "CgroupMode"),
             ("docker", "upstream-rootless", "docker-29-8-1-conformance-rootless", "bridge", "CgroupnsMode"),
         ):
             with self.subTest(engine=engine, lane=lane):
@@ -195,13 +195,13 @@ exec {sys.executable} "$@"
                 self.assertEqual((launch.returncode, launch.stdout), (0, (ID + "\n").encode()), launch.stderr)
                 self.assertEqual(data_trace.read_text().splitlines(), ["prepare-data", "check-data"])
                 argv = next(call for call in self.calls() if "--cidfile" in call)
-                suffix = ":nocopy,suid,dev" if engine == "podman" else ""
+                suffix = ":nocopy" if engine == "podman" else ""
                 self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--volume"],
                                  [f"{volume}:{target}{suffix}", f"{socket}:/boxferry-core"])
                 for flag in ("--user=0:0", "--cgroupns=private", "--stop-signal=SIGRTMIN+3"):
                     self.assertIn(flag, argv)
                 self.assertEqual("--systemd=always" in argv, engine == "podman")
-                self.assertEqual("--oom-score-adj=0" in argv, lane == "debian11-rootless")
+                self.assertNotIn("--oom-score-adj=0", argv)
                 self.assertNotIn("--memory-swap=4g", argv)
                 self.assertEqual(argv[-3], next(arg for arg in argv if "exec /usr/local/bin/start-conformance-systemd" in arg))
                 self.assertEqual(argv[-2:], ["boxferry-systemd", lane])

@@ -501,6 +501,7 @@ fn tmpfs_capabilities(scope: Option<CapabilityScope>) -> Vec<CapabilityFact> {
 #[test]
 #[ignore = "requires independently integrated exact-profile authenticated native harness"]
 fn live_tmpfs_effects_match_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new_for("NATIVE_TMPFS_EFFECT_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(
         "NATIVE_TMPFS_EFFECT_CANDIDATE_SHA",

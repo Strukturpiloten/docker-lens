@@ -5349,10 +5349,10 @@ fn pids_controller_cleanup_rejects_a_post_ack_stream_byte() {
     assert!(!controller.finished);
     assert_eq!(run.calls.get(), 79);
 }
-
 #[test]
 #[ignore = "requires exact disposable native harness"]
 fn live_pids_limits_and_effects_match_engine() {
+    crate::native_profile::require_current();
     eprintln!("DOCKERLENS_NATIVE_CHECK: pids_context");
     let mut producer =
         NativeProducer::new().unwrap_or_else(|error| pids_constructor_refused(error));

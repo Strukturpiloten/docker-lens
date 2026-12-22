@@ -625,6 +625,7 @@ fn device_pair_keeps_success_and_refusal_separate() {
 #[test]
 #[ignore = "requires exact isolated native lane and bound outer owner"]
 fn live_device_mapping_matches_engine() {
+    crate::native_profile::require_current();
     let backend = source_outer_backend();
     let started = Instant::now();
     let target = ProofTarget::new_for("NATIVE_DEVICE_MAPPING_PROOF_PATH", FILENAME);

@@ -16,7 +16,7 @@ from unittest.mock import patch
 import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
 import test_native_nofile_wiring as previous
-from test_native_logging_proof import LANES, inverted_clock_fixture, rebind
+from test_native_logging_proof import inverted_clock_fixture, rebind
 from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,7 +124,7 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
             value.update(raw="permission denied\n", frame="permission denied\n\nDOCKERLENS_LOG_EXIT:1\n")
             rebind(proof)
 
-        cases = ((lane, backend, malformed) for lane in LANES for backend in ("podman", "docker")
+        cases = ((lane, backend, malformed) for lane in ("upstream-rootful", "upstream-rootless") for backend in ("podman", "docker")
                  for malformed in (False, True))
         with ordered_case_calls(self, cases, lambda case: self.tail(
                 case[0], case[1], logging_mutate=corrupt if case[2] else None)) as results:
@@ -153,7 +153,7 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
                               capture_output=True, text=True, timeout=10, check=False)
 
     def test_existing_emitter_revalidates_private_proof_without_public_admission(self):
-        for lane in LANES:
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for backend in ("podman", "docker"):
                 result, path = self.emit(lane, outer_backend=backend)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -189,30 +189,35 @@ else:sys.stdout.buffer.write(open(os.environ["OUTPUT"],"rb").read());sys.exit(in
 
     def test_emitter_rechecks_the_private_clock_without_publishing_it(self):
         for backend in ("podman", "docker"):
-            result, path = self.emit("debian11-rootful", outer_backend=backend)
+            result, path = self.emit("upstream-rootful", outer_backend=backend)
             self.assertEqual(result.returncode, 0, result.stderr)
             original = path.read_bytes()
-            clock = inverted_clock_fixture(outer_backend=backend)
             leaf = path.parent.parent / "logging-v2.json"
-            proof = json.loads(leaf.read_bytes())
-            for existing, reversed_slot in zip(proof["containers"], clock["containers"]):
-                state = existing.get("after", existing)
-                replacement = reversed_slot.get("after", reversed_slot)
-                for key in ("started_at", "finished_at"):
-                    state[key] = replacement[key]
-            proof["start_ms"] = clock["start_ms"]
-            leaf.write_text(json.dumps(proof, separators=(",", ":")))
+            original_proof = leaf.read_bytes()
+            proof = json.loads(original_proof)
+            clock = inverted_clock_fixture(outer_backend=backend)
+            with_windows = {**proof, "start_ms": clock["start_ms"]}
+            inverted = deepcopy(proof)
+            state = inverted["containers"][0]["after"]
+            state["started_at"], state["finished_at"] = state["finished_at"], state["started_at"]
             path.unlink()
-            passed = self.rerun(result, "debian11-rootful", backend)
+            for altered in (with_windows, inverted):
+                leaf.write_text(json.dumps(altered, separators=(",", ":")))
+                refused = self.rerun(result, "upstream-rootful", backend)
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                 (1, "", "native evidence rejected\n"))
+                self.assertFalse(path.exists())
+
+            leaf.write_bytes(original_proof)
+            passed = self.rerun(result, "upstream-rootful", backend)
             self.assertEqual(passed.returncode, 0, passed.stderr)
             self.assertEqual(path.read_bytes(), original)
-            proof.pop("start_ms")
-            leaf.write_text(json.dumps(proof, separators=(",", ":")))
-            path.unlink()
-            refused = self.rerun(result, "debian11-rootful", backend)
-            self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+            self.assertNotIn(b'"start_ms"', original)
+
+            retired, retired_path = self.emit("debian11-rootful", outer_backend=backend)
+            self.assertEqual((retired.returncode, retired.stdout, retired.stderr),
                              (1, "", "native evidence rejected\n"))
-            self.assertFalse(path.exists())
+            self.assertFalse(retired_path.exists())
 
     def test_emitter_independently_rejects_wrong_typed_reader_results_before_output(self):
         spec = importlib.util.spec_from_file_location("logging_emitter_control", ROOT / "scripts/native-evidence.py")

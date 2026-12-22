@@ -6239,6 +6239,7 @@ fn invalid_network_topologies_fail_before_native_requests() {
 #[test]
 #[ignore = "requires isolated rootful/rootless inner Engine and test-only network resources"]
 fn live_network_render_matches_engine() {
+    crate::native_profile::require_current();
     let run_id = run_id();
     let api_version = required("NATIVE_API_VERSION");
     let image = required("NATIVE_FIXTURE_IMAGE");
@@ -7456,6 +7457,7 @@ fn assert_single_homed_running(
 #[test]
 #[ignore = "requires isolated rootful/rootless inner Engine and task-owned external endpoint"]
 fn live_internal_network_blocks_external_egress() {
+    crate::native_profile::require_current();
     let run_id = run_id();
     let api_version = required("NATIVE_API_VERSION");
     let image = required("NATIVE_FIXTURE_IMAGE");

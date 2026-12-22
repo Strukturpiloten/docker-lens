@@ -1,9 +1,14 @@
 # Inner memory native source contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 [ADR 0048](decisions/0048-inner-memory-native-source-proof.md) appends memory30
 only after the unchanged original 29, including PIDs27/read, nofile28/read and
 device29/read. Nine delegated owners retain the existing lane EXIT cleanup.
-This is a private, non-admitting source proof. Fresh complete and four-profile
+This is a private, non-admitting source proof. Fresh complete and two-profile
 native qualification remain required; no actual memory run is claimed here.
 
 ## Independent intent and controlled effect
@@ -235,10 +240,15 @@ state require the existing verified outer teardown path; known terminal objects
 are removed with ownership checks and two ID/name absence rounds. The borrowed
 image never becomes owned or removed and both final snapshots must agree.
 
+Only the upstream 32 MiB fixture case in [issue #312](https://github.com/Strukturpiloten/docker-lens/issues/312)
+is deferred. Selector 30 still requires independent CLI and rendered omission,
+finite 64 MiB and zero controls, including the supervised 64 MiB OOM proof and
+reader. PIDs coverage and verified cleanup remain mandatory.
+
 Focused component, semantic, actual-shell/fake-dd, custody, privacy, counter,
 barrier, context and strict-roster controls are source evidence only. Fresh complete
-checks, independent review and real Debian11/API1.41 and upstream/API1.56
-rootful/rootless whole 30 runs must establish genuine outcomes and cleanup.
+checks, independent review and real upstream/API1.56 rootful and rootless
+whole 32-invocation runs must establish genuine outcomes and cleanup.
 Named capability add/drop, logging, catalogue admission, BoxFerry application
 acceptance and publication remain separate open obligations.
 

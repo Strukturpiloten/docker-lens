@@ -9,6 +9,10 @@ if [[ $# != 2 || ! $1 =~ ^[a-z_]+$ || ! $2 =~ ^[a-z_]+$ ]]; then
 fi
 target=$1
 test_name=$2
+if [[ -n ${NATIVE_LANE:-} && ${NATIVE_LANE:-} != upstream-rootful && ${NATIVE_LANE:-} != upstream-rootless ]]; then
+  echo 'unsupported native lane' >&2
+  exit 2
+fi
 if [[ $target == native_logging && $test_name != live_logging_matches_engine ]]; then
   echo "unsupported required native logging test" >&2
   exit 2
@@ -88,7 +92,6 @@ exact_supplementary=0
 exact_kernel_start=0
 exact_hostname=0
 exact_network_rich=0
-exact_health_context=0
 capture_directory=
 if [[ $target == native_hostname && $test_name == live_hostname_matches_engine ]]; then
   exact_hostname=1
@@ -105,10 +108,6 @@ fi
 if [[ $target == native_network && $test_name == live_network_render_matches_engine ]]; then
   exact_network_rich=1
 fi
-if [[ $target == native_health_metadata && $test_name == live_health_metadata_matches_engine &&
-      ${NATIVE_LANE:-} == debian11-rootless ]]; then
-  exact_health_context=1
-fi
 if [[ $target == native_device_mapping ]]; then exact_device_mapping=1; fi
 if [[ $target == native_pids && $test_name == live_pids_limits_and_effects_match_engine ]]; then
   exact_pids=1
@@ -116,7 +115,7 @@ fi
 if [[ $target == native_nofile ]]; then exact_nofile=1; fi
 if [[ $target == native_supplementary_groups ]]; then exact_supplementary=1; fi
 if [[ $target == native_kernel_settings && $test_name == live_kernel_settings_match_engine ]]; then exact_kernel_start=1; fi
-if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging || exact_command_clear || exact_hostname || exact_network_rich || exact_shm_size || exact_supplementary || exact_kernel_start || exact_health_context )) ||
+if (( exact_pids || exact_nofile || exact_device_mapping || exact_memory || exact_capabilities || exact_logging || exact_command_clear || exact_hostname || exact_network_rich || exact_shm_size || exact_supplementary || exact_kernel_start )) ||
    [[ $target == native_target && $test_name == live_target_render_matches_engine ]]; then
   capture_directory=$(mktemp -d 2>/dev/null) || {
     echo "required native test private capture unavailable" >&2
@@ -194,142 +193,6 @@ try:
 except (OSError, ValueError):
     sys.exit(1)
 ' "$1" 2>/dev/null
-}
-
-project_shm_refusal() {
-  local guard
-  # This is the existing Debian rootless fixture identity, used only to scope
-  # projection. The harness still owns runtime selection and admission.
-  local outer='ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless:v1.0.0@sha256:465a5e81602743dd02e764c056d275ab98239c99daac00c9f6b1c2f727b2a9e4'
-  local fixture='docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e'
-  local start='DOCKERLENS_NATIVE_SHM_START: case=one_mib_plus_byte role=rendered status=500 reason=unknown'
-  [[ ${NATIVE_LANE:-} == debian11-rootless && ${NATIVE_DAEMON_MODE:-} == rootless &&
-    ${NATIVE_API_VERSION:-} == 1.41 && ( ${NATIVE_ENGINE_VERSION:-} == 20.10.5 || ${NATIVE_ENGINE_VERSION:-} == 20.10.5+dfsg1 ) &&
-    ${NATIVE_OUTER_IMAGE:-} == "$outer" && ${NATIVE_FIXTURE_IMAGE:-} == "$fixture" &&
-    ${NATIVE_DOCKER_PACKAGE:-} == 20.10.5+dfsg1-1+deb11u2 &&
-    ${NATIVE_LIFECYCLE_CLEANUP_OWNER:-} == native_conformance_outer_v1 &&
-    $shm_start == "$start" ]] || return 0
-  guard=$(LC_ALL=C awk '
-    /^    assert!\(status == 204, "shm START requires HTTP 204"\);$/ { hits++; line=NR }
-    END { if (hits == 1) print line }
-  ' "$script_dir/../src/native_shm_size_tests.rs" 2>/dev/null) || return 0
-  [[ -n $guard && $panic_site == "DOCKERLENS_NATIVE_PANIC: source=native_shm_size_tests line=$guard column=5" ]] || return 0
-  LC_ALL=C awk -v selected="$selected" -v start="$start" -v guard="$guard" '
-    BEGIN {
-      state="preamble"
-      prefix="test " selected " ... "
-      context="DOCKERLENS_NATIVE_CHECK: shm_size_context"
-      uncertain="DOCKERLENS_NATIVE_CHECK: lifecycle_cleanup_unverified"
-      handoff="DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_v1 scope=outer_container_and_data_volume state=required"
-      start_family="DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL"
-      cleanup_family="DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL"
-      footer=": test failed, to rerun pass `--lib`"
-      escape=sprintf("%c", 27)
-      panic="^thread \047" selected "\047( \\([0-9]{1,10}\\))? panicked at src/native_shm_size_tests\\.rs:" guard ":5:$"
-    }
-    function refuse() { invalid=1; exit }
-    index($0, start_family) {
-      start_seen++
-      if (state == "body" && seed && !started && length($0) <= 128 &&
-          ($0 ~ /^DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=(oversized|empty|invalid_json|invalid_shape|strict_refusal|blank_message|message_layout|other_text) report=unrecognised$/ ||
-           $0 == start_family ": envelope=message_layout report=shim_reexec_eagain" ||
-           $0 ~ /^DOCKERLENS_NATIVE_SHM_PRIVATE_START_DETAIL: envelope=message report=(unrecognised|init_spawn|final_pid_eof|final_pid_reset|final_pid_read|mount_shm|mount_other|setup_cgroup|setup_network|setup_shim|oci_start|oci_create)$/)) {
-        start_detail=$0; start_detail_line=NR
-      }
-      if (index($0, start_family) == 1) next
-    }
-    index($0, cleanup_family) {
-      cleanup_seen++
-      if (state == "body" && cleanup && length($0) <= 128 &&
-          (mode == "captured" || NR == handed + 1) &&
-          ($0 ~ /^DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL: phase=(lookup_name|name_ownership|id_ownership|delete|post_delete_id_absence|post_delete_name_absence|readback_id_absence|readback_name_absence)$/ ||
-           $0 ~ /^DOCKERLENS_NATIVE_SHM_CLEANUP_REFUSAL: phase=lookup_name lookup_failure=(stdout_limit|stderr_limit|both_limits|process|http_frame|http_status|json)$/)) {
-        cleanup_detail=$0; cleanup_detail_line=NR
-      }
-      if (index($0, cleanup_family) == 1) next
-    }
-    /lifecycle_cleanup_unverified|DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP/ {
-      if (state != "open" && state != "body") refuse()
-      if (state != "open" && (mode != "direct" || !cleanup)) custody_invalid=1
-      if ($0 == uncertain && !unverified && !handed) unverified=NR
-      else if ($0 == handoff && unverified == NR - 1 && !handed) handed=NR
-      else custody_invalid=1
-      next
-    }
-    state == "preamble" {
-      if ($0 == "running 1 test") state="open"
-      else if ($0 ~ /^[[:space:]]*(running |test |failures:|----|FAILED$|thread .* panicked at )/ ||
-               index($0, "DOCKERLENS_NATIVE_CHECK: shm_size_")) refuse()
-      next
-    }
-    $0 == "" { if (state == "body") blank=NR; next }
-    state == "open" {
-      if ($0 == prefix "FAILED") { mode="captured"; state="capture_heading"; next }
-      if ($0 != prefix && $0 != prefix context) refuse()
-      mode="direct"; state="body"
-      if (unverified) custody_invalid=1
-      if ($0 == prefix) next
-      $0=context
-    }
-    state == "capture_heading" {
-      if ($0 != "failures:") refuse()
-      state="capture_test"; next
-    }
-    state == "capture_test" {
-      if ($0 != "---- " selected " stdout ----") refuse()
-      state="body"; next
-    }
-    state == "body" {
-      if (mode == "captured" && $0 == "failures:") { state="roster"; next }
-      if (mode == "direct" && $0 == "FAILED") { state="direct_heading"; next }
-      if ($0 == context && !in_context && !seed) { in_context=1; next }
-      if ($0 == "DOCKERLENS_NATIVE_CHECK: shm_size_seed" && in_context && !seed) { seed=NR; next }
-      if ($0 == start && seed && !started) { started=NR; next }
-      if ($0 == "DOCKERLENS_NATIVE_CHECK: shm_size_cleanup" && asserted && !cleanup) { cleanup=NR; next }
-      if ($0 ~ /^[[:space:]]*thread .* panicked at /) {
-        if (!primary && started && (NR == started + 1 || (NR == started + 2 && blank == NR - 1)) && $0 ~ panic)
-          primary=NR
-        else if (!cleanup || handed > cleanup ||
-                 $0 !~ ("^thread \047" selected "\047( \\([0-9]{1,10}\\))? panicked at ")) refuse()
-        else cleanup_panic=NR
-        next
-      }
-      if (primary && NR == primary + 1 && $0 == "shm START requires HTTP 204") { asserted=1; next }
-      if ($0 ~ /^[[:space:]]*(running |test |failures:|----|FAILED$)/ ||
-          index($0, "DOCKERLENS_NATIVE_CHECK: shm_size_") || index($0, "DOCKERLENS_NATIVE_SHM_START")) refuse()
-      next
-    }
-    state == "direct_heading" {
-      if ($0 != "failures:") refuse()
-      state="direct_roster"; next
-    }
-    state == "direct_roster" {
-      # Uncaptured libtest can print an empty failure-output section.
-      state="roster"
-      if ($0 == "failures:") next
-    }
-    state == "roster" {
-      if ($0 != "    " selected) refuse()
-      state="summary"; next
-    }
-    state == "summary" {
-      if ($0 !~ /^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;( finished in [0-9]+(\.[0-9]+)?s)?$/) refuse()
-      state="footer"; next
-    }
-    state == "footer" {
-      if ($0 != "error" footer && $0 != escape "[1m" escape "[91merror" escape "[0m" footer) refuse()
-      state="done"; next
-    }
-    { refuse() }
-    END {
-      if (invalid || !cleanup || state != "done") exit
-      if (start_seen == 1 && start_detail != "" && start_detail_line + 1 == started) print start_detail
-      # A phase row ahead of a caught cleanup panic has no cleanup attribution.
-      # The selected START remains bound to the original panic.
-      if (cleanup_seen == 1 && cleanup_detail != "" && cleanup_detail_line > cleanup_panic &&
-          handed && !custody_invalid) print cleanup_detail
-    }
-  ' <<<"$result" >&2 || true
 }
 
 run_exact_native_test() {
@@ -1259,61 +1122,6 @@ if children:
             child = child.rsplit(b" class=", 1)[0] + b" class=unknown"
 
 returns = [(i, line) for i, line in enumerate(lines) if b"DOCKERLENS_NATIVE_DNS_DIAG" in line]
-def read_daemon_source():
-    # Match the rich network reader: open the physical src directory once,
-    # then bind the bounded regular child to its name before and after the read.
-    def fingerprint(info):
-        return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
-                info.st_mtime_ns, info.st_ctime_ns)
-
-    descriptors = []
-    limit = 524288
-    name = "native_network_tests.rs"
-    try:
-        directory = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        descriptors.append(directory)
-        before = os.stat(name, dir_fd=directory, follow_symlinks=False)
-        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
-            return None
-        expected = fingerprint(before)
-        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        descriptors.append(descriptor)
-        if fingerprint(os.fstat(descriptor)) != expected:
-            return None
-        data = os.read(descriptor, limit + 1)
-        if (len(data) == before.st_size
-                and fingerprint(os.fstat(descriptor)) == expected
-                and fingerprint(os.stat(name, dir_fd=directory, follow_symlinks=False)) == expected
-                and os.path.samestat(os.fstat(directory), os.stat(sys.argv[2], follow_symlinks=False))):
-            return data
-    except OSError:
-        return None
-    finally:
-        for descriptor in reversed(descriptors):
-            os.close(descriptor)
-    return None
-
-def exact_daemon_failure():
-    # Keep this scope, source and roster join private to the additional observation.
-    if (os.getenv("NATIVE_OUTER_ENGINE"), os.getenv("NATIVE_LANE"),
-            os.getenv("NATIVE_DOCKER_PACKAGE")) != ("docker", "debian11-rootless", "20.10.5+dfsg1-1+deb11u2"):
-        return False
-    headings = [i for i in range(panic + 2, summary) if lines[i] == b"failures:"]
-    if not headings or [line for line in lines[headings[0] + 1:summary]
-                        if line and line != b"failures:"] != [listed]:
-        return False
-    data = read_daemon_source()
-    if data is None:
-        return False
-    assertion = re.compile(
-        rb"^    assert!\(\n        edge_dns_outcome\.is_ok\(\),\n"
-        rb"        \"" + re.escape(lines[panic + 1]) + rb"\"\n    \);$", re.MULTILINE)
-    sites = list(assertion.finditer(data))
-    if len(sites) != 1:
-        return False
-    source_line = data.count(b"\n", 0, sites[0].start()) + 1
-    return lines[panic].endswith(f":{source_line}:5:".encode())
-
 if joined_resolver and len(returns) == 1:
     returned, diagnostic = returns[0]
     if (children[0][0] < returned and returned + 1 == index
@@ -1340,40 +1148,6 @@ if child is not None:
                     or failed_a and outcome != b"matched_a"
                     or passed and outcome == b"unknown"):
                 print(peer.decode())
-                daemon_family = b"DOCKERLENS_NATIVE_DNS_DAEMON"
-                transport_family = b"DOCKERLENS_NATIVE_DNS_TRANSPORT"
-                journal_family = b"DOCKERLENS_NATIVE_DNS_JOURNAL"
-                daemon_rows = [(i, line) for i, line in enumerate(lines) if daemon_family in line]
-                transport_rows = [(i, line) for i, line in enumerate(lines) if transport_family in line]
-                journal_rows = [(i, line) for i, line in enumerate(lines) if journal_family in line]
-                tail = [line for line in lines[returned + 1:panic] if line]
-                def exact_peer_detail(rows, pattern):
-                    if len(rows) != 1:
-                        return
-                    at, line = rows[0]
-                    if (children[0][0] + 1 == at == peer_at - 1
-                            and (not tail or (joined_resolver and tail == [detail]))
-                            and re.fullmatch(pattern, line) and exact_daemon_failure()):
-                        print(line.decode())
-                if failed_a:
-                    if outcome == b"read_refused":
-                        if not daemon_rows:
-                            # A double refusal owns only the journal slot, even
-                            # when no journal result or matching cause survives.
-                            if category == b"read_refused":
-                                if joined_resolver and not transport_rows:
-                                    exact_peer_detail(journal_rows, journal_family + rb": peer=diagnostic result="
-                                                      rb"(resolver_file|namespace_setup|udp_bind|tcp_bind|redirect_setup"
-                                                      rb"|helper_spawn_eagain|helper_exited|startup_error|unobserved"
-                                                      rb"|query_deadline|query_failed|reader_refused|bridge_context_missing"
-                                                      rb"|bridge_(spawn_failed|wait_failed|deadline|refused|capture_failed|killed|failed))")
-                            elif not journal_rows and (joined_resolver or (category not in resolver_causes and not details)):
-                                exact_peer_detail(transport_rows, transport_family + rb": peer=diagnostic result="
-                                                  rb"(no_udp_listener|direct_a_match|inconclusive)")
-                    elif not transport_rows and not journal_rows:
-                        exact_peer_detail(daemon_rows, daemon_family + rb": peer=diagnostic startup="
-                                          rb"(resolver_file|namespace_setup|udp_bind|tcp_bind|redirect_setup"
-                                          rb"|startup_error|unobserved|unavailable)")
 ' "$dns_diag_pattern" "$script_dir/../src" 2>/dev/null) || edge_dns_causal=
 fi
 inner_topology_diag=
@@ -1395,10 +1169,6 @@ if [[ -n $pids_marker ]]; then marker=$pids_marker; fi
 native_last_marker identity_marker 'DOCKERLENS_NATIVE_CHECK: identity_' '^DOCKERLENS_NATIVE_CHECK: identity_(context|oracle|render|cleanup|cleanup_unverified|evidence)$'
 if [[ -n $identity_marker ]]; then marker=$identity_marker; fi
 health_metadata_marker_pattern='^DOCKERLENS_NATIVE_CHECK: health_metadata_(context|derive|grace_positive|period_zero|inherited_failure|disabled|cleanup|cleanup_unverified|evidence)$'
-if (( exact_health_context && run_status != 0 )); then
-  # The exact failed invocation cannot have published success evidence.
-  health_metadata_marker_pattern=${health_metadata_marker_pattern/|evidence/}
-fi
 native_last_marker health_metadata_marker 'DOCKERLENS_NATIVE_CHECK: health_metadata_' "$health_metadata_marker_pattern"
 if [[ -n $health_metadata_marker ]]; then marker=$health_metadata_marker; fi
 stop_signal_causal_marker=
@@ -1617,7 +1387,6 @@ if [[ -n $port_marker ]]; then marker=$port_marker; fi
 # Select only the existing closed marker grammar, stopping at the first cleanup.
 port_causal_marker=
 port_diagnostics=
-port_daemon_uid=
 if [[ $target == native_port ]]; then
   port_causal_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: (port_(context|cleanup|cleanup_unverified|evidence|ipv4|ipv6|outer_identity|host_curl_preflight|host_bash_preflight)|port_(fixed_ipv4_oracle|fixed_ipv4_rendered|fixed_ipv6_oracle|fixed_ipv6_rendered|dynamic_ipv6_oracle|dynamic_ipv6_rendered|repeated_dynamic_ipv4_oracle|repeated_dynamic_ipv4_rendered)_(cli_create|cli_inspect|oracle_bindings|oracle_cleanup|oracle_start|cli_http|cli_http_secondary|local_service|http_assert|http_assert_secondary|render|render_body|api_create|api_inspect|rendered_bindings|api_start|dynamic_binding|dynamic_binding_secondary|isolated_http|isolated_assert|udp_assignment|udp_send|udp_receive|udp_assert|tcp6_boundary|negative_recheck|runtime_absence))$' <<<"$result" | awk '/^DOCKERLENS_NATIVE_CHECK: port_cleanup(_unverified)?$/ { exit } { last=$0 } END { if (last != "") print last }' || true)
   port_cleanup_marker=$(grep -Eo '^DOCKERLENS_NATIVE_CHECK: port_cleanup(_unverified)?$' <<<"$result" | tail -n 1 || true)
@@ -1649,73 +1418,6 @@ if [[ $target == native_port ]]; then
     fi
     if [[ -n $port_diagnostic ]]; then port_diagnostics+="$port_diagnostic"$'\n'; fi
   done
-  if [[ $test_name == live_port_publications_match_engine ]] && (( run_status == 101 && !foreign_family )); then
-    # Join the sole failed test's first work panic to its current UID guard.
-    # Refusal of this detail leaves the original failure and cleanup visible.
-    port_daemon_uid=$(LC_ALL=C awk -v selected="$selected" '
-      BEGIN {
-        result = "test " selected " ... "
-        panic_header = "^thread \047" selected "\047( \\([0-9]+\\))? panicked at src/native_port_tests\\.rs:[1-9][0-9]*:[1-9][0-9]*:$"
-        header = "---- " selected " stdout ----"
-      }
-      /^[[:space:]]*running / { if (++runs != 1 || $0 != "running 1 test") invalid=1; running=NR; next }
-      /^[[:space:]]*test .* \.\.\. / {
-        if (++tests != 1 || index($0, result) != 1) { invalid=1; next }
-        if ($0 == result "FAILED") { failed=NR; next }
-        serial=NR
-        $0=substr($0, length(result)+1)
-      }
-      /^FAILED$/ { if (!serial || failed) invalid=1; failed=NR; next }
-      /^failures:$/ { if (++headings <= 2) heading[headings]=NR; next }
-      /^[[:space:]]*---- / { if (++captures != 1 || $0 != header) invalid=1; capture=NR; next }
-      /^[[:space:]]*test result:/ {
-        if (++summaries != 1 || $0 !~ /^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out;( finished in [0-9]+\.[0-9]+s)?$/) invalid=1
-        summary=NR
-        next
-      }
-      headings == 2 && !summary && NF {
-        if ($0 != "    " selected || roster) invalid=1
-        roster=NR
-      }
-      /^DOCKERLENS_NATIVE_CHECK: port_/ && !first_panic {
-        phase=$0
-        phase_line=NR
-        if ($0 ~ /^DOCKERLENS_NATIVE_CHECK: port_cleanup(_unverified)?$/) cleaned=1
-      }
-      /DOCKERLENS_NATIVE_PORT_DAEMON_UID_DIAG/ {
-        seen++
-        if (eligible && NR == first_panic+1 && length($0) <= 192)
-          detail=$0
-      }
-      /DOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG/ {
-        counted_seen++
-        if (eligible && NR == first_panic+2 && length($0) <= 128) {
-          counted=$0
-          counted_line=NR
-        }
-      }
-      /^[[:space:]]*thread .* panicked at/ && !first_panic {
-        first_panic=NR
-        eligible=(!cleaned && $0 ~ panic_header && phase == "DOCKERLENS_NATIVE_CHECK: port_outer_identity")
-        if (eligible) {
-          location=$0
-          sub(/^.*\.rs:/, "", location)
-        }
-      }
-      END {
-        if (invalid || runs != 1 || tests != 1 || headings != 2 || summaries != 1 ||
-            seen != 1 || detail == "" || !(running < failed && failed < heading[1] &&
-              heading[1] < heading[2] && heading[2] < roster && roster < summary)) exit
-        limit = capture ? heading[2] : failed
-        if ((!capture && running < phase_line && first_panic+1 < limit) ||
-            (capture && heading[1] < capture && capture < phase_line && first_panic+1 < limit)) {
-          print location "\n" detail
-          if (counted_seen == 1 && counted != "" && counted_line < limit)
-            print counted
-        }
-      }
-    ' <<<"$result" | python3 -I "$script_dir/native-port-daemon-uid-site.py" --counted-set 2>/dev/null) || port_daemon_uid=
-  fi
 fi
 native_last_marker reason_marker 'DOCKERLENS_NATIVE_CHECK: target_start_reason_' '^DOCKERLENS_NATIVE_CHECK: target_start_reason_(operation_not_permitted|permission_denied|invalid_argument|read_only_filesystem|not_found|timeout|unclassified)$'
 native_last_marker error_category 'DOCKERLENS_NATIVE_ERROR: ' '^DOCKERLENS_NATIVE_ERROR: (endpoint|cancelled|deadline|io|protocol|status|version|shape|budget)$'
@@ -1948,96 +1650,6 @@ if (( run_status != 0 )); then
   if [[ -n $lifecycle_stage ]]; then echo "$lifecycle_stage" >&2; fi
   if [[ -n $lifecycle_handoff ]]; then echo "$lifecycle_handoff" >&2; fi
   if [[ -n $health_metadata_causal_marker && $health_metadata_causal_marker != "$marker" ]]; then echo "$health_metadata_causal_marker" >&2; fi
-  if (( exact_health_context && !raw_capture_invalid && !foreign_family && original_run_status == 101 )); then
-    # Match the exact failed libtest envelope around the one closed health row.
-    # A serial uncaptured test may share its start prefix with the first phase.
-    awk -v selected="$selected" '
-      function refuse() { invalid=1; exit }
-      BEGIN {
-        prefix="test " selected " ... "
-        context="DOCKERLENS_NATIVE_CHECK: health_metadata_context"
-        cleanup="DOCKERLENS_NATIVE_CHECK: health_metadata_cleanup"
-        footer=": test failed, to rerun pass `--lib`"
-        escape=sprintf("%c", 27)
-        state="preamble"
-      }
-      /DOCKERLENS_NATIVE_CHECK: health_metadata_evidence|^[[:space:]]*successes:/ { refuse() }
-      !NF { next }
-      state == "preamble" {
-        if ($0 == "running 1 test") state="result"
-        else if ($0 ~ /^[[:space:]]*(running |test |failures:|----|FAILED$)/ ||
-                 $0 ~ /DOCKERLENS_NATIVE_(CHECK: health_metadata_|HEALTH_CONTEXT_FAILURE)/) refuse()
-        next
-      }
-      state == "result" {
-        if ($0 == prefix "FAILED") { state="heading"; mode="capture"; next }
-        if ($0 == prefix || $0 == prefix context) {
-          state="context"; mode="serial"
-          if ($0 == prefix) next
-          $0=context
-        } else refuse()
-      }
-      state == "heading" {
-        if ($0 != "failures:") refuse()
-        state=(mode == "capture" ? "capture" : "roster_heading")
-        next
-      }
-      state == "capture" {
-        if ($0 != "---- " selected " stdout ----") refuse()
-        state="context"; next
-      }
-      state == "context" {
-        if ($0 != context) refuse()
-        state="body"; next
-      }
-      state == "body" {
-        if (mode == "capture" && $0 == "failures:") {
-          if (!cleaned) refuse()
-          state="roster"; next
-        }
-        if (mode == "serial" && $0 == "FAILED") {
-          if (!cleaned) refuse()
-          state="heading"; next
-        }
-        if ($0 == cleanup) {
-          if (closed == "" || cleaned) refuse()
-          cleaned=1; next
-        }
-        if ($0 == cleanup "_unverified" && cleaned && !cleanup_refused) {
-          cleanup_refused=1; next
-        }
-        if ($0 ~ /DOCKERLENS_NATIVE_HEALTH_CONTEXT_FAILURE/) {
-          if (closed || cleaned ||
-              !($0 ~ /^DOCKERLENS_NATIVE_HEALTH_CONTEXT_FAILURE: operation=(version_get|version_cli|info_get|security_cli|daemon_uid|package|base_image|acquire|facts) reason=(assertion|stream_limit|child_timeout|child_failed)$/ ||
-                $0 ~ /^DOCKERLENS_NATIVE_HEALTH_CONTEXT_FAILURE: operation=daemon_uid reason=uid_(zero|malformed|multiple_unverified|binding_changed|late|mode_mismatch)$/ ||
-                $0 == "DOCKERLENS_NATIVE_HEALTH_CONTEXT_FAILURE: operation=facts reason=uid_binding_changed")) refuse()
-          closed=$0; next
-        }
-        if ($0 ~ /^[[:space:]]*(running |test |failures:|----|FAILED$)/ ||
-            $0 ~ /DOCKERLENS_NATIVE_CHECK: health_metadata_/) refuse()
-        next
-      }
-      state == "roster_heading" {
-        if ($0 != "failures:") refuse()
-        state="roster"; next
-      }
-      state == "roster" {
-        if ($0 != "    " selected) refuse()
-        state="summary"; next
-      }
-      state == "summary" {
-        if ($0 !~ /^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out(; finished in [0-9]+(\.[0-9]+)?s|;)?$/)
-          refuse()
-        state="footer"; next
-      }
-      state == "footer" {
-        if ($0 != "error" footer && $0 != escape "[1m" escape "[91merror" escape "[0m" footer) refuse()
-        state="done"; next
-      }
-      { refuse() }
-      END { if (!invalid && (state == "footer" || state == "done")) print closed }
-    ' <<<"$result" >&2
-  fi
   if [[ -n $stop_signal_causal_marker && $stop_signal_causal_marker != "$marker" ]]; then echo "$stop_signal_causal_marker" >&2; fi
   if [[ -n $stop_signal_stage ]]; then echo "$stop_signal_stage" >&2; fi
   if [[ -n $stop_signal_lifecycle ]]; then echo "$stop_signal_lifecycle" >&2; fi
@@ -2047,7 +1659,6 @@ if (( run_status != 0 )); then
   if [[ -n $bind_relabel_causal_marker && $bind_relabel_causal_marker != "$marker" ]]; then echo "$bind_relabel_causal_marker" >&2; fi
   if [[ -n $external_network_causal_marker && $external_network_causal_marker != "$marker" ]]; then echo "$external_network_causal_marker" >&2; fi
   if [[ -n $port_diagnostics ]]; then printf '%s' "$port_diagnostics" >&2; fi
-  if [[ -n $port_daemon_uid ]]; then echo "$port_daemon_uid" >&2; fi
   if [[ -n $dns_diag ]]; then echo "$dns_diag" >&2; fi
   if [[ -n $collision_dns_diag ]]; then echo "$collision_dns_diag" >&2; fi
   if [[ -n $reason_marker ]]; then echo "$reason_marker" >&2; fi
@@ -2150,9 +1761,6 @@ if (( run_status != 0 )); then
   if [[ -n $summary ]]; then
     echo "$summary" >&2
   fi
-  if (( exact_shm_size && !raw_capture_invalid && !foreign_family && original_run_status == 101 )); then
-    project_shm_refusal
-  fi
   exit 1
 fi
 if ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' <<<"$result"; then
@@ -2163,14 +1771,6 @@ if ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-
   exit 1
 fi
 if [[ -n $capture_directory ]] && ! remove_native_capture; then exit 1; fi
-if [[ $target == native_port && $test_name == live_port_publications_match_engine &&
-      ${NATIVE_LANE:-} == debian11-rootless && ${NATIVE_DAEMON_MODE:-} == rootless ]]; then
-  listener_marker='DOCKERLENS_NATIVE_CHECK: port_serving_listener_verified'
-  LC_ALL=C awk -v marker="$listener_marker" -v prefix="test $selected ... " '
-    $0 == marker || $0 == prefix marker { count++ }
-    END { if (count == 1) print marker }
-  ' <<<"$result"
-fi
 echo "required native test passed: $target::$test_name"
 }
 

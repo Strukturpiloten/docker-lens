@@ -174,7 +174,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read())
 
     def test_selected_backend_keeps_fixed_argv_and_interactive_bytes_without_host_runtime(self):
         for engine in ("podman", "docker"):
-            for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+            for lane in ("upstream-rootful", "upstream-rootless"):
                 args = [CID, "Ab12Cd34", lane, NONCE, "123456789"]
                 result, trace = self.bridge(engine, args)
                 self.assertEqual(result.returncode, 0, result.stderr)

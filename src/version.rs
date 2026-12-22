@@ -906,7 +906,8 @@ pub struct TargetCapabilityCatalog {
 }
 
 impl TargetCapabilityCatalog {
-    /// Only the four exact profiles backed by crate-owned reviewed records.
+    /// The active upstream Engine 29.8.1 rootful and rootless profiles.
+    /// Retired profiles remain in historical evidence and cannot authorize planning.
     #[must_use]
     pub fn reviewed() -> Self {
         Self::from_records(crate::reviewed_catalog::records())
@@ -1349,7 +1350,7 @@ mod tests {
             TargetCapabilityCatalog::reviewed().resolve(&profile),
             Err(CapabilityError::ProfileNotReviewed)
         ));
-        assert_eq!(TargetCapabilityCatalog::reviewed().profiles().len(), 4);
+        assert_eq!(TargetCapabilityCatalog::reviewed().profiles().len(), 2);
         let other_build = TargetProfileIdentity::new(
             EngineBuild::Upstream,
             release.clone(),

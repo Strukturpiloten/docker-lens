@@ -3,6 +3,8 @@
 import importlib.util
 import io
 import os
+import subprocess
+import textwrap
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -345,6 +347,29 @@ class NativeDispatchAdmissionTests(unittest.TestCase):
                 env[field] = changed
                 with self.assertRaisesRegex(admission.AdmissionError, reason):
                     admission.admit(env, lambda _path: trusted_pull())
+
+    def test_workflow_aggregate_requires_both_lanes_before_trusted_recheck(self) -> None:
+        workflow = (ROOT / ".github/workflows/native-validation.yml").read_text()
+        gate = workflow.split("  native-gate:\n", 1)[1]
+        step = gate.split("      - name: Reject failed, skipped, or cancelled lanes\n", 1)[1]
+        script, authority = step.split("      - uses: actions/checkout@", 1)
+        self.assertIn("ref: main", authority)
+        self.assertIn("persist-credentials: false", authority)
+        self.assertIn("run: python3 scripts/native-dispatch-admission.py", authority)
+        run = textwrap.dedent(script.split("        run: |\n", 1)[1])
+        sha = "a" * 40
+        context = dict(os.environ, ADMISSION_RESULT="success", CANDIDATE_RESULT="success",
+                       NATIVE_RESULT="success", EXPECTED_SHA=sha, ROOTFUL_SHA=sha, ROOTLESS_SHA=sha)
+        for change in (
+            {}, {"ROOTFUL_SHA": ""}, {"ROOTLESS_SHA": ""}, {"ROOTFUL_SHA": "b" * 40},
+            {"ROOTLESS_SHA": "b" * 40}, {"NATIVE_RESULT": "skipped"},
+            {"NATIVE_RESULT": "failure"}, {"NATIVE_RESULT": "cancelled"},
+            {"ADMISSION_RESULT": "failure"}, {"CANDIDATE_RESULT": "failure"},
+        ):
+            with self.subTest(change=change):
+                result = subprocess.run(["bash", "-c", run], env=context | change, capture_output=True,
+                                        timeout=10, check=False)
+                self.assertEqual(result.returncode == 0, not change, result.stderr)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,10 @@
 # External network Internal prerequisite proof
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `external-network-internal-v1` is a new test-only source proof producer and
 private validator for [ADR 0017](decisions/0017-external-network-internal-expectation.md).
 The canonical harness invokes it as the fifteenth mandatory test, after the
@@ -19,9 +24,8 @@ network collision. Existing named resources fail preflight and are not removed.
 
 Each network then receives its own fresh explicit private Unix-socket
 `NetworkIds` acquisition: exactly unversioned `/version`, one versioned `/info`
-and one exact network inspect, all completed HTTP 200. Actual versioned exchanges
-must use API 1.41 on Debian or 1.49 upstream, independently of advertised/rendering
-1.41 or 1.56. Decoded requested APIs must match those literal acquisition facts;
+and one exact network inspect, all completed HTTP 200. Versioned acquisition exchanges use API 1.49 on the active upstream profiles.
+Rendering uses 1.56, and daemon API stays independently observed. Decoded requested APIs must match those literal acquisition facts;
 daemon API remains its actual advertised value. Inventory and daemon scope must
 equal the actual capture observation identity. One exact selected root must bind
 the observed network ID through its capture-local reference, never a target ref.
@@ -115,8 +119,8 @@ Schema projection definitions are additive and disconnected from the unchanged
 reviewed root contract. With parameterized identity-v2, source raw counts are
 Debian 29/46 and upstream 30/48; definitions/counts alone are not genuine evidence.
 ADR 0018 selects authenticated run `37788762974`'s complete source group for
-sealed candidate rehearsal. Fresh exact-final-candidate fifteen-test four-lane
-execution, independent review and actual consumer gates remain required before
+sealed candidate rehearsal. Fresh exact-final-candidate 32-invocation execution on both
+upstream profiles, independent review and actual consumer gates remain required before
 ready/merge; source evidence does not qualify a changed candidate. No dependencies,
 software pins, operational images, workflow pins or Renovate extraction change.
 

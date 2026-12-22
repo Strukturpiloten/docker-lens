@@ -1,5 +1,10 @@
 # Thread-aware PIDs source contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 [ADR 0044](decisions/0044-typed-pids-source-and-proof-v2.md) integrates the
 [ADR 0043](decisions/0043-thread-aware-pids-source-contract.md) preparation into
 the fixed runtime source. The private pure topology helper validates observed
@@ -178,7 +183,7 @@ bounded refusal remains mandatory. No fitting physical envelope is claimed here.
 
 Pure literal controls test this planner's shapes and phase conditions only.
 Complete final-source validation, independent review, fresh exact-candidate
-four-lane native evidence and original whole-lane cleanup remain necessary.
+native evidence on both upstream profiles and original whole-lane cleanup remain necessary.
 Prepared nofile28, capability admission, fixture repair and product execution
 remain deferred. No dependency, operational pin, pin location or shared workflow
 changes; existing Renovate ownership/extraction/grouping/approvals remain intact.

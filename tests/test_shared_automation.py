@@ -739,7 +739,7 @@ class SharedAutomationTests(unittest.TestCase):
         for task, engine in (("setup-tools", "podman"), ("setup-tools-hosted", "docker")):
             self.assertIn(engine, self.policy.tasks[task].commands[0])
 
-    def test_only_the_five_native_fixture_tuples_are_excluded(self) -> None:
+    def test_only_the_three_native_fixture_tuples_are_excluded(self) -> None:
         rules = json.loads((ROOT / "renovate.json").read_text())["packageRules"]
         native_rules = [
             rule
@@ -757,8 +757,6 @@ class SharedAutomationTests(unittest.TestCase):
             {
                 "ghcr.io/strukturpiloten/docker-29-rootful",
                 "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless",
-                "ghcr.io/strukturpiloten/docker-debian-11-rootful",
-                "ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless",
                 "docker.io/library/busybox",
             },
         )
@@ -981,6 +979,32 @@ if name == 'python3' and arguments[1:4] == ['run', '--task', 'api-development']:
         duplicate["candidate"]["outputs"]["published_api_candidate_sha"] = SHA
         with self.assertRaisesRegex(ReleaseError, "exactly one explicit published API"):
             verify_release(policy, duplicate, SHA)
+        admitted_environment = {
+            "EXPECTED_SHA": SHA,
+            "GITHUB_SHA": SHA,
+            "PUBLISHED_API_CANDIDATE_SHA": SHA,
+            "CANDIDATE_RESULT": "success",
+            "NATIVE_RESULT": "success",
+            "ROOTFUL_SHA": SHA,
+            "ROOTLESS_SHA": SHA,
+            "DEPENDENCIES_RESULT": "success",
+            "API_RESULT": "success",
+            "SHARED_RESULT": "success",
+        }
+
+        def check(success: bool, **changes: str) -> None:
+            with self.subTest(changes=changes):
+                result = subprocess.run(
+                    ["bash", "-c", guard],
+                    env=admitted_environment | changes,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=5,
+                )
+                self.assertNotIn("unbound variable", result.stderr)
+                self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+
         for output, api_result, expected, success in (
             (SHA, "success", SHA, True),
             ("", "success", SHA, False),
@@ -991,26 +1015,17 @@ if name == 'python3' and arguments[1:4] == ['run', '--task', 'api-development']:
             (SHA, "skipped", SHA, False),
             ("", "success", "", False),
         ):
-            environment = dict(
-                os.environ,
-                EXPECTED_SHA=expected,
+            check(
+                success,
                 PUBLISHED_API_CANDIDATE_SHA=output,
-                CANDIDATE_RESULT="success",
-                NATIVE_RESULT="success",
-                DEPENDENCIES_RESULT="success",
                 API_RESULT=api_result,
-                SHARED_RESULT="success",
+                EXPECTED_SHA=expected,
+                ROOTFUL_SHA=expected,
+                ROOTLESS_SHA=expected,
             )
-            with self.subTest(output=output, api_result=api_result, expected=expected):
-                result = subprocess.run(
-                    ["bash", "-c", guard],
-                    env=environment,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=5,
-                )
-                self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        for binding in ("ROOTFUL_SHA", "ROOTLESS_SHA"):
+            for value in ("", "b" * 40):
+                check(False, **{binding: value})
         for prerequisite in (
             "CANDIDATE_RESULT",
             "NATIVE_RESULT",
@@ -1019,27 +1034,7 @@ if name == 'python3' and arguments[1:4] == ['run', '--task', 'api-development']:
             "SHARED_RESULT",
         ):
             for outcome in ("failure", "cancelled", "skipped", ""):
-                environment = dict(
-                    os.environ,
-                    EXPECTED_SHA=SHA,
-                    PUBLISHED_API_CANDIDATE_SHA=SHA,
-                    CANDIDATE_RESULT="success",
-                    NATIVE_RESULT="success",
-                    DEPENDENCIES_RESULT="success",
-                    API_RESULT="success",
-                    SHARED_RESULT="success",
-                )
-                environment[prerequisite] = outcome
-                with self.subTest(prerequisite=prerequisite, outcome=outcome):
-                    result = subprocess.run(
-                        ["bash", "-c", guard],
-                        env=environment,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                        timeout=5,
-                    )
-                    self.assertNotEqual(result.returncode, 0)
+                check(False, **{prerequisite: outcome})
 
     def test_setup_executes_only_reviewed_canonical_operations(self) -> None:
         spec = importlib.util.spec_from_file_location(
@@ -1099,8 +1094,8 @@ for(const file of files){
  manager.managerFilePatterns.some(p=>new RegExp(p.slice(1,-1)).test(file))?
  (extract(content,file,manager)||{deps:[]}).deps:[]);
  if(file==='scripts/native-conformance.sh'){
-  assert.equal(dependencies.length,5);
-  assert.equal(new Set(dependencies.map(dep=>dep.depName)).size,5);
+  assert.equal(dependencies.length,3);
+  assert.equal(new Set(dependencies.map(dep=>dep.depName)).size,3);
   for(const dep of dependencies){
    assert(content.includes("='"+dep.depName+':'+dep.currentValue+'@'+dep.currentDigest+"'"));
    const policy=await applyPackageRules({...effective,...dep,manager:'regex',
@@ -1117,38 +1112,10 @@ const validation=await validateConfig('repository',local);
 assert.deepEqual(validation.errors,[]);
 const {GlobalConfig}=require(base+'config/global.js');GlobalConfig.set({localDir:root});
 const {extractPackageFile:extractActions}=require(base+'modules/manager/github-actions/extract.js');
-const trialFile='scripts/hosted-zero-swap-pins.json';
-const trialSource=fs.readFileSync(root+'/'+trialFile,'utf8');
-const trialPins=JSON.parse(trialSource);
-const trialDeps=effective.customManagers.flatMap(manager=>
- manager.managerFilePatterns.some(p=>new RegExp(p.slice(1,-1)).test(trialFile))?
- (extract(trialSource,trialFile,manager)||{deps:[]}).deps:[]);
-assert.equal(trialDeps.length,2);
-const cloud=trialDeps.find(dep=>dep.datasource==='custom.ubuntu-noble-cloud');
-const fixture=trialDeps.find(dep=>dep.datasource==='docker');
-assert.equal(cloud.depName,'ubuntu-noble-cloud-amd64');
-assert.equal(cloud.currentValue+'@'+cloud.currentDigest,trialPins.cloud_image);
-assert.equal(fixture.depName+':'+fixture.currentValue+'@'+fixture.currentDigest,trialPins.fixture_image);
-for(const dep of [cloud,fixture]){
- const config={...effective,...dep,manager:'regex',packageName:dep.depName,updateType:'digest'};
- const policy=await applyPackageRules({...config,packageFile:trialFile});
- assert.equal(policy.enabled,false);
- assert.equal(policy.groupName,'DockerLens hosted zero-swap trial images');
- assert.notEqual((await applyPackageRules({...config,packageFile:'scripts/other.json'})).enabled,false);
-}
-const trialWorkflow='.github/workflows/hosted-zero-swap-trial.yml';
-const trialActions=(await extractActions(fs.readFileSync(root+'/'+trialWorkflow,'utf8'),trialWorkflow,{})).deps;
-for(const name of ['actions/checkout','actions/upload-artifact']){
- const entries=trialActions.filter(dep=>dep.depName===name);
- assert.equal(entries.length,1);
- assert.match(entries[0].currentDigest,/^[a-f0-9]{40}$/);
- assert.match(entries[0].currentValue,/^v[0-9]+\.[0-9]+\.[0-9]+$/);
-}
-const trialWorkflowSource=fs.readFileSync(root+'/'+trialWorkflow,'utf8');
-const trialCustomActions=effective.customManagers.flatMap(manager=>
- manager.managerFilePatterns.some(p=>new RegExp(p.slice(1,-1)).test(trialWorkflow))?
- (extract(trialWorkflowSource,trialWorkflow,manager)||{deps:[]}).deps:[]);
-assert.equal(trialCustomActions.length,0);
+const retiredTrial='scripts/hosted-zero-swap-pins.json';
+assert(!effective.customManagers.some(manager=>
+ manager.managerFilePatterns.some(p=>new RegExp(p.slice(1,-1)).test(retiredTrial))));
+assert(!local.packageRules.some(rule=>rule.matchFileNames?.includes(retiredTrial)));
 const releaseFile='.github/workflows/release.yml';
 const releaseSource=fs.readFileSync(root+'/'+releaseFile,'utf8');
 const releasePin=JSON.parse(fs.readFileSync(root+'/.github/automation.json')).revision;

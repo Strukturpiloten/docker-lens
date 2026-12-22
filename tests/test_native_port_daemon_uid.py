@@ -1,10 +1,12 @@
 """Exercise the port daemon scanner and its closed wrapper projection."""
 
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -325,7 +327,7 @@ head() {
                 self.assertEqual(self.scan(rows), primary)
                 self.assertEqual(self.scan(rows, observe=True), primary + optional)
 
-    def wrapper(self, transcript, status=101, *, lane="debian11-rootless", mode="rootless",
+    def wrapper(self, transcript, status=101, *, lane="upstream-rootless", mode="rootless",
                 libtest=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -356,6 +358,26 @@ head() {
                 capture_output=True, text=True, timeout=8, check=False,
             )
 
+    def read_historical_uid(self, fields, *, site=None, counted=None, lane="debian11-rootless"):
+        path = ROOT / "scripts/native-port-daemon-uid-site.py"
+        spec = importlib.util.spec_from_file_location("historical_port_uid", path)
+        assert spec is not None and spec.loader is not None
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        line, column = self.coordinate(fields) if site is None else site
+        record = f"{line}:{column}:\n{DETAIL}outcome={fields}\n".encode()
+        with patch.dict(os.environ, {"NATIVE_LANE": lane, "NATIVE_DAEMON_MODE": "rootless"}):
+            if counted is None:
+                return reader.project(record)
+            return reader.project_counted_set(record + counted.encode() + b"\n")
+
+    def test_retired_port_lanes_are_refused_before_listing(self):
+        for lane, mode in (("debian11-rootless", "rootless"), ("debian11-rootful", "rootful")):
+            with self.subTest(lane=lane):
+                result = self.wrapper("", lane=lane, mode=mode)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, "", "unsupported native lane\n"))
+
     def coordinate(self, fields):
         source = SOURCE.read_text()
         outcome = fields.split()[0]
@@ -373,7 +395,7 @@ head() {
             body = f"test {SELECTED} ... {work}FAILED\n\nfailures:\n\n"
         return f"running 1 test\n{body}\nfailures:\n    {SELECTED}\n\n{SUMMARY}\n"
 
-    def test_wrapper_projects_closed_uid_failure_in_both_layouts(self):
+    def test_historical_reader_validates_uid_detail_and_live_wrapper_keeps_cleanup(self):
         for captured in (True, False):
             for fields in (
                 "rejected count=zero uid=missing",
@@ -392,7 +414,9 @@ head() {
                         self.transcript(payload, captured=captured, site=self.coordinate(fields))
                     )
                     self.assertEqual(result.returncode, 1)
-                    self.assertEqual(result.stderr.splitlines().count(payload), 1)
+                    self.assertEqual(self.read_historical_uid(fields), payload.encode())
+                    self.assertNotIn(DETAIL, result.stderr)
+                    self.assertIn("failed (exit 101)", result.stderr)
                     self.assertIn(CLEANUP, result.stderr)
 
     def test_wrapper_refuses_unowned_or_nonfinite_detail(self):
@@ -441,6 +465,8 @@ head() {
                     self.assertNotIn(DETAIL, result.stderr)
                     self.assertNotIn("987654", result.stderr)
                     self.assertIn(CLEANUP, result.stderr)
+                    if status == 101:
+                        self.assertIsNone(self.read_historical_uid(fields, site=at))
 
     def test_wrapper_refuses_stale_or_wrong_uid_guard_in_both_layouts(self):
         payload = DETAIL + "outcome=rejected count=multiple uid=numeric"
@@ -454,6 +480,7 @@ head() {
                     self.assertNotIn(DETAIL, result.stderr)
                     self.assertIn(f"DOCKERLENS_NATIVE_PANIC: source=native_port_tests line={site[0]} column={site[1]}",
                                   result.stderr)
+                    self.assertIsNone(self.read_historical_uid(payload.removeprefix(DETAIL + "outcome="), site=site))
                     self.assertIn(CLEANUP, result.stderr)
 
     def test_wrapper_refuses_impossible_uid_fields_at_current_guard(self):
@@ -470,38 +497,10 @@ head() {
                 result = self.wrapper(transcript)
                 self.assertEqual(result.returncode, 1)
                 self.assertNotIn(DETAIL, result.stderr)
+                self.assertIsNone(self.read_historical_uid(fields + extra, site=self.coordinate(fields)))
                 self.assertIn(CLEANUP, result.stderr)
 
-    def test_wrapper_projects_identity_only_for_bound_debian_failure(self):
-        fields = "rejected count=multiple uid=numeric complete=many incomplete=0 race=0"
-        valid = fields + " relation=direct lifetime=stable peer=unavailable"
-        at = self.coordinate(fields)
-        for captured in (True, False):
-            for row, lane, mode, status, projected in (
-                (valid, "debian11-rootless", "rootless", 101, True),
-                (fields + " relation=unavailable lifetime=changed peer=unavailable",
-                 "debian11-rootless", "rootless", 101, True),
-                (valid, "upstream-rootless", "rootless", 101, False),
-                (valid, "debian11-rootless", "rootful", 101, False),
-                (valid, "debian11-rootless", "rootless", 124, False),
-                (valid.replace("incomplete=0", "incomplete=1"), "debian11-rootless", "rootless", 101, False),
-                (valid.replace("race=0", "race=1"), "debian11-rootless", "rootless", 101, False),
-                (valid.replace("lifetime=stable", "lifetime=changed"), "debian11-rootless", "rootless", 101, False),
-                (valid.replace("peer=unavailable", "peer=matched"), "debian11-rootless", "rootless", 101, False),
-                (valid + " pid=9876543", "debian11-rootless", "rootless", 101, False),
-            ):
-                with self.subTest(captured=captured, row=row, lane=lane, mode=mode, status=status):
-                    payload = DETAIL + f"outcome={row}"
-                    result = self.wrapper(self.transcript(payload, captured=captured, site=at), status,
-                                          lane=lane, mode=mode)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertEqual(DETAIL in result.stderr, projected)
-                    if projected:
-                        self.assertEqual(result.stderr.splitlines().count(payload), 1)
-                    self.assertNotIn("9876543", result.stderr)
-                    self.assertIn(CLEANUP, result.stderr)
-
-    def test_counted_wrapper_preserves_original_failure_and_separate_cleanup(self):
+    def test_historical_counted_reader_preserves_original_and_live_cleanup_is_separate(self):
         fields = ("rejected count=multiple uid=numeric complete=many incomplete=0 race=0 "
                   "relation=none lifetime=stable peer=unavailable")
         payload = DETAIL + "outcome=" + fields
@@ -509,7 +508,8 @@ head() {
             with self.subTest(captured=captured):
                 raw = self.transcript(payload, captured=captured, site=self.coordinate(fields))
                 baseline = self.wrapper(raw)
-                self.assertEqual(baseline.stderr.splitlines().count(payload), 1)
+                self.assertNotIn(DETAIL, baseline.stderr)
+                self.assertEqual(self.read_historical_uid(fields), payload.encode())
                 self.assertIn(CLEANUP, baseline.stderr)
                 self.assertIn("failed (exit 101)", baseline.stderr)
                 for evidence, projected in (
@@ -526,43 +526,31 @@ head() {
                 ):
                     with self.subTest(evidence=evidence):
                         result = self.wrapper(raw.replace(payload, payload + "\n" + evidence))
-                        expected = baseline.stderr
-                        if projected:
-                            expected = expected.replace(payload, projected + "\n" + payload)
+                        expected = f"{projected}\n{payload}" if projected else payload
+                        self.assertEqual(self.read_historical_uid(fields, counted=evidence), expected.encode())
                         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                                         (1, baseline.stdout, expected))
+                                         (1, baseline.stdout, baseline.stderr))
                 raw = raw.replace(payload, payload + "\n" + COUNTED + " listener=joined")
                 wrong_lane = self.wrapper(raw, lane="upstream-rootless")
                 self.assertEqual(wrong_lane.returncode, 1)
                 self.assertNotIn("DOCKERLENS_NATIVE_PORT_COUNTED_SET_DIAG", wrong_lane.stderr)
+                self.assertIsNone(self.read_historical_uid(fields, counted=COUNTED, lane="upstream-rootless"))
                 self.assertIn(CLEANUP, wrong_lane.stderr)
                 failed_cleanup = CLEANUP.replace("outcome=pass", "outcome=fail")
                 result = self.wrapper(raw.replace(CLEANUP, failed_cleanup))
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("failed (exit 101)", result.stderr)
                 self.assertIn(failed_cleanup, result.stderr)
-                self.assertIn(payload, result.stderr)
+                self.assertNotIn(DETAIL, result.stderr)
 
-    def test_listener_branch_marker_requires_one_closed_match_and_a_pass(self):
+    def test_live_wrapper_keeps_success_without_a_retired_listener_marker(self):
         marker = "DOCKERLENS_NATIVE_CHECK: port_serving_listener_verified"
-        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n"
-        for evidence, lane, status, expected in (
-            (marker, "debian11-rootless", 0, True),
-            (f"test {SELECTED} ... {marker}", "debian11-rootless", 0, True),
-            (f"test other::test ... {marker}", "debian11-rootless", 0, False),
-            (marker, "upstream-rootless", 0, False),
-            (marker, "debian11-rootless", 101, False),
-            (marker + "\n" + marker, "debian11-rootless", 0, False),
-            (f"{marker}\ntest {SELECTED} ... {marker}", "debian11-rootless", 0, False),
-            (marker + " uid=1000", "debian11-rootless", 0, False),
-        ):
-            with self.subTest(evidence=evidence, lane=lane, status=status):
-                result = self.wrapper(f"running 1 test\n{evidence}\n{summary}", status, lane=lane)
-                self.assertEqual(result.returncode, int(status != 0))
-                self.assertEqual(result.stdout.splitlines().count(marker), int(expected))
-                self.assertNotIn("uid=1000", result.stdout + result.stderr)
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;"
+        result = self.wrapper(f"{marker}\n{summary}\n", status=0)
+        self.assertEqual((result.returncode, result.stdout.splitlines(), result.stderr),
+                         (0, ["required native test passed: native_port::live_port_publications_match_engine"], ""))
 
-    def test_listener_branch_marker_survives_real_default_libtest_capture(self):
+    def test_listener_marker_survives_libtest_capture_but_is_not_exported_live(self):
         marker = "DOCKERLENS_NATIVE_CHECK: port_serving_listener_verified"
         signature = "fn emit_port_serving_listener_marker() {"
         source = SOURCE.read_text()
@@ -586,8 +574,16 @@ head() {
                                     "-o", str(libtest)], cwd=ROOT, capture_output=True,
                                    text=True, timeout=30, check=False)
             self.assertEqual(build.returncode, 0, build.stderr)
+            env = dict(os.environ)
+            env.pop("RUST_TEST_NOCAPTURE", None)
+            captured = subprocess.run([str(libtest), "--ignored", "--exact", SELECTED],
+                                      env=env, capture_output=True, text=True, timeout=8, check=False)
+            self.assertEqual(captured.returncode, 0, captured.stderr)
+            self.assertEqual((captured.stdout + captured.stderr).count(marker), 1)
+            self.assertNotIn("PRIVATE_LIBTEST_CANARY", captured.stdout + captured.stderr)
             result = self.wrapper("", libtest=libtest)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [marker,
-                         "required native test passed: native_port::live_port_publications_match_engine"])
+        self.assertEqual(result.stdout.splitlines(),
+                         ["required native test passed: native_port::live_port_publications_match_engine"])
+        self.assertNotIn(marker, result.stdout + result.stderr)
         self.assertNotIn("PRIVATE_LIBTEST_CANARY", result.stdout + result.stderr)

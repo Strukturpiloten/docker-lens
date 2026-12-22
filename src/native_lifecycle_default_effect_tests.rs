@@ -417,6 +417,7 @@ fn health_observation(run: &mut HealthRun, index: usize, base: &Value) -> Value 
 #[test]
 #[ignore = "requires isolated exact-profile Docker Engine and authenticated harness"]
 fn live_lifecycle_default_effects_match_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new_for("NATIVE_LIFECYCLE_DEFAULT_EFFECT_PROOF_PATH", FILENAME);
     // Exactly one invocation deadline; inherited transport retains 100 calls /
     // 2MiB cleanup reserve, 400 calls / 4MiB total, and finite per-call timers.

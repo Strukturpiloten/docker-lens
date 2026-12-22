@@ -1,5 +1,10 @@
 # Prepared test-only fork/errno witness
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 This unwired helper implements the syscall side of [ADR 0039](decisions/0039-measured-pids-boundary.md).
 It adds no canonical invocation, product executor, public capability, controller
 authority or native qualification. PIDs27 and subsequent nofile28 remain pending.
@@ -40,9 +45,10 @@ environment setting, namespace entry, controller-write or command API.
 The same verified static binary also accepts exactly
 `serve RUN LANE NONCE DEADLINE_NS`. This selects the fixed helper in
 `examples/native-pids-controller/mod.rs`; it requires outer-guest UID0 and a PID
-other than 1. RUN is eight ASCII alphanumeric characters. LANE is one of
-`debian11-rootful`, `debian11-rootless`, `upstream-rootful`, `upstream-rootless`;
-nonce and original monotonic deadline retain the worker bounds. Dispatch accepts
+other than 1. RUN is eight ASCII alphanumeric characters. Active LANE values
+are `upstream-rootful` and `upstream-rootless`. Historical Debian lane values
+remain in earlier evidence. The nonce and original monotonic deadline retain
+the worker bounds. Dispatch accepts
 only that exact mode and bounded UTF-8 arguments; the six PID1 case paths keep
 their existing guard. The helper performs no fork, exec, runtime request,
 namespace entry or kernel-controller write, and requires no guest Python/tool

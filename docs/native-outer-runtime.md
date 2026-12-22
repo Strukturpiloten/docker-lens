@@ -1,10 +1,15 @@
 # Test-only outer runtime
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `DOCKERLENS_OUTER_ENGINE=podman|docker` selects one backend before native work.
 Local execution defaults to rootful Podman. Empty/unknown values, remote selectors,
 wrong daemon identity and unavailable selected tools refuse; no probe-based or
 failure-driven fallback exists. Hosted native jobs explicitly select Docker.
-The coordinator uses four digest-pinned **inner** Engine fixtures and a
+The coordinator uses two digest-pinned **inner** Engine fixtures and a
 digest-pinned BusyBox sidecar. It requires thirty-two exact tests per lane.
 Synthetic controls and definitions do not qualify a native lane.
 
@@ -83,7 +88,7 @@ children so a new Podman inspection supplies `StartedAt` in that format.
 The host's sudo policy must preserve this setting when launching Podman.
 [Podman inspect state](https://github.com/podman-container-tools/podman/blob/v6.2.0/libpod/define/container_inspect.go) · [Go process timezone](https://pkg.go.dev/time#Local)
 
-The reviewed native workflow runs the complete offline checks and then four
+The reviewed native workflow runs the complete offline checks and then two
 isolated Engine lanes for the admitted PR commit. Qualification requires fresh
 results from those lanes, including their prerequisite and cleanup checks.
 [Native workflow](../.github/workflows/native-validation.yml) · [Runner tracking](https://github.com/Strukturpiloten/docker-lens/issues/127)
@@ -527,11 +532,11 @@ separate from the outer container log stream. Journal messages that never
 reach outer stdout or stderr are unavailable to the bounded startup log
 classifier.
 
-The selected systemd rootless families are
-`ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless` and
+The active systemd rootless fixture is
 `ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless`. The DockerLens
-launcher boots each image's default command and checks the guest system manager
-and UID 1000 Docker service. For Debian 11, the existing checks require
+launcher checks its guest system manager and UID 1000 Docker service. The
+following Debian fixture and launcher details are historical. For Debian 11,
+the prior checks required
 `docker.io=20.10.5+dfsg1-1+deb11u2`, API 1.41, VFS readback and effective
 `suid,dev` on the task-owned data mount. Its outer OOM score adjustment stays
 zero. Podman mounts the prepared Debian volume with `nocopy,suid,dev`.
@@ -547,9 +552,12 @@ ceiling and still requires the original finite 16 and 64 controls and literal
 `max` leaves for both unlimited CREATE requests, with full ownership and
 cleanup checks. The historical selector-24 SHM diagnostics retain their
 original Debian digest. The successor uses the ordinary START and cleanup checks.
+## Active upstream rootless fixture
+
 For upstream, exact image and owner readback also binds the held AppArmor task.
-BoxFerry's launcher and independent evidence reader derive these image tuples
-from the exact reviewed DockerLens source. The SDK can boot each fixture with
+The future refreshed BoxFerry launcher and independent evidence reader must
+derive exact image tuples from the authorized DockerLens source. The earlier
+fixture pair remains historical. The SDK can boot each fixture with
 the existing Box owner label, storage volume and socket bind in
 `/tmp/boxferry-docker-core.<run>`.
 The eight-character directory suffix binds the container and volume names.
@@ -559,25 +567,24 @@ volume and its store path before preparing the empty directory for UID/GID 1000.
 The Box launcher authenticates the exact image and uses a fixed PID 1 bootstrap
 inside the guest. The bootstrap checks the packaged mode 0644 and file bytes,
 then atomically changes the exported endpoint to
-`unix:///boxferry-core/docker.sock` in Debian's
-daemon JSON or upstream's `docker.service` unit. It executes the baked systemd
-launcher and leaves the separate user-runtime socket in place. The existing
-Box mount and effective Debian `suid,dev` checks still apply.
+`unix:///boxferry-core/docker.sock` in upstream's `docker.service` unit. The upstream bootstrap patches its packaged `docker.service`, then runs the
+baked systemd launcher and leaves the separate user-runtime socket in place.
+The retired Debian bootstrap patched daemon JSON and required the guest mount's
+effective `suid,dev` flags. The existing Box mount check still applies.
 
-For these two fixture families, the Box caller runs `box-systemd-ready` after
+For the active upstream fixture, the Box caller runs `box-systemd-ready` after
 its host-side readiness poll and within the original deadline. The check binds
 the recorded CID, exact image, owner, private cgroup namespace and both mounts.
 It verifies the system and user managers, memory and PIDs controllers, one
 dockerd at effective UID 1000, two distinct UID 1000 sockets and a guest CLI
-connection to the exported endpoint as UID 1000. For Debian 11, this guest
-CLI call also requires the actual Engine storage driver from `docker info` to
-be `vfs`. Protected `volume-fixtures` uses host-side metadata and bounded Unix
+connection to the exported endpoint as UID 1000. For the retired Debian fixture, this guest CLI call also required the actual
+Engine storage driver from `docker info` to be `vfs`. Protected `volume-fixtures` uses host-side metadata and bounded Unix
 HTTP, guest proc and package reads, and this UID-1000 guest CLI check for the
 systemd families. Core journey and replay exercise the workload CLI as guest
 root. The Engine/API, data-root and teardown checks remain required.
 The protected Box evidence reader independently verifies identities and helper
-hashes. The reviewed launcher enforces the guest UID, systemd and Debian
-storage driver assertions within its readiness check.
+hashes. The reviewed launcher enforces guest UID and systemd assertions within
+its active upstream readiness check. Debian storage-driver evidence is historical.
 
 The same log query merges Docker CLI stdout and stderr into the existing 64 KiB
 tail before classification. Only anchored default shell xtrace (`+ `, `++ `,
@@ -642,7 +649,7 @@ Only diagnostic grammar/provenance was inspected: no upstream implementation
 was copied, translated, vendored or redistributed. Archive provenance is not
 fresh attestation of the failing image's bytes, or a compatibility claim.
 
-The existing all-four-lane internal-network test now requires a strict independent
+The internal-network test on both active lanes requires a strict independent
 CLI-positive precontrol before its original rendered ordinary-bridge external
 probe. One fixed run-named client is registered in the existing cleanup ledger
 before CLI create, uses the same pinned fixture image/run label, and joins only
@@ -828,7 +835,7 @@ changes or daemon restarts.
 This diagnostic-only change is confined to DockerLens's harness/tests and failure
 sanitizer. It does not change the shared runtime bridge protocol consumed by
 BoxFerry, product APIs, workflow definitions or runtime acceptance. Existing
-Renovate ownership remains unchanged: the five image assignments and their
+Renovate ownership at that checkpoint covered the five image assignments and their
 comments stay in `scripts/native-conformance.sh`, matched by the existing
 `renovate.json` regex manager and native-image review group. The only dependency
 addition is the already-locked dev-only Serde declaration described in
@@ -944,7 +951,7 @@ held directory owner with the observer's effective UID.
 
 Diagnostic observations are not native qualification. A prior generic failure
 cannot establish which guard rejected its host, and a new passing preflight
-cannot replace complete exact-candidate validation or the four native lanes.
+cannot replace complete exact-candidate validation on both upstream lanes.
 Changed helper bytes require fresh reviewed source binding and producer evidence;
 never refresh only a digest to qualify an old receipt.
 
@@ -977,7 +984,7 @@ outer snapshot. Podman reports `HostConfig.CgroupMode` and Docker reports
 `HostConfig.CgroupnsMode`. Only the exact string
 `private` qualifies, and a snapshot containing both fields is rejected.
 These metadata checks accompany the existing kernel identity and mount checks.
-For DockerLens-owned Debian 11 and upstream rootful runs, the launcher creates a
+For DockerLens-owned upstream rootful runs, the launcher creates a
 private cgroup namespace and starts the daemon in `init.scope`. This leaves the
 root free of direct processes so it can delegate memory to the workload cgroups.
 The [memory contract](native-memory-contract.md) describes the startup checks.
@@ -1029,13 +1036,12 @@ are unknown. The same canonical child owner retains separate stderr in this mode
 with the existing combined 16 KiB limit and teardown. The old Podman exists and
 inner empty-success contracts are unchanged.
 
-Podman retains image-volume suppression and scoped `:U`/Debian-rootless `suid,dev`.
+Podman retains image-volume suppression and scoped `:U` for the active fixtures.
 Docker validates and overrides the image's sole declared data volume, prepares
 only the independently creation-bound empty local named volume, and rechecks
 the fixed rootless image account's 1000:1000 ownership. There is no recursive chown.
 Exact mount readback binds name, local driver, source, destination and socket bind;
-extra anonymous volumes or host-socket mounts fail. The mandatory effective Debian
-rootless suid/dev check remains. Docker uses immediate `rm --force` by held ID;
+extra anonymous volumes or host-socket mounts fail. The Debian rootless suid/dev check was specific to the retired fixture. Docker uses immediate `rm --force` by held ID;
 Podman keeps `--force --time 0`. Both require exact owner/name/ID and absence checks.
 
 Docker uses bounded json-file logging. The optional k8s-file descriptor collector
@@ -1140,5 +1146,5 @@ explicit values are never rescued; other contexts retain the ordinary default.
 A fixed legacy-dispatch marker and real Docker prerequisite receipt identify this
 path. It does not relax actor/head admission or count older Podman evidence as
 Docker qualification. New workflow definitions explicitly set Docker and invoke
-the same setup verification. Fresh final-candidate complete and four-lane native
+the same setup verification. Fresh final-candidate complete and two-profile native
 gates still block ready/merge/release claims.

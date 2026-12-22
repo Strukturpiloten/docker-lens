@@ -897,6 +897,7 @@ fn inspect_volume(api: &mut NativeApi, name: &str) -> String {
 #[test]
 #[ignore = "requires an isolated DockerLens native Engine lane"]
 fn live_existing_volume_prerequisite_matches_engine() {
+    crate::native_profile::require_current();
     let run = run_id();
     let prefix = format!("dl-volume-{run}");
     let existing = format!("{prefix}-data");

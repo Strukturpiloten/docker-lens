@@ -1,5 +1,10 @@
 # Original-owner PIDs27 experiment
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 ## Typed source rollout and private proof v2
 
 [ADR 0044](decisions/0044-typed-pids-source-and-proof-v2.md) wires actual local
@@ -13,7 +18,7 @@ worker chains, all 24 samples, and finalization after worker removal. Both one-
 and three-task daemon models fit the unchanged budgets; these simulated kernel,
 Engine and clock facts do not establish native qualification or general fitting
 bounds. See the [measured envelope](native-pids-threaded-contract.md#current-typed-source-authored-envelope).
-Complete final-source gates, independent review, fresh four-lane native evidence
+Complete final-source gates, independent review, fresh native evidence on both upstream profiles
 and whole-lane cleanup remain mandatory. Rootless systemd/delegation remains a
 separate prerequisite; no package release is requested yet.
 
@@ -372,6 +377,6 @@ The immediate reader always runs, including when optional public evidence is
 disabled. The evidence emitter repeats it without changing its nineteen-argument
 ABI and exposes only a closed unadmitted source outcome. Pure tests, prebuilds,
 source review and a passing reader do not replace the complete repository gate,
-genuine exact-candidate 27 four-lane runs, final cleanup, independent review and
+genuine exact-candidate 32-invocation runs on both upstream profiles, final cleanup, independent review and
 eventual downstream qualification. No release or compatibility claim follows
 from source integration alone.

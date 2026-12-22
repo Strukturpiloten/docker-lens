@@ -117,8 +117,6 @@ REQUIRED_SHAPES = {
                       "RestartOnFailureUnlimited", "RestartOnFailureLimited"),
 }
 OUTER_IMAGE_NAMES = {
-    "debian11-rootful": ("docker-debian-11-rootful",),
-    "debian11-rootless": ("docker-debian-11-conformance-rootless", "docker-debian-11-rootless"),
     "upstream-rootful": ("docker-29-rootful",),
     "upstream-rootless": ("docker-29-8-1-conformance-rootless", "docker-29-rootless"),
 }
@@ -513,18 +511,14 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     )
     if image_match is None or image_match[1] not in OUTER_IMAGE_NAMES[lane]:
         raise ValueError("invalid native image identity")
-    if lane.startswith("debian11-"):
-        if package != "20.10.5+dfsg1-1+deb11u2":
-            raise ValueError("invalid Debian package revision")
-    elif package:
+    if package:
         raise ValueError("upstream image has no Debian Engine package")
 
     version = json.loads(version_path.read_text(encoding="utf-8"))
     engine = version.get("Version")
     maximum = version.get("ApiVersion")
     minimum = version.get("MinAPIVersion")
-    expected_engines = ("20.10.5", "20.10.5+dfsg1") if lane.startswith("debian11-") else ("29.8.1",)
-    if engine not in expected_engines:
+    if engine != "29.8.1":
         raise ValueError("unexpected Engine release")
     if not all(isinstance(value, str) and re.fullmatch(r"1\.[0-9]{1,3}", value)
                for value in (maximum, minimum)):
@@ -689,7 +683,6 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
                              "ContainerWorkdir": ["ContainerWorkdir"]})
     # read_port_proof has already required all eight ordered, bound outcomes.
     # Map only complete positive groups, matching NativeCapabilityShape::required_for.
-    # A prescribed Debian IPv6 boundary withholds that whole group, not the others.
     observed_port_shapes = {entry["shape"] for entry in port_probes
                             if entry["outcome"] == "observed"}
     for capability, required in PORT_CAPABILITY_SHAPES.items():
@@ -723,24 +716,21 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
 
     # All five strict readers above are mandatory. Positive effects, zero
     # representation, and default scheduling are complementary proofs.
-    debian = lane.startswith("debian11-")
     if (
         lifecycle_outcomes != [
             "stop_timeout_effective",
-            "health_start_interval_not_effective_on_selected_api"
-            if debian else "health_start_interval_effective",
+            "health_start_interval_effective",
         ]
         or lifecycle_default_effect_outcomes != [
             "stop_timeout_omitted_graceful_zero_forced",
-            "health_start_interval_unsupported_legacy_field"
-            if debian else "health_start_interval_default_equivalent",
+            "health_start_interval_default_equivalent",
         ]
         or health_boundary != {
             "contract": HEALTH_START_INTERVAL_BOUNDARY_CONTRACT,
             "admission": "unadmitted",
             "outcomes": [
                 "omission_configured_absent", "literal_zero_configured_absent",
-                "cli_zero_client_unknown_flag" if debian else "cli_zero_configured_absent",
+                "cli_zero_configured_absent",
             ],
         }
         or runtime_filesystem != {
@@ -921,8 +911,7 @@ def emit(version_path: Path, shapes_path: Path, source_path: Path, network_path:
     # The preceding validator checks every entry in the base raw maps before
     # the separately validated source groups extend them.
     lifecycle_shapes = {name: list(shapes) for name, shapes in LIFECYCLE_SOURCE_SHAPES.items()}
-    if not debian:
-        lifecycle_shapes["HealthStartInterval"] = list(HEALTH_INTERVAL_SOURCE_SHAPES)
+    lifecycle_shapes["HealthStartInterval"] = list(HEALTH_INTERVAL_SOURCE_SHAPES)
     record["capability_outcome"].update(dict.fromkeys(lifecycle_shapes, "available"))
     record["admitted_shapes"].update(lifecycle_shapes)
     # The complete private receipt contributes only closed shape names to the raw maps.

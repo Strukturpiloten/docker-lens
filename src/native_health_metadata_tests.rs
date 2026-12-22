@@ -2789,6 +2789,7 @@ impl ProofTarget {
 #[test]
 #[ignore = "requires the isolated exact-version native Engine harness"]
 fn live_health_metadata_matches_engine() {
+    crate::native_profile::require_current();
     let target = ProofTarget::new();
     let mut run = HealthRun::new();
     let mut cases = Vec::new();

@@ -1126,6 +1126,7 @@ fn memory_borrowed_image_config_refuses_malformed_or_changed_defaults() {
 #[test]
 #[ignore = "requires exact isolated lane, actual live memory pressure and child victim evidence"]
 fn live_memory_limits_and_effects_match_engine() {
+    crate::native_profile::require_current();
     let backend = source_outer_backend();
     let started = Instant::now();
     let target = ProofTarget::new_for("NATIVE_MEMORY_PROOF_PATH", FILENAME);

@@ -24,7 +24,7 @@ class NetworkAttachmentEvidenceTests(unittest.TestCase):
                              package="20.10.5+dfsg1-1+deb11u2" if debian else "", **options)
 
     def test_complete_native_groups_project_only_closed_markers_for_all_lanes(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = self.emit(lane)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -55,7 +55,7 @@ class NetworkAttachmentEvidenceTests(unittest.TestCase):
             "static_endpoints": "both_families_individual_create_and_connect_verified",
         }
         self.assertEqual(current["properties"]["network_rich_bridge"], {"const": expected})
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, path = external_network.ExternalNetworkEvidenceTests.emit(self, lane)
                 self.assertEqual(result.returncode, 0, result.stderr)

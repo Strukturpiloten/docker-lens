@@ -1,5 +1,12 @@
 # Architecture
 
+## Active native profile policy
+
+[ADR 0070](decisions/0070-upstream-profile-qualification.md) selects the
+upstream Engine 29.8.1 rootful and rootless profiles. Prior four-profile and
+Debian evidence below remains historical. Current candidates require both
+active profiles and all mandatory checks. API negotiation is unchanged.
+
 ## Explicit logging source invocation 32
 
 [ADR 0050](decisions/0050-logging-native-source-proof.md) registers logging
@@ -16,7 +23,7 @@ revalidates the private proof and adds only the closed logging dispositions to
 `resource_logging_source` under `resource-logging-native-source-v2`.
 [ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md) governs
 that raw-source projection. Rotation, durability and broad default behavior
-remain outside the fixture. The exact four-lane run and its measured resource
+remain outside the fixture. The exact two-profile run and its measured resource
 fit and cleanup remain pending.
 
 ## Named capabilities source invocation 31
@@ -29,7 +36,7 @@ transitions; the three unmodified product artifacts establish exact configured
 retention and consistent namespace-local kernel state against measured defaults.
 The mandatory private reader recomputes raw evidence without public projection
 or admission. Complete final-source review/gates and fresh exact-candidate
-four-lane whole 32 time/output fit and cleanup remain pending. Logging32 follows capabilities31/read under ADR 0050.
+time and output fit across both 32-invocation profiles and cleanup remain pending. Logging32 follows capabilities31/read under ADR 0050.
 
 ## Inner memory source invocation 30
 
@@ -42,8 +49,9 @@ parent release and the genuine final Engine flag. Private guest root `/` is vali
 hidden ancestors remain unobserved. Actual child 137 and supervisor-propagated
 parent 137 are distinct. [ADR 0061](decisions/0061-resource-logging-raw-source-dispositions.md)
 adds finite memory case dispositions to current raw evidence after the strict reader succeeds;
-capability and catalogue admission remain unchanged. Complete final-source gates, independent review and fresh four-profile
-whole 32 execution/fit/cleanup remain pending. Capabilities31 source follows
+capability and catalogue admission remain unchanged. Complete final-source gates,
+independent review and fresh 32-invocation execution, fit and cleanup on both
+upstream profiles remain pending. Capabilities31 source follows
 under ADR 0049; logging32/read follows under ADR 0050.
 
 
@@ -61,7 +69,7 @@ paired device-bind ENOENT under
 [ADR 0066](decisions/0066-device-mapping-release-deferral.md). Both outcomes
 are source-only and unadmitted. The fixture covers configured read permission
 and EOF. It leaves write and device creation outside its scope. Fresh
-exact-candidate four-lane qualification, measured fit and verified cleanup
+exact-candidate two-profile qualification, measured fit and verified cleanup
 remain pending.
 
 ## Hostname/resolver private proof v2
@@ -103,7 +111,7 @@ eleven-expansion ceiling; missing maps do not borrow a peer's lookup.
 The original request/body/time/global cleanup caps and public duplicate-network
 refusal remain unchanged; 84 normal cleanup captures cover containers and bridges.
 Original lane EXIT cleanup remains mandatory. Full final-source checks and fresh
-exact-candidate four-lane32-call qualification remain pending; source wiring
+exact-candidate qualification across both 32-invocation profiles remain pending; source wiring
 cannot bypass strict rootless PIDs/delegation or hosted-runtime prerequisites.
 
 ## Typed PIDs source and private proof v2
@@ -146,7 +154,7 @@ profiles for candidate rehearsal; EntrypointClear remains withheld. No public
 Rust/private ABI, 26-call order, native I/O or pin changes. Old native26 is a
 semantic prerequisite. Source run40119803977/attempt1 independently qualifies
 source a36e42fb, not the later admission head. On the exact final commit, all
-[32 checks](verification.md) must pass in each of the four profiles.
+[32 checks](verification.md) must pass in each of the two active profiles.
 Complete/package checks, independent review and downstream acceptance remain
 required.
 
@@ -180,7 +188,8 @@ Kernel cleanup retains complete-body ownership projection and known-ID guard.
 Emitter output adds only closed unadmitted observations; capability maps,
 catalogue, dependencies, pins and public request semantics do not change.
 Source controls do not qualify native behavior; final complete and genuine
-exact-candidate 26-invocation four-lane gates and independent review remain due.
+exact-candidate 32-invocation gates on both upstream profiles and independent
+review remain due.
 
 ## Preceding 23-call checkpoint and maintained policy
 
@@ -290,16 +299,16 @@ boundaries; no executor, native authority or capability admission is added.
    from an exact Debian package revision, the reported Engine release,
    advertised maximum API, negotiated acquisition API, tested rendering API,
    and daemon mode. Catalog discovery returns its SHA-256 evidence key. The
-   candidate catalog selects four exact records from independently reviewed
+   historical candidate catalog selected four exact records from independently reviewed
    run `40119803977`, attempt 1, source
    `a36e42fbaeee6585c954948c9fe3a8686d86018b`, under ADR 0037.
    Only CommandClear/[ClearCommand] is added beyond ADR 0019's complete groups.
-   Debian admits exactly 31 capabilities/48 shapes; upstream adds only the
+   Debian admitted 31 capabilities/48 shapes at that checkpoint. Upstream added
    complete IPv6 port group for 32/50. All seven historical cohorts remain
    immutable. ADR 0012's six actual authored fixture volume-only consumer gate
    and fresh reviewed actual Nextcloud/Supabase bind and desired external
    expectation consumers remain required.
-   Each changed candidate and release needs fresh complete and four-lane
+   Each changed candidate and release needs fresh complete and two-profile
    native gates before a compatibility claim. The operation graph
    retains the chosen context and
    checks standalone containers, named volumes, bridge networks, and each
@@ -331,7 +340,7 @@ resources remain explicit `RequireExisting` graph steps and protected
 artifact prerequisites; they emit no create request and do not claim
 existence. A container's first attachment is in its create request, while
 each later attachment has its own step ID and inert network-connect request.
-The four exact profiles retain reviewed external-network and internal-bridge
+The two active upstream profiles retain reviewed external-network and internal-bridge
 groups and now admit network labels, primary/secondary aliases and ordered
 multiple attachments under ADR 0016. Network IPv6, IPAM, options and static
 addresses still await separate exact-lane admission. Container labels, shell
@@ -399,7 +408,7 @@ and historical evidence remain unchanged. ADR 0018 selects authenticated source
 run `37788762974` at Debian 29/46 and upstream 30/48 for candidate rehearsal;
 ADR 0019 retains those groups and adds only the StopSignal singleton.
 Definitions or offline controls grant no native compatibility. On the exact final
-commit, all [32 checks](verification.md) must pass in each of the four profiles
+commit, all [32 checks](verification.md) must pass in each of the two active profiles
 with authenticated evidence. Independent review and the separate ADR
 0012/0016/0018/0019 consumer gates remain required before ready/merge. No source
 run qualifies a changed candidate.
@@ -416,7 +425,7 @@ coherent application source groups.
 explicitly supersedes only ADR 0010's admission sequencing: sealed positive
 candidate records enable pre-merge consumer rehearsal, not production
 admission. Merge/main/release remain blocked until fresh exact-final-candidate
-four-lane native proof, independently reviewed six-authored-fixture volume-only
+two-profile native proof, independently reviewed six-authored-fixture volume-only
 consumer rehearsal, reviewed actual Nextcloud/Supabase schema-2 bind consumers
 and complete gates pass. Neither branch applies requests,
 moves data, or claims application acceptance.
@@ -525,10 +534,9 @@ downstream application acceptance remain separate release evidence.
 
 DockerLens has no BoxFerry or other Lens product dependency. BoxFerry will
 consume a released DockerLens and route all conversions through its neutral
-model. Debian 11 and upstream Engine 29 coverage in both daemon modes uses
+model. Active upstream Engine 29.8.1 coverage in both daemon modes uses
 maintained, digest-pinned GHCR images with native entrypoints. The validation
 harness mounts an explicit named volume at each image's data root and binds
-only a private Unix test socket. Debian package provenance is checked inside
-the image. Genuine native runs and independent review are required before any
+only a private Unix test socket. Genuine native runs and independent review are required before any
 compatibility catalog record is positive; discovering a version number is
 not compatibility evidence.

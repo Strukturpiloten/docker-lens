@@ -14,7 +14,7 @@ const CASES: [&str; 2] = ["omitted", "zero"];
 // Primary's pinned Debian parser-only observation on 2026-10-11:
 // /tmp/dockerlens114-cli-signature-20261011.py. Exit125, empty stdout, exact
 // stderr. Envelope keeps stdout/stderr distinct and retains trailing newlines.
-// This observation does not replace four-lane native source qualification.
+// This observation does not replace native source qualification of the active upstream pair.
 const LEGACY_CLIENT_REJECTION: &[u8] = b"stdout\n\x01stderr\nunknown flag: --health-start-interval\nSee 'docker create --help'.\n\x01status=125\n";
 
 #[derive(PartialEq, Eq)]
@@ -306,6 +306,7 @@ fn terminal_absence(run: &HealthRun) -> bool {
 #[test]
 #[ignore = "requires the isolated exact-profile native harness"]
 fn live_health_start_interval_boundary_matches_engine() {
+    crate::native_profile::require_current();
     let began = Instant::now();
     let target = ProofTarget::new_for("NATIVE_HEALTH_START_INTERVAL_BOUNDARY_PROOF_PATH", FILENAME);
     let mut run = HealthRun::new_for(

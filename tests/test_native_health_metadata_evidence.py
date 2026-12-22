@@ -31,7 +31,7 @@ class HealthMetadataEvidenceTests(unittest.TestCase):
     def test_complete_groups_and_only_closed_projection_for_all_lanes(self):
         schema = json.loads((legacy.ROOT / "docs/native-evidence.schema.json").read_text())
         fields = schema["$defs"]["current_native_lane_manifest"]["properties"]
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane):
                 result, destination = canonical.ExternalNetworkEvidenceTests.emit(self, lane)
                 self.assertEqual(result.returncode, 0, result.stderr)

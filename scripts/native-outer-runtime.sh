@@ -5,10 +5,9 @@
 # Reviewed consumer snapshots can hold native_gnu_timeout.py as mode 0600.
 
 # The caller's exact source/evidence owns pin selection. This mapping admits
-# only the two reviewed image families for their respective lanes.
+# only the reviewed upstream systemd image family for its lane.
 native_outer_systemd_fixture_lane() {
   case "${1%%:*}" in
-    ghcr.io/strukturpiloten/docker-debian-11-conformance-rootless) printf '%s\n' debian11-rootless ;;
     ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless) printf '%s\n' upstream-rootless ;;
     *) return 2 ;;
   esac
@@ -16,6 +15,11 @@ native_outer_systemd_fixture_lane() {
 
 native_outer_fixture_image_mode() {
   local lane=$1 image=$2 owner=$3 guest=$4 required_lane
+  case "$lane:${image%%:*}" in
+    upstream-rootful:ghcr.io/strukturpiloten/docker-debian-11-*|upstream-rootless:ghcr.io/strukturpiloten/docker-debian-11-*) return 2 ;;
+    upstream-rootful:*|upstream-rootless:*) ;;
+    *) return 2 ;;
+  esac
   if ! required_lane=$(native_outer_systemd_fixture_lane "$image"); then
     printf '%s\n' "${lane##*-}"
     return
@@ -77,9 +81,6 @@ native_outer_systemd_guest_check() {
     export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
     systemctl --user is-active --quiet docker.service
     case "$1:$2" in
-      /boxferry-core:debian11-rootless)
-        driver=$(docker --host=unix:///boxferry-core/docker.sock info --format "{{.Driver}}")
-        test "$driver" = vfs ;;
       /boxferry-core:upstream-rootless)
         docker --host=unix:///boxferry-core/docker.sock version --format "{{.Server.Version}}" >/dev/null ;;
     esac
@@ -482,9 +483,6 @@ native_outer_box_bootstrap() {
 test "$$" = 1
 test "$#" = 1
 case "$1" in
-  debian11-rootless)
-    input=/etc/strukturpiloten/docker/daemon.json
-    digest=72041117e9b2ca00740ac1678f028d92d9a39d7a6f0b62cc79692f9f222133c2 ;;
   upstream-rootless)
     input=/etc/systemd/user/docker.service
     digest=59b9e7454a976eff549509c3b72f237707633600d282717d37449b92f087c818 ;;
@@ -516,7 +514,7 @@ native_outer_create_daemon() {
   local -a limits=(--privileged --pids-limit=512 --memory=4g)
   [[ $reference =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $# -le 2 ]] || return 2
   local -n context=$reference
-  [[ ${context[lane]} =~ ^(debian11|upstream)-(rootful|rootless)$ &&
+  [[ ${context[lane]} =~ ^upstream-(rootful|rootless)$ &&
      ${context[guest_dir]} =~ ^/(dockerlens-native|boxferry-core)$ &&
      ${context[name]} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ &&
      ${context[run]} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ &&
@@ -591,7 +589,7 @@ native_outer_create_daemon() {
   # A nested cgroupfs runtime can enable only threaded controllers when
   # the private outer still has direct tasks. Move the sole owned startup
   # process below that root before launching the daemon and its helpers.
-  if [[ ${context[lane]} =~ ^(debian11|upstream)-rootful$ && ${context[owner_key]} == io.dockerlens.native-run &&
+  if [[ ${context[lane]} =~ ^upstream-rootful$ && ${context[owner_key]} == io.dockerlens.native-run &&
         ${context[guest_dir]} == /dockerlens-native ]]; then
     local domain_bootstrap
     domain_bootstrap=$(cat <<'DOCKERLENS_DOMAIN_BOOTSTRAP'
@@ -651,10 +649,6 @@ DOCKERLENS_DOMAIN_BOOTSTRAP
     flags+=(--cgroupns=private)
     start=(/bin/sh -c "$domain_bootstrap" dl-native-domain "${start[@]}")
   fi
-  if [[ ${context[lane]} == debian11-rootless ]]; then
-    flags+=(--oom-score-adj=0 --security-opt apparmor=unconfined)
-    if [[ $image_mode != rootless-systemd ]]; then start+=(--storage-driver=vfs); fi
-  fi
   if [[ -n ${context[apparmor_nonce]:-} ]]; then
     [[ $native_outer_engine == docker && ${context[lane]} == upstream-rootless &&
        ${context[apparmor_nonce]} =~ ^[0-9a-f]{32}$ ]] || return 2
@@ -694,7 +688,6 @@ DOCKERLENS_DOMAIN_BOOTSTRAP
     else
       mount+=:U
     fi
-    if [[ ${context[lane]} == debian11-rootless ]]; then mount+=,suid,dev; fi
     flags+=(--image-volume=ignore --log-driver=k8s-file --log-opt "path=${context[log_path]}" --log-opt max-size=1048576)
   else
     flags+=(--cpu-period=100000 --cpu-quota=200000 --log-driver=json-file --log-opt max-size=1m --log-opt max-file=1)

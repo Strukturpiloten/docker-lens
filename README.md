@@ -9,7 +9,7 @@ configuration and one bounded canary read or the closed `none` refusal.
 projects the private `logging-v2` result through raw
 `resource-logging-native-source-v2` and the bounded invocation 29 device read
 through raw `device_mapping_source`. Both projections are source-only and
-unadmitted. Fresh exact-candidate four-lane qualification, including actual
+unadmitted. Fresh exact-candidate two-profile qualification, including actual
 byte and time use and verified cleanup, remains pending.
 
 The current [hostname/resolver contract](docs/native-hostname-contract.md) and
@@ -41,9 +41,9 @@ Building DockerLens requires Rust 1.98.1 or newer. The repository pins Rust
 DockerLens is a native Docker Engine library under construction. The current
 crate establishes privacy, observation, bounded explicit Unix-socket acquisition,
 pure Engine JSON decoding, and inert standalone target planning and rendering.
-It does not execute a target. Four exact profiles backed by reviewed native
-source records are available for inert rendering. Each changed candidate and
-release must pass fresh complete and four-lane native gates before a
+It does not execute a target. Two exact upstream Engine 29.8.1 profiles, rootful
+and rootless, are selected for inert rendering. Each changed candidate and
+release must pass fresh complete and two-profile native gates before a
 compatibility claim.
 
 The bounded #31 recovery restores the preserved health-interval boundary and
@@ -60,7 +60,8 @@ explicit Exec-entrypoint guard. EntrypointClear remains withheld.
 [ADR 0057](docs/decisions/0057-lifecycle-raw-source-projection.md) separately
 adds the complete lifecycle groups to current raw lane evidence after all
 mandatory readers, with health start interval limited to upstream lanes.
-The reviewed profile selection stays under ADR 0037.
+The selected upstream evidence follows ADR 0037 and the active profile boundary
+in [ADR 0070](docs/decisions/0070-upstream-profile-qualification.md).
 The preserved 28-call
 inventory remains pending reconciliation; twenty-three is not milestone completion.
 Historical evidence does not qualify this changed candidate.
@@ -78,7 +79,7 @@ profile policy remain unchanged. The current source sequence appends the
 owner scope after the unchanged first 26 calls. Its bounded prebuild, six-case
 producer and immediate independent reader run before deferred publication or
 outer cleanup, including without public emission. Only an unadmitted PIDs
-source outcome is added. Fresh exact-candidate four-lane qualification of the
+source outcome is added. Fresh exact-candidate two-profile qualification of the
 current 32-call lane, whole-lane cleanup and milestone completion remain pending.
 
 The current [typed PIDs source](docs/native-pids-threaded-contract.md) supports
@@ -105,8 +106,8 @@ are available as inert data. The candidate selects the independently reviewed
 CommandClear source cohort from run `40119803977`, attempt 1, source
 `a36e42fbaeee6585c954948c9fe3a8686d86018b`, under
 [ADR 0037](docs/decisions/0037-reviewed-command-clear-cohort.md). Exact Debian
-profiles admit 31 capabilities/48 shapes; upstream profiles add only the
-complete IPv6 port group, for 32/50. The machine records preserve all seven
+profiles were historical at 31 capabilities/48 shapes. The selected upstream
+profiles retain the complete IPv6 port group, for 32/50. The machine records preserve all seven
 earlier cohorts byte-exact.
 
 The selection retains complete common IPv4/repeated/exposed-only/ephemeral port,
@@ -127,7 +128,7 @@ representations retain their existing behavior.
 
 This is candidate pre-merge rehearsal admission. Production merge, main
 admission and release remain blocked until fresh exact-final-candidate complete
-and four-lane 32-invocation native gates, fresh independently reviewed volume-only
+and two-profile 32-invocation native gates, fresh independently reviewed volume-only
 consumer rehearsals of all six actual authored fixtures under
 [ADR 0012](docs/decisions/0012-candidate-volume-label-admission.md), and reviewed
 BoxFerry consumers of the actual Nextcloud/Supabase binds and desired external
@@ -141,8 +142,8 @@ the finite remaining shapes, evidence, and implementation owners; the current
 0.1.0 surface is the foundation, not completion of that ledger.
 BoxFerry integration is a separate stream in
 [BoxFerry #343](https://github.com/Strukturpiloten/boxferry/issues/343).
-Debian 11 Docker Engine support is bounded by exact reviewed native evidence; Debian 11
-Compose compatibility and Swarm mode are separate discussion topics.
+Debian 11 profiles are retired from active qualification. Historical evidence
+remains available. Compose compatibility and Swarm mode are separate topics.
 
 ## Contract boundaries
 
@@ -184,7 +185,7 @@ schema support and fresh integrated verification remain required.
   package revision, the reported Engine release, advertised maximum API,
   negotiated acquisition API, tested rendering API, and daemon mode. The
   reviewed catalog exposes exact profiles and their immutable evidence digests;
-  callers cannot manufacture positive planning claims. It contains four exact
+  callers cannot manufacture positive planning claims. It contains two active upstream
   profiles backed by reviewed native source records. Offline planning does not invent
   a live observation. The operation graph retains the resolved context and
   checks capabilities for each requested standalone shape.
@@ -201,8 +202,8 @@ schema support and fresh integrated verification remain required.
   external network and volume prerequisites use the [complete inert review
   artifact](docs/complete-artifact.md) instead.
 
-Native conformance has separate maintained Debian 11 and upstream Engine 29
-rootful/rootless image lanes, each pinned by tag and digest. Passing hosted
+Native conformance selects upstream Engine 29.8.1 rootful and rootless
+image lanes, each pinned by tag and digest. Passing hosted
 evidence for live #10 acquisition and #12 target
 request conformance is required before any compatibility claim. See
 [architecture](docs/architecture.md) and
@@ -213,7 +214,7 @@ rootful Podman; admitted hosted native jobs explicitly select verified local
 rootful Docker. Both orchestrate owned inner fixtures in the existing shared host
 store, never use the host daemon as the test subject or mount its socket into a
 guest. There is no runtime fallback. This backend still needs fresh exact-candidate
-four-lane qualification; mocked controls are not native evidence.
+two-profile qualification; mocked controls are not native evidence.
 
 Hosted outer-Docker upstream-rootless uses a maintained, per-job
 [userns profile prerequisite](docs/native-outer-runtime.md#maintained-github-runner-upstream-rootless-userns-prerequisite)

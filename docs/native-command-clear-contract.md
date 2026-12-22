@@ -1,5 +1,10 @@
 # Native command and entrypoint clear source contract
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 `command-clear-v1` is a bounded DockerLens #31 test-only source recovery.
 Product target planning and rendering remain inert. The proof creates no public
 profile, catalogue selection or compatibility claim. Historical records remain
@@ -82,7 +87,7 @@ the original strict four-control proof and its derived image. The raw
 `entrypoint_clear_inherited_cmd` outcome carries only its contract, wire scope,
 fixed verified outcome and raw-source/catalogue authority. The old private
 proof and raw CommandClear fields retain their existing contract. Fresh
-four-lane evidence and a separate review are still required for EntrypointClear
+evidence on both upstream profiles and a separate review are still required for EntrypointClear
 catalogue admission.
 
 ## Public projection validation
@@ -94,7 +99,7 @@ reader; port outcomes come from the unchanged complete context-bound port reader
 Only closed identity-v1/v2 and validated port contexts are supported, not arbitrary
 baseline maps or receipt-selected versions. Synthetic fully observed Debian port
 controls remain distinct from canonical expected-negative lanes. Tests compare
-independent full literal canonical maps on all four lanes.
+independent full literal canonical maps for the active upstream lanes.
 
 The additive disconnected raw subset in `native-evidence.schema.json` documents
 but does not alone validate acceptance. Reviewed-catalogue policy checks encountered
@@ -106,7 +111,7 @@ None-version policy is not generalized. Exact source/run/hash/file-set and
 raw-to-envelope equality checks remain mandatory. All historical bytes remain
 unchanged. The independent source receipt covers the exact four raw/envelope
 pairings, not the later mutable admission diff or final head. Final complete and
-fresh exact-final-head four-lane26 gates, review and inherited actual consumers
+fresh exact-final-head 32-invocation gates on both upstream profiles, review and inherited actual consumers
 remain due at the trusted-harness/public-projection tier, not private-proof replay.
 
 ## Independent process oracle
@@ -235,6 +240,6 @@ binary redistribution or public API is introduced.
 
 The focused Python policy controls establish only source validation. This
 change has not executed native lanes. Complete final-edit gates, integrated
-exact-head execution of the [current canonical four-lane suite](verification.md)
+exact-head execution of the [current canonical two-profile suite](verification.md)
 and independent review remain the primary's responsibility. Missing process
 observations are a real failure, never a skip.

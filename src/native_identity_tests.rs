@@ -1517,6 +1517,7 @@ fn identity_proof_rejects_incomplete_foreign_duplicate_and_uncertain_ledgers() {
 #[test]
 #[ignore = "requires the isolated exact-version native Engine harness"]
 fn live_container_process_identity_matches_engine() {
+    crate::native_profile::require_current();
     let mut run = IdentityRun::new();
     let cases = cases(&run.run);
     let path = PathBuf::from(required("NATIVE_IDENTITY_PROBES_PATH"));

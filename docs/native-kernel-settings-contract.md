@@ -1,5 +1,10 @@
 # No-new-privileges and IPv4 forwarding source proof
 
+Current native qualification uses the upstream Engine 29.8.1 rootful and
+rootless profiles under [ADR 0070](decisions/0070-upstream-profile-qualification.md).
+Earlier Debian and four-profile observations below retain their historical scope.
+
+
 ## Private v4 comparison
 
 [ADR 0069](decisions/0069-kernel-settings-slot-eight-retirement.md) records the
@@ -63,8 +68,9 @@ continuity, retirement, chronology and accounting. Private
 `kernel-settings-v3.json` uses `schema_version` 3 and retains the 16 KiB bound.
 Its public `kernel_settings_contract` value was `kernel-settings-v3`.
 The public raw scope and eligibility remain unchanged. No v2 fallback
-qualifies the live v3 proof. Fresh exact-candidate four-profile qualification,
-actual fit, verified cleanup and independent review remain pending.
+qualified the live v3 proof. At that historical checkpoint, fresh exact-candidate
+four-profile qualification, actual fit, verified cleanup and independent review
+remained pending.
 
 ## Original failed START attribution
 
@@ -172,8 +178,8 @@ including the work retirement, both acquisition reservations and final reads.
 The one 180-second owner deadline has up to 112 seconds for Work and retirement,
 46 for terminal cleanup and 22 for final reads and proof publication. The held
 reader checks measured phase offsets and the actual acquisition intervals. These
-limits describe resource capacity. Fresh four-lane elapsed, body, cleanup and
-effect evidence remains required.
+limits describe historical resource capacity. Fresh elapsed, body, cleanup and
+effect evidence remains required for both active profiles.
 
 The v2 private child was `kernel-settings-v2.json`. Its mandatory child
 reader and emitter required v2. The retained raw scope
@@ -190,8 +196,8 @@ closed unadmitted source observations and no selected catalogue admission. The k
 cleanup repair changes no shared transport/helper, private proof protocol,
 registration, unadmitted projection, catalogue, product API, workflow, operational pin,
 dependency or ADR. No native resources are launched by its pure mocked-transport
-or syntax controls. Fresh exact-candidate four-lane qualification and independent
-review remain required. Host capture stays deferred.
+or syntax controls. Fresh exact-candidate qualification on both active profiles
+and independent review remain required. Host capture stays deferred.
 
 ### Finite configured and actual boundaries
 
@@ -422,7 +428,8 @@ upstream Engine 29.8.1, with existing BusyBox/image provenance and pins. No
 binary or private proof payload is redistributed; no Renovate extraction changes.
 
 Rust formatting/compilation, coherent main-owned integration, complete gates,
-fresh exact-candidate four-lane native evidence and independent review remain
+fresh exact-candidate native evidence on both active profiles and independent
+review remain
 required. No application, full migration, release, publication or deployment
 acceptance follows from this source-only preparation.
 
@@ -455,5 +462,6 @@ five owner scopes: the original five children, hostname alone, then one scope
 per new family. Command-clear remains outside every owner scope. Mandatory
 strict readers run immediately after each new child, even without emission,
 and before the AppArmor non-acceptance barrier. Fresh exact-final-candidate
-26-invocation four-lane qualification and independent review remain required.
+32-invocation qualification on both active profiles and independent review remain
+required.
 There is no reviewed catalogue admission or native compatibility claim.

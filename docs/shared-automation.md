@@ -1,6 +1,6 @@
 # Shared development automation
 
-DockerLens owns its product tests, native admission, four exact native lanes,
+DockerLens owns its product tests, native admission, two exact upstream lanes,
 privacy, budgets and cleanup. BoxFerry owns common development mechanics only.
 The Cargo product graph does not acquire a BoxFerry dependency.
 
@@ -79,7 +79,7 @@ Check binds every PR/queue comparison to its independently checked-out base and
 actual tested merge revision. Main is complete. Its one Required CI aggregate
 rejects missing/failed/cancelled jobs and unexpected skips. PR/queue native
 skips are intentional and claim no native compatibility. Main requires the
-unchanged four-lane native result. The existing main-only hosted prerequisite
+required two-profile native result. The existing main-only hosted prerequisite
 diagnostic and reviewed exact-PR native dispatcher retain their separate
 authority.
 
@@ -109,12 +109,12 @@ DockerLens's published `0.1.0` remains the baseline. See
 
 ## Fixed native fixture pins
 
-Routine Renovate updates are disabled for five tag/digest tuples in
-`scripts/native-conformance.sh`. The group covers
-`docker-29-rootful`, `docker-29-8-1-conformance-rootless`,
-`docker-debian-11-rootful` and `docker-debian-11-conformance-rootless` under
-`ghcr.io/strukturpiloten`, plus `docker.io/library/busybox`. The replacements
-require separate review and fresh native qualification. Ordinary Rust
+Routine Renovate updates are disabled for three active tag/digest tuples in
+`scripts/native-conformance.sh`. The group covers `docker-29-rootful` and
+`docker-29-8-1-conformance-rootless` under `ghcr.io/strukturpiloten`, plus
+`docker.io/library/busybox`. Replacements require separate review and fresh
+native qualification. Historical Debian pins remain in their evidence records. No manual-only Renovate
+stream is added. Ordinary Rust
 dependencies, development tools, shared sources, nearby image names and other
 paths retain the shared integrity, age and compatibility rules.
 

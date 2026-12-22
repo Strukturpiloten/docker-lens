@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
-from test_native_memory_proof import LANES, mutations
+from test_native_memory_proof import mutations
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,7 +26,7 @@ class MemoryEvidenceTests(unittest.TestCase):
                               "NATIVE_OUTER_ENGINE": backend}, capture_output=True, text=True, timeout=10, check=False)
 
     def test_all_lanes_and_backends_require_private_proof_without_public_admission(self):
-        for lane in LANES:
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):
                     result, path = self.emit(lane, outer_backend=backend, data_only=True)

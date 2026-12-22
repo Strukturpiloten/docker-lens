@@ -128,7 +128,7 @@ class KernelStartDiagnosticTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (baseline.returncode, baseline.stdout, baseline.stderr))
         for data, lane, status in (
-            (raw, "debian11-rootless", 101),
+            (raw, "upstream-rootful", 101),
             (raw, "upstream-rootless", 124),
             (raw.replace(self.wait_site, self.wait_site.replace(":9:", ":5:")), "upstream-rootless", 101),
             (raw.replace(row + "\n", "").replace(CLEANUP, CLEANUP + "\n" + row), "upstream-rootless", 101),

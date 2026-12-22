@@ -1,5 +1,8 @@
 # Architecture decisions
 
+- [0070: Upstream native qualification profiles](0070-upstream-profile-qualification.md)
+  selects two active profiles and preserves historical evidence.
+
 - [0069: Kernel settings slot 8 retirement comparison](0069-kernel-settings-slot-eight-retirement.md)
   versions the private schedule for evaluation, with qualification pending.
 
@@ -11,7 +14,8 @@
 
 - [0066: Device mapping release deferral](0066-device-mapping-release-deferral.md)
   keeps the positive device proof and defines the narrowly scoped paired
-  upstream rootless refusal for 0.2.0 verification.
+  upstream rootless refusal for 0.2.0 verification. Active profile scope follows
+  [ADR 0070](0070-upstream-profile-qualification.md).
 - [0065: Verified zero-offset clocks for PIDs source conformance](0065-zero-clock-domain-pids-source.md)
 - [0064: Independently authored kernel settings](0064-independent-kernel-settings-source.md)
 - [0063: Independent init and read-only rootfs source matrix](0063-independent-init-rootfs-source-matrix.md)
@@ -70,6 +74,7 @@
 - [0047: Device mapping native source proof](0047-device-mapping-native-source-proof.md)
   appends only device29 after PIDs27/read and nofile28/read; supersedes only
   ADR0046's roster/owner counts to 29/eight, retaining resolver and non-admission rules.
+  Active profile scope follows [ADR 0070](0070-upstream-profile-qualification.md).
 
 - [0046: Hostname and resolver source proof v2](0046-hostname-resolver-source-proof-v2.md)
   expands invocation 22 under its existing owner and limits, requires private v2,
@@ -109,6 +114,7 @@ barrier is superseded while its historical evidence keeps its original status.
 - [0002: Capture and offline target profiles](0002-capture-and-offline-target-profiles.md)
 - [0003: Inert standalone targets](0003-inert-standalone-targets.md)
 - [0004: Maintained native Engine images](0004-maintained-native-engine-images.md)
+  Active profile scope follows [ADR 0070](0070-upstream-profile-qualification.md).
 - [0005: Standalone migration checkpoint](0005-standalone-migration-checkpoint.md)
 - [0006: Typed standalone networks](0006-typed-standalone-networks.md)
 - [0007: Typed standalone containers](0007-typed-standalone-containers.md)
@@ -129,6 +135,7 @@ barrier is superseded while its historical evidence keeps its original status.
 - [0021: Seed the trusted shared reader](0021-shared-automation-bootstrap.md)
 - [0022: Shared development automation](0022-shared-development-automation.md)
 - [0023: Development and published API checks](0023-development-and-published-api-checks.md)
+  Active profile scope follows [ADR 0070](0070-upstream-profile-qualification.md).
 - [0024: Protected DockerLens crate publication](0024-protected-crate-publication.md)
 - [0036: Guarded CommandClear raw-source projection](0036-command-clear-native-source-projection.md)
 - [0037: Reviewed CommandClear cohort](0037-reviewed-command-clear-cohort.md)

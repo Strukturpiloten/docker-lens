@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 import test_native_evidence as legacy
 import test_native_external_network_evidence as canonical
-from test_native_device_mapping_proof import LANES, mutations, paired_refusal
+from test_native_device_mapping_proof import mutations, paired_refusal
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,7 +26,7 @@ class DeviceMappingEvidenceTests(unittest.TestCase):
                               "NATIVE_OUTER_ENGINE": backend}, capture_output=True, text=True, timeout=10, check=False)
 
     def test_all_lanes_and_backends_require_private_proof_without_public_admission(self):
-        for lane in LANES:
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for backend in ("podman", "docker"):
                 with self.subTest(lane=lane, backend=backend):
                     result, path = self.emit(lane, outer_backend=backend, data_only=True)
@@ -54,7 +54,7 @@ class DeviceMappingEvidenceTests(unittest.TestCase):
                     self.assertEqual(result.stderr, "native evidence rejected\n")
 
     def test_paired_refusal_emits_only_the_scoped_label_after_private_revalidation(self):
-        for lane in LANES:
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for backend in ("podman", "docker"):
                 result, path = self.emit(lane, outer_backend=backend, data_only=True)
                 self.assertEqual(result.returncode, 0, result.stderr)

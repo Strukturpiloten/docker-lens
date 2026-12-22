@@ -3,7 +3,8 @@
 DockerLens #129 adds a read-only bootstrap to the existing Check workflow. It
 does not import the unmerged runtime integration, run the native cohort, activate
 a Docker backend, install packages, change services/policy, or qualify a runtime.
-Main's nineteen native tests in each of four lanes remain unchanged. No package
+Main requires 32 native selectors on both upstream Engine 29.8.1 profiles.
+Rootful and rootless each retain their mandatory readers and cleanup. No package
 release, publication or deployment is part of this diagnostic.
 
 ## Dispatch and evidence binding

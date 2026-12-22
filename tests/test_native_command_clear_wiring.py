@@ -281,7 +281,7 @@ else:
 
         harness = (ROOT / "scripts/native-conformance.sh").read_text()
         adapter = harness.split("<<'COMMAND_CLEAR_PROOF'\n", 1)[1].split("\nCOMMAND_CLEAR_PROOF", 1)[0]
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             with self.subTest(lane=lane), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 proof = fixture(lane)
@@ -348,7 +348,7 @@ else:
         start = harness.index('python3 "$script_dir/native_hostname_proof.py"')
         tail = harness[start:harness.index('publish_native_evidence() {', start)]
         tail = tail.replace('"$(dirname "$0")/run-exact-native-test.sh"', 'command_wrapper')
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for fault in ("none", "hostname_missing", "hostname_context", "command_missing",
                           "command_effect", "command_cleanup", "native_failure",
                           "shm_size_missing", "supplementary_groups_missing", "kernel_settings_missing",
@@ -588,7 +588,7 @@ class CommandClearEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
 
     def test_all_lanes_project_only_guarded_raw_source_singleton_and_exact_baseline(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout + result.stderr, "")
@@ -628,7 +628,7 @@ class CommandClearEvidenceTests(unittest.TestCase):
                 self.assertFalse(destination.exists())
 
     def test_missing_either_proof_never_publishes_on_any_lane(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for option in ("hostname_missing", "command_clear_missing", "inherited_cmd_missing"):
                 result, path = self.emit(lane, **{option: True})
                 self.assertNotEqual(result.returncode, 0)

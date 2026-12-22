@@ -356,7 +356,7 @@ class HostnameEvidenceTests(unittest.TestCase):
     emit = external.ExternalNetworkEvidenceTests.emit
 
     def test_all_lanes_emit_complete_resolver_and_scoped_hostname_groups(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout + result.stderr, "")
@@ -388,7 +388,7 @@ class HostnameEvidenceTests(unittest.TestCase):
 
     def test_missing_or_invalid_resolver_never_publishes_on_any_lane(self):
         from test_native_hostname_proof import fixture
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             for fault in ("missing", "old_private_version", "old_resolver_version", "missing_family",
                           "wrong_configured_dns", "wrong_nameserver", "wrong_configured_host", "duplicate_host",
                           "reordered_dns", "reordered_hosts", "inherited_dns_claim", "unrelated_host",
@@ -431,7 +431,7 @@ class HostnameEvidenceTests(unittest.TestCase):
                     self.assertNotIn(SECRET, result.stdout + result.stderr)
 
     def test_missing_hostname_never_publishes_on_any_lane(self):
-        for lane in ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless"):
+        for lane in ("upstream-rootful", "upstream-rootless"):
             result, path = self.emit(lane, hostname_missing=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(path.exists())
