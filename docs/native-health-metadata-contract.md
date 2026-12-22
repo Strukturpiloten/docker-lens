@@ -14,6 +14,24 @@ The dev-only libc pin uses its already locked version/checksum and existing
 Cargo Renovate ownership; product dependencies are unchanged. No release,
 publication or deployment is authorized by this contract.
 
+## Disabled health successor
+
+The current [ADR 0058](decisions/0058-disabled-health-raw-source-projection.md)
+versions the private proof as `health-metadata-v2` and adds the closed
+`DisabledHealthcheck` observation. Both disabled roles must retain the literal
+`["NONE"]` from exact native inspect and independently pass the running,
+same-start, absent health-state and absent sentinel controls. The raw
+`health-disabled-native-source-v1` projection adds only `HealthDisabled` with that
+one shape and withholds catalogue admission. The version-1 contract below
+describes the historical source and its original output. The complete current
+raw lane JSON validates against `$defs.current_native_lane_manifest` in
+[the native evidence schema](native-evidence.schema.json).
+
+The current producer corroborates the Engine and CLI mode with the
+[shared effective-UID check](verification.md#debian-rootless-serving-daemon-in-shared-uid-checks).
+This supplies the same numeric fact and retains the original acquisition,
+command budget and cleanup obligations.
+
 ## Finite contract
 
 The ordered source shapes are exactly `ContainerCreateLabels`,

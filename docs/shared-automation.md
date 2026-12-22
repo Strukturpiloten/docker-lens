@@ -44,8 +44,9 @@ The Action pin has its own ordinary 72-hour Renovate rule; it does not have to m
 the producer's setup-node Action pin.
 
 Local setup accepts only the exact CI or Dev Container Node versions from that same
-immutable source. These two reviewed contexts currently differ; a semver-compatible
-ambient version is not an extra fallback. Query the hosted requirement without Node:
+immutable source. These independently selected contexts may differ and currently
+both select Node 24.22.1. A semver-compatible ambient version is not an extra
+fallback. Query the hosted requirement without Node:
 
 ```console
 python3 scripts/validation-plan.py run --task node-toolchain
@@ -91,11 +92,10 @@ queue path. Native fixture qualification remains a separate product boundary.
 
 ## Native and release limitations
 
-The current harness still requires outer Podman on local and hosted callers.
-DockerLens #127 / held PR #128 and BoxFerry #469 own the required hosted Docker
-backend rollout and fresh qualification. The Renovate test-container extractor
-separately selects Docker on GitHub and Podman locally; this proves no native
-Engine behavior.
+The [canonical native harness](native-outer-runtime.md) uses outer Podman
+locally and verifies outer Docker for admitted hosted native jobs. Every
+changed candidate needs fresh qualification. The Renovate test-container
+extractor selects its backend separately and supplies no native Engine evidence.
 
 Release validation explicitly selects published API against the canonical
 registry baseline and actual chosen manifest version. Its final required guard
@@ -109,14 +109,14 @@ DockerLens's published `0.1.0` remains the baseline. See
 
 ## Fixed native fixture pins
 
-Routine Renovate updates are disabled for the three active tag/digest tuples
-in `scripts/native-conformance.sh`. They are `docker-29-rootful` and
-`docker-29-rootless` under `ghcr.io/strukturpiloten`, and
+Routine Renovate updates are disabled for three active tag/digest tuples in
+`scripts/native-conformance.sh`. The group covers `docker-29-rootful` and
+`docker-29-8-1-conformance-rootless` under `ghcr.io/strukturpiloten`, plus
 `docker.io/library/busybox`. Replacements require separate review and fresh
 native qualification. Historical Debian pins remain in their evidence records. No manual-only Renovate
-stream is added. Ordinary Rust dependencies, development tools,
-shared sources, nearby image names and other paths remain automatic under the
-shared integrity, age and compatibility rules.
+stream is added. Ordinary Rust
+dependencies, development tools, shared sources, nearby image names and other
+paths retain the shared integrity, age and compatibility rules.
 
 ## Admitted API source and pending consumer validation
 

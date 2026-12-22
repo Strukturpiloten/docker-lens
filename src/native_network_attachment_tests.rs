@@ -2,6 +2,7 @@
 use crate::acquisition::{Endpoint, Limits, NativeId, Selector, acquire};
 use crate::decoder::decode_capture;
 use crate::evidence::CaptureRoute;
+use crate::native_daemon_uid::{UidOracle, UidSlot};
 use crate::observation::ResourceRef;
 use crate::target::{
     Argument, ContainerIntent, ContainerLabel, ContainerSettings, DockerApiRenderer, DockerPlanner,
@@ -30,6 +31,9 @@ macro_rules! assert_eq {
         assert!(&$left == &$right, "closed attachment equality failed")
     };
 }
+#[path = "native_network_rich_tests.rs"]
+pub(super) mod rich;
+
 const OWNER: &str = "io.dockerlens.native-run";
 const CONTRACT: &str = "network-attachments-v1";
 const SLOTS: [&str; 5] = [
@@ -50,6 +54,219 @@ const SERVER: &str = "printf network-attachments-canary >/tmp/index.html; httpd 
 const PEER: &str = "sleep 160";
 const SPECIAL: &str = "Grüße \"quoted\" \\ path\nline";
 const OUTPUT_BUDGET: usize = 4 * 1024 * 1024;
+
+// Diagnostic state is separate from resource/uncertainty state. These tokens
+// identify the boundary being checked, never a reconstructed panic reason.
+macro_rules! diagnostic_tokens {
+    ($name:ident { $($variant:ident => $token:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum $name { $($variant),+ }
+        impl $name {
+            fn token(self) -> &'static str {
+                match self { $(Self::$variant => $token),+ }
+            }
+        }
+    };
+}
+diagnostic_tokens!(DiagnosticRole { Context => "context", Oracle => "oracle", Rendered => "rendered" });
+diagnostic_tokens!(WorkStage {
+    OuterContext => "outer_context", EngineVersion => "engine_version", Package => "package",
+    ClientVersion => "client_version", EngineInfo => "engine_info", ClientInfo => "client_info",
+    DaemonMode => "daemon_mode", Acquisition => "acquisition", RequestPlan => "request_plan",
+    PrimaryNetworkCreate => "primary_network_create", SecondaryNetworkCreate => "secondary_network_create",
+    NetworkLabels => "network_labels", ServerCreate => "server_create", ServerStart => "server_start",
+    PrimaryReadback => "primary_readback", SecondaryConnect => "secondary_connect",
+    ConnectedReadback => "connected_readback", PrimaryPeerCreate => "primary_peer_create",
+    PrimaryPeerStart => "primary_peer_start", SecondaryPeerCreate => "secondary_peer_create",
+    SecondaryPeerStart => "secondary_peer_start", TopologyReadback => "topology_readback",
+    PrimaryPeerOwnership => "primary_peer_ownership", PrimaryResolver => "primary_resolver",
+    PrimaryUniqueDns => "primary_unique_dns", PrimarySharedDns => "primary_shared_dns",
+    PrimaryUniqueHttp => "primary_unique_http", PrimarySharedHttp => "primary_shared_http",
+    PrimaryDirectHttp => "primary_direct_http", SecondaryPeerOwnership => "secondary_peer_ownership",
+    SecondaryResolver => "secondary_resolver", SecondaryUniqueDns => "secondary_unique_dns",
+    SecondarySharedDns => "secondary_shared_dns", SecondaryUniqueHttp => "secondary_unique_http",
+    SecondarySharedHttp => "secondary_shared_http", SecondaryDirectHttp => "secondary_direct_http",
+    FinalReadback => "final_readback", RoleRecord => "role_record", OuterReadback => "outer_readback"
+});
+diagnostic_tokens!(CleanupOrigin { Role => "role", Terminal => "terminal", Drop => "drop" });
+diagnostic_tokens!(CleanupOperation {
+    OuterOwnership => "outer_ownership", Inspect => "inspect", Status => "status",
+    Ownership => "ownership", Delete => "delete", NameAbsence => "name_absence", IdAbsence => "id_absence"
+});
+diagnostic_tokens!(DiagnosticSlot {
+    None => "none", PrimaryNetwork => "primary_network", SecondaryNetwork => "secondary_network",
+    OrdinaryNetwork => "ordinary_network",
+    Server => "server", PrimaryPeer => "primary_peer", SecondaryPeer => "secondary_peer"
+});
+
+enum EffectSide {
+    Primary,
+    Secondary,
+}
+impl EffectSide {
+    fn stages(self) -> [WorkStage; 7] {
+        match self {
+            Self::Primary => [
+                WorkStage::PrimaryPeerOwnership,
+                WorkStage::PrimaryResolver,
+                WorkStage::PrimaryUniqueDns,
+                WorkStage::PrimarySharedDns,
+                WorkStage::PrimaryUniqueHttp,
+                WorkStage::PrimarySharedHttp,
+                WorkStage::PrimaryDirectHttp,
+            ],
+            Self::Secondary => [
+                WorkStage::SecondaryPeerOwnership,
+                WorkStage::SecondaryResolver,
+                WorkStage::SecondaryUniqueDns,
+                WorkStage::SecondarySharedDns,
+                WorkStage::SecondaryUniqueHttp,
+                WorkStage::SecondarySharedHttp,
+                WorkStage::SecondaryDirectHttp,
+            ],
+        }
+    }
+}
+
+impl DiagnosticRole {
+    fn resource(role: &str) -> Self {
+        match role {
+            "oracle" => Self::Oracle,
+            "rendered" => Self::Rendered,
+            _ => unreachable!("closed attachment diagnostic role"),
+        }
+    }
+}
+impl DiagnosticSlot {
+    fn resource(slot: &str) -> Self {
+        match slot {
+            "primary_network" => Self::PrimaryNetwork,
+            "secondary_network" => Self::SecondaryNetwork,
+            "ordinary_network" => Self::OrdinaryNetwork,
+            "server" => Self::Server,
+            "primary_peer" => Self::PrimaryPeer,
+            "secondary_peer" => Self::SecondaryPeer,
+            _ => unreachable!("closed attachment diagnostic slot"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WorkSite {
+    role: DiagnosticRole,
+    stage: WorkStage,
+}
+impl WorkSite {
+    fn write(self, output: &mut impl Write) -> std::io::Result<()> {
+        writeln!(
+            output,
+            "DOCKERLENS_NATIVE_ATTACHMENT_WORK: role={} stage={}",
+            self.role.token(),
+            self.stage.token()
+        )
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CleanupSite {
+    origin: CleanupOrigin,
+    role: DiagnosticRole,
+    operation: CleanupOperation,
+    slot: DiagnosticSlot,
+}
+impl CleanupSite {
+    fn write(self, output: &mut impl Write) -> std::io::Result<()> {
+        writeln!(
+            output,
+            "DOCKERLENS_NATIVE_ATTACHMENT_CLEANUP: origin={} role={} operation={} slot={}",
+            self.origin.token(),
+            self.role.token(),
+            self.operation.token(),
+            self.slot.token()
+        )
+    }
+}
+
+const RENDERED_SERVER_DELETE: CleanupSite = CleanupSite {
+    origin: CleanupOrigin::Role,
+    role: DiagnosticRole::Rendered,
+    operation: CleanupOperation::Delete,
+    slot: DiagnosticSlot::Server,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderedDeleteFailure {
+    PreIo,
+    Capture,
+    Exit(u8),
+    Signal(u8),
+    MalformedHttp,
+    Http(u16),
+    Unknown,
+}
+impl RenderedDeleteFailure {
+    fn after_capture(status: std::process::ExitStatus) -> Self {
+        if status.success() {
+            Self::MalformedHttp
+        } else if let Some(code) = status.code().and_then(|code| u8::try_from(code).ok()) {
+            Self::Exit(code)
+        } else if let Some(signal) = status.signal().filter(|signal| (1..=64).contains(signal)) {
+            Self::Signal(signal as u8)
+        } else {
+            Self::Unknown
+        }
+    }
+
+    fn after_http(code: u16, suffix: &[u8]) -> Option<Self> {
+        if code == 204 {
+            None
+        } else if suffix.len() != 3 || !suffix.iter().all(u8::is_ascii_digit) {
+            Some(Self::MalformedHttp)
+        } else if (100..=599).contains(&code) {
+            Some(Self::Http(code))
+        } else {
+            Some(Self::Unknown)
+        }
+    }
+
+    fn write(self, output: &mut impl Write) -> std::io::Result<()> {
+        write!(
+            output,
+            "DOCKERLENS_NATIVE_DELETE_DETAIL: origin=role role=rendered operation=delete slot=server "
+        )?;
+        match self {
+            Self::PreIo => writeln!(output, "result=pre_io"),
+            Self::Capture => writeln!(output, "result=capture"),
+            Self::Exit(code) => writeln!(output, "exit={code}"),
+            Self::Signal(signal) => writeln!(output, "signal={signal}"),
+            Self::MalformedHttp => writeln!(output, "result=malformed_http"),
+            Self::Http(code) => writeln!(output, "http={code}"),
+            Self::Unknown => writeln!(output, "result=unknown"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct FirstFailures {
+    work: Option<WorkSite>,
+    cleanup: Option<CleanupSite>,
+}
+impl FirstFailures {
+    fn work_failed(&mut self, site: Option<WorkSite>) -> Option<WorkSite> {
+        if self.work.is_some() {
+            return None;
+        }
+        let site = site?;
+        self.work = Some(site);
+        Some(site)
+    }
+    fn cleanup_failed(&mut self, site: CleanupSite) -> Option<CleanupSite> {
+        if self.cleanup.is_some() {
+            return None;
+        }
+        self.cleanup = Some(site);
+        Some(site)
+    }
+}
 
 fn with_output_capacity<T>(used: usize, stream_cap: usize, start: impl FnOnce() -> T) -> Option<T> {
     if stream_cap == 0 || used.checked_add(stream_cap.checked_mul(2)?)? > OUTPUT_BUDGET {
@@ -104,9 +321,10 @@ struct Resource {
     deleted: bool,
 }
 impl Resource {
-    fn new(run: &str, role: &str, slot: &str) -> Self {
+    fn new(run: &str, role: &str, slot: &str, rich: bool) -> Self {
+        let slots = if rich { &rich::SLOTS } else { &SLOTS };
         assert!(
-            matches!(role, "oracle" | "rendered") && SLOTS.contains(&slot),
+            matches!(role, "oracle" | "rendered") && slots.contains(&slot),
             "closed attachment role/slot"
         );
         Self {
@@ -128,10 +346,112 @@ impl Resource {
     }
 }
 
+// The extended window spends half a second of the existing final-role margin.
+const RENDERED_SERVER_DELETE_BOUND: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureWindow {
+    Work,
+    Cleanup,
+    RenderedServerDelete { tail_calls: usize },
+}
+impl CaptureWindow {
+    fn standard(cleanup: bool) -> Self {
+        if cleanup { Self::Cleanup } else { Self::Work }
+    }
+
+    fn cleanup_delete(
+        rich: bool,
+        origin: CleanupOrigin,
+        resources: &[Resource],
+        index: usize,
+    ) -> Self {
+        let resource = &resources[index];
+        if !rich
+            || origin != CleanupOrigin::Role
+            || resource.role != "rendered"
+            || resource.slot != "server"
+            || resource.network
+            || !resource.live
+            || resource.deleted
+            || resource.id.is_none()
+        {
+            return Self::Cleanup;
+        }
+        // The loop visits lower indices once. Higher indices have already
+        // been attempted, including a peer that may still be live on failure.
+        let pending = resources[..index]
+            .iter()
+            .filter(|item| item.live && !item.deleted)
+            .count();
+        // Allow both absence rounds for every name and every possible ID,
+        // including IDs the remaining ownership inspections may discover.
+        Self::RenderedServerDelete {
+            tail_calls: 2 * pending + 4 * resources.len(),
+        }
+    }
+
+    fn curl_seconds(self) -> &'static str {
+        match self {
+            Self::Work => "2",
+            Self::Cleanup => "0.5",
+            Self::RenderedServerDelete { .. } => "1",
+        }
+    }
+
+    fn term_after(self) -> &'static str {
+        match self {
+            Self::Work => "3s",
+            Self::Cleanup => "0.75s",
+            Self::RenderedServerDelete { .. } => "1.25s",
+        }
+    }
+
+    fn admits_spawn(self, remaining: impl FnOnce() -> Duration) -> bool {
+        match self {
+            Self::RenderedServerDelete { tail_calls } => {
+                // Reserve the entire TERM/KILL window even if the request
+                // fails, then the original one-second tail and 2s floor.
+                remaining()
+                    > RENDERED_SERVER_DELETE_BOUND + Duration::from_secs(tail_calls as u64 + 2)
+            }
+            Self::Work | Self::Cleanup => true,
+        }
+    }
+}
+
+fn rich_disconnect_allowed(
+    network: &Resource,
+    resources: &[Resource],
+    prefix: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> bool {
+    network.network
+        && network.slot == "secondary_network"
+        && network.live
+        && !network.deleted
+        && network
+            .id
+            .as_ref()
+            .is_some_and(|id| path == format!("{prefix}/networks/{id}/disconnect"))
+        && resources.iter().any(|member| {
+            !member.network
+                && member.role == network.role
+                && member.slot == "server"
+                && member.live
+                && !member.deleted
+                && member.id.as_ref().is_some_and(|id| {
+                    body.is_some_and(|body| *body == json!({"Container":id,"Force":false}))
+                })
+        })
+}
+
 fn cleanup_reserve(history: usize, outstanding: usize) -> Duration {
     // Each live resource needs ownership + delete; all known ID/name pairs
-    // receive two final absence rounds. Cleanup calls have a 1s outer bound
-    // including KILL grace. Five seconds remain for context and publication.
+    // receive two final absence rounds. Standard cleanup calls have a 1s
+    // outer bound including KILL grace. The rich rendered server DELETE
+    // uses 0.5s of the five-second margin for context and publication.
     Duration::from_secs((2 * outstanding + 4 * history + 5).max(45) as u64)
 }
 
@@ -166,6 +486,7 @@ fn first_transport_failure(
 }
 
 struct Run {
+    rich: bool,
     token: String,
     lane: String,
     mode: DaemonMode,
@@ -194,9 +515,18 @@ struct Run {
     cleanup_uncertain: bool,
     transport_failure_reported: bool,
     finished: bool,
+    diagnostic_role: DiagnosticRole,
+    work_site: Option<WorkSite>,
+    cleanup_site: Option<CleanupSite>,
+    rendered_delete_failure: Option<RenderedDeleteFailure>,
+    first_failures: FirstFailures,
 }
 impl Run {
     fn new() -> Self {
+        Self::new_for(false)
+    }
+
+    fn new_for(rich: bool) -> Self {
         let outer_name = required("NATIVE_OUTER_CONTAINER");
         let token = outer_name
             .strip_prefix("dl-native-")
@@ -233,8 +563,16 @@ impl Run {
             "closed attachment immutable images"
         );
         let directory = PathBuf::from(required("NATIVE_CAPTURE_DIR"));
-        let path = PathBuf::from(required("NATIVE_NETWORK_ATTACHMENT_PROOF_PATH"));
-        assert_eq!(path, directory.join("network-attachments-v1.json"));
+        let (proof_key, filename) = if rich {
+            ("NATIVE_NETWORK_RICH_PROOF_PATH", rich::FILENAME)
+        } else {
+            (
+                "NATIVE_NETWORK_ATTACHMENT_PROOF_PATH",
+                "network-attachments-v1.json",
+            )
+        };
+        let path = PathBuf::from(required(proof_key));
+        assert_eq!(path, directory.join(filename));
         let _ = held_directory(&directory);
         assert!(
             fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
@@ -262,6 +600,7 @@ impl Run {
             _ => panic!("closed attachment privilege selector"),
         };
         Self {
+            rich,
             token,
             lane,
             mode,
@@ -290,6 +629,63 @@ impl Run {
             cleanup_uncertain: false,
             transport_failure_reported: false,
             finished: false,
+            diagnostic_role: DiagnosticRole::Context,
+            work_site: Some(WorkSite {
+                role: DiagnosticRole::Context,
+                stage: WorkStage::OuterContext,
+            }),
+            cleanup_site: None,
+            rendered_delete_failure: None,
+            first_failures: FirstFailures::default(),
+        }
+    }
+    fn work_stage(&mut self, role: DiagnosticRole, stage: WorkStage) {
+        self.diagnostic_role = role;
+        self.work_site = Some(WorkSite { role, stage });
+    }
+    fn cleanup_stage(
+        &mut self,
+        origin: CleanupOrigin,
+        operation: CleanupOperation,
+        index: Option<usize>,
+    ) {
+        let (role, slot) = index.map_or((self.diagnostic_role, DiagnosticSlot::None), |index| {
+            let resource = &self.resources[index];
+            (
+                DiagnosticRole::resource(&resource.role),
+                DiagnosticSlot::resource(&resource.slot),
+            )
+        });
+        let site = CleanupSite {
+            origin,
+            role,
+            operation,
+            slot,
+        };
+        self.cleanup_site = Some(site);
+        // The attempt's detail expires at the next boundary. Only the first latch can emit it.
+        self.rendered_delete_failure =
+            (self.rich && self.first_failures.cleanup.is_none() && site == RENDERED_SERVER_DELETE)
+                .then_some(RenderedDeleteFailure::PreIo);
+    }
+    fn record_work_failure(&mut self) {
+        if let Some(site) = self.first_failures.work_failed(self.work_site) {
+            // Diagnostic I/O failure cannot replace a cause or prevent cleanup.
+            let _ = site.write(&mut std::io::stderr().lock());
+        }
+    }
+    fn record_cleanup_failure(&mut self) {
+        if let Some(site) = self
+            .cleanup_site
+            .and_then(|site| self.first_failures.cleanup_failed(site))
+        {
+            let mut output = std::io::stderr().lock();
+            if site.write(&mut output).is_ok()
+                && site == RENDERED_SERVER_DELETE
+                && let Some(failure) = self.rendered_delete_failure
+            {
+                let _ = failure.write(&mut output);
+            }
         }
     }
     fn remaining(&self) -> Duration {
@@ -301,13 +697,17 @@ impl Run {
     }
     fn capture(
         &mut self,
-        cleanup: bool,
+        window: CaptureWindow,
         elevated: bool,
         seconds: u64,
         args: &[String],
         input: Option<&[u8]>,
         cap: usize,
     ) -> std::process::Output {
+        let cleanup = window != CaptureWindow::Work;
+        if let Some(failure) = &mut self.rendered_delete_failure {
+            *failure = RenderedDeleteFailure::Capture;
+        }
         let remaining = self.remaining();
         if cleanup {
             assert!(
@@ -328,17 +728,17 @@ impl Run {
             self.work_calls += 1;
             assert!(self.work_calls <= 200, "attachment work call budget");
         }
-        let mut command = Command::new(if elevated { "sudo" } else { "timeout" });
+        let mut command = Command::new(if elevated {
+            "sudo"
+        } else {
+            crate::native_outer_test_command::timeout_program()
+        });
         if elevated {
-            command.args(["-n", "timeout"]);
+            command.args(["-n", crate::native_outer_test_command::timeout_program()]);
         }
-        command.args([
-            "--signal=TERM",
-            "--kill-after=0.25s",
-            if cleanup { "0.75s" } else { "3s" },
-        ]);
+        command.args(["--signal=TERM", "--kill-after=0.25s", window.term_after()]);
         // Work callers request only 2s curl/CLI operations, with a 3s outer
-        // bound. Cleanup is 0.5s curl with 0.75s TERM + 0.25s KILL.
+        // bound. KILL grace is 0.25s in every window.
         assert!(seconds <= 3, "closed attachment command bound");
         command
             .args(args)
@@ -352,9 +752,15 @@ impl Run {
         } else {
             self.work_bytes
         };
-        let mut child = with_output_capacity(used, cap, || command.spawn())
-            .unwrap_or_else(|| panic!("closed attachment output capacity"))
-            .unwrap_or_else(|_| panic!("closed attachment command spawn"));
+        let mut child = with_output_capacity(used, cap, || {
+            assert!(
+                window.admits_spawn(|| self.remaining()),
+                "rich rendered server deletion cleanup reserve"
+            );
+            command.spawn()
+        })
+        .unwrap_or_else(|| panic!("closed attachment output capacity"))
+        .unwrap_or_else(|_| panic!("closed attachment command spawn"));
         if let Some(bytes) = input {
             child
                 .stdin
@@ -398,9 +804,26 @@ impl Run {
         }
     }
     fn podman(&mut self, cleanup: bool, args: &[String]) -> std::process::Output {
-        let mut command = vec!["podman".into(), "--remote=false".into()];
+        if args.first().is_some_and(|arg| arg == "inspect") {
+            let extra = crate::native_outer_test_command::snapshot_extra_calls();
+            if cleanup {
+                self.cleanup_calls += extra;
+                self.cleanup_bytes += extra * 65536;
+            } else {
+                self.work_calls += extra;
+                self.work_bytes += extra * 65536;
+            }
+        }
+        let mut command = crate::native_outer_test_command::prefix();
         command.extend_from_slice(args);
-        self.capture(cleanup, self.elevated, 3, &command, None, 64 * 1024)
+        self.capture(
+            CaptureWindow::standard(cleanup),
+            self.elevated,
+            3,
+            &command,
+            None,
+            64 * 1024,
+        )
     }
     fn cli(&mut self, args: &[String], mutation: bool) -> Vec<u8> {
         let previous = self.mutation_uncertain;
@@ -455,8 +878,13 @@ impl Run {
             if method != "POST" {
                 return false;
             }
+            if self.rich && rich_disconnect_allowed(r, &self.resources, &prefix, path, body) {
+                return true;
+            }
             if r.network && path == format!("{prefix}/networks/create") {
-                return body.is_some_and(|v| v["Name"] == r.name);
+                return body.is_some_and(|v| {
+                    v["Name"] == r.name && (!self.rich || v["Labels"][OWNER] == self.token)
+                });
             }
             if !r.network && path == format!("{prefix}/containers/create?name={}", r.name) {
                 return body
@@ -471,13 +899,30 @@ impl Run {
             }
             r.network
                 && r.id.is_some()
+                && (!self.rich || (r.live && !r.deleted))
                 && path == format!("{prefix}/networks/{}/connect", r.name)
                 && body.is_some_and(|v| {
+                    if self.rich && v.as_object().is_none_or(|fields| fields.len() != 2) {
+                        return false;
+                    }
                     self.resources.iter().any(|server| {
                         server.role == r.role
-                            && server.slot == "server"
+                            && (server.slot == "server"
+                                || self.rich && server.slot == "primary_peer")
                             && server.id.is_some()
+                            && (!self.rich || (server.live && !server.deleted))
                             && v["Container"] == server.name
+                            && (!self.rich
+                                || r.slot == "secondary_network"
+                                    && rich::secondary_connect_matches(
+                                        &server.slot,
+                                        &v["EndpointConfig"],
+                                    )
+                                || r.slot == "ordinary_network"
+                                    && rich::ordinary_connect_matches(
+                                        &server.slot,
+                                        &v["EndpointConfig"],
+                                    ))
                     })
                 })
         })
@@ -497,6 +942,17 @@ impl Run {
         path: &str,
         body: Option<&Value>,
     ) -> (u16, Vec<u8>) {
+        self.api_with_window(CaptureWindow::standard(cleanup), method, path, body)
+    }
+
+    fn api_with_window(
+        &mut self,
+        window: CaptureWindow,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (u16, Vec<u8>) {
+        let cleanup = window != CaptureWindow::Work;
         assert!(
             self.route_allowed(method, path, body),
             "closed attachment API allowlist"
@@ -513,7 +969,7 @@ impl Run {
             "*".into(),
             "-sS".into(),
             "--max-time".into(),
-            if cleanup { "0.5".into() } else { "2".into() },
+            window.curl_seconds().into(),
             "--max-filesize".into(),
             "16384".into(),
             "--unix-socket".into(),
@@ -533,7 +989,10 @@ impl Run {
             "\n%{http_code}".into(),
             format!("http://localhost{path}"),
         ]);
-        let output = self.capture(cleanup, false, 3, &args, input.as_deref(), 16 * 1024 + 8);
+        let output = self.capture(window, false, 3, &args, input.as_deref(), 16 * 1024 + 8);
+        if let Some(failure) = &mut self.rendered_delete_failure {
+            *failure = RenderedDeleteFailure::after_capture(output.status);
+        }
         self.report_transport_failure(cleanup, &output.status);
         assert!(
             output.status.success(),
@@ -548,6 +1007,10 @@ impl Run {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or_else(|| panic!("closed attachment HTTP code"));
+        if self.rendered_delete_failure.is_some() {
+            self.rendered_delete_failure =
+                RenderedDeleteFailure::after_http(code, &output.stdout[split + 1..]);
+        }
         if method != "GET" {
             self.mutation_uncertain = previous;
         }
@@ -596,23 +1059,21 @@ impl Run {
         );
         if !self.resources[index].network {
             assert_eq!(value["Config"]["Labels"], json!({OWNER:self.token}));
-            assert_eq!(
-                value["Config"]["Cmd"],
-                json!([
-                    "sh",
-                    "-c",
-                    if self.resources[index].slot == "server" {
-                        SERVER
-                    } else {
-                        PEER
-                    }
-                ])
-            );
+            let slot = &self.resources[index].slot;
+            let command = if self.rich {
+                json!(rich::member_command(slot))
+            } else {
+                json!(["sh", "-c", if slot == "server" { SERVER } else { PEER }])
+            };
+            assert_eq!(value["Config"]["Cmd"], command);
         }
         value
     }
     fn add(&mut self, role: &str, slot: &str) -> usize {
-        let r = Resource::new(&self.token, role, slot);
+        let mut r = Resource::new(&self.token, role, slot, self.rich);
+        if self.rich {
+            r.name = rich::name(&self.token, role, slot);
+        }
         assert!(
             self.resources.iter().filter(|r| r.live).count() < 5,
             "attachment maximum five live resources"
@@ -663,7 +1124,8 @@ impl Run {
         );
         self.api(true, "GET", &path, None).0 == 404
     }
-    fn cleanup(&mut self) -> bool {
+    fn cleanup(&mut self, origin: CleanupOrigin) -> bool {
+        self.cleanup_stage(origin, CleanupOperation::OuterOwnership, None);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert!(
                 self.outer_snapshot(true, false).is_some(),
@@ -675,7 +1137,9 @@ impl Run {
                     continue;
                 }
                 let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.cleanup_stage(origin, CleanupOperation::Inspect, Some(index));
                     let (code, value) = self.inspect(index, true);
+                    self.cleanup_stage(origin, CleanupOperation::Status, Some(index));
                     if code == 404 {
                         assert!(
                             self.resources[index].id.is_none(),
@@ -685,6 +1149,7 @@ impl Run {
                         return;
                     }
                     assert_eq!(code, 200);
+                    self.cleanup_stage(origin, CleanupOperation::Ownership, Some(index));
                     assert!(
                         self.authenticate(index, &value),
                         "attachment cleanup refuses foreign ownership"
@@ -700,21 +1165,32 @@ impl Run {
                         r.id.as_ref().unwrap(),
                         if r.network { "" } else { "?force=1" }
                     );
-                    assert_eq!(self.api(true, "DELETE", &path, None).0, 204);
+                    self.cleanup_stage(origin, CleanupOperation::Delete, Some(index));
+                    let window =
+                        CaptureWindow::cleanup_delete(self.rich, origin, &self.resources, index);
+                    assert_eq!(self.api_with_window(window, "DELETE", &path, None).0, 204);
                     self.resources[index].deleted = true;
                 }))
                 .is_ok();
+                if !removed {
+                    self.record_cleanup_failure();
+                }
                 all &= removed;
             }
             for _ in 0..2 {
                 for index in 0..self.resources.len() {
                     let absent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.cleanup_stage(origin, CleanupOperation::NameAbsence, Some(index));
                         assert!(self.absent(index, false), "attachment final name absence");
                         if self.resources[index].id.is_some() {
+                            self.cleanup_stage(origin, CleanupOperation::IdAbsence, Some(index));
                             assert!(self.absent(index, true), "attachment final ID absence");
                         }
                     }))
                     .is_ok();
+                    if !absent {
+                        self.record_cleanup_failure();
+                    }
                     all &= absent;
                 }
             }
@@ -724,15 +1200,21 @@ impl Run {
                 }
             }
             all
-        }))
-        .unwrap_or(false);
+        }));
+        if result.is_err() {
+            self.record_cleanup_failure();
+        }
+        let result = result.unwrap_or(false);
         self.cleanup_uncertain |= !result;
         result
     }
 }
 impl Drop for Run {
     fn drop(&mut self) {
-        if !self.finished && self.resources.iter().any(|r| r.live) && !self.cleanup() {
+        if !self.finished
+            && self.resources.iter().any(|r| r.live)
+            && !self.cleanup(CleanupOrigin::Drop)
+        {
             eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_cleanup_unverified");
         }
     }
@@ -740,6 +1222,15 @@ impl Drop for Run {
 
 impl Run {
     fn outer_snapshot(&mut self, cleanup: bool, full: bool) -> Option<Value> {
+        self.outer_snapshot_observation(cleanup, full, None)
+    }
+
+    fn outer_snapshot_observation(
+        &mut self,
+        cleanup: bool,
+        full: bool,
+        uid: Option<&mut UidSlot>,
+    ) -> Option<Value> {
         let output = self.podman(
             cleanup,
             &[
@@ -753,6 +1244,9 @@ impl Run {
             return None;
         }
         let value: Value = serde_json::from_slice(&output.stdout).ok()?;
+        if let Some(uid) = uid {
+            uid.vet_snapshot(&value, &self.token);
+        }
         if value["Id"] != self.outer_id
             || value["Name"] != self.outer_name
             || value["Config"]["Labels"][OWNER] != self.token
@@ -800,9 +1294,27 @@ impl Run {
     }
     fn observe_context(&mut self) {
         eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_context");
-        let outer = self
-            .outer_snapshot(false, true)
-            .unwrap_or_else(|| panic!("attachment exact native outer setup"));
+        let mut uid_slot = if self.rich {
+            // Call 6 retains its original singleton scanner and outer readback.
+            UidSlot::default()
+        } else {
+            UidSlot::hold(
+                &self.lane,
+                self.mode == DaemonMode::Rootless,
+                &self.api,
+                &self.token,
+                &self.candidate,
+                Path::new(&self.socket),
+            )
+        };
+        self.work_stage(DiagnosticRole::Context, WorkStage::OuterContext);
+        let outer = if self.rich {
+            self.outer_snapshot(false, true)
+        } else {
+            self.outer_snapshot_observation(false, true, Some(&mut uid_slot))
+        }
+        .unwrap_or_else(|| panic!("attachment exact native outer setup"));
+        self.work_stage(DiagnosticRole::Context, WorkStage::EngineVersion);
         let (code, bytes) = self.api(false, "GET", "/version", None);
         assert_eq!(code, 200);
         let version: Value = serde_json::from_slice(&bytes)
@@ -814,6 +1326,7 @@ impl Run {
                 matches!(self.release.as_str(), "20.10.5" | "20.10.5+dfsg1"),
                 "exact attachment Debian release"
             );
+            self.work_stage(DiagnosticRole::Context, WorkStage::Package);
             let package = self.podman(
                 false,
                 &[
@@ -832,6 +1345,7 @@ impl Run {
             assert_eq!(self.release, "29.8.1");
             assert_eq!(self.package, "");
         }
+        self.work_stage(DiagnosticRole::Context, WorkStage::ClientVersion);
         let client = self.cli(
             &[
                 "version".into(),
@@ -844,6 +1358,7 @@ impl Run {
             client,
             format!("{}|{}\n", self.release, self.api).into_bytes()
         );
+        self.work_stage(DiagnosticRole::Context, WorkStage::EngineInfo);
         let (code, bytes) = self.api(false, "GET", &format!("/v{}/info", self.api), None);
         assert_eq!(code, 200);
         let info: Value = serde_json::from_slice(&bytes)
@@ -856,6 +1371,7 @@ impl Run {
                 })
             });
         assert_eq!(rootless, self.mode == DaemonMode::Rootless);
+        self.work_stage(DiagnosticRole::Context, WorkStage::ClientInfo);
         let cli_security = self.cli(
             &[
                 "info".into(),
@@ -872,17 +1388,19 @@ impl Run {
                 .any(|s| s == "name=rootless" || s.starts_with("name=rootless,")),
             rootless
         );
-        let process = self.podman(false, &["exec".into(), self.outer_id.clone(), "sh".into(), "-ec".into(),
-            "count=0; uid=; for p in /proc/[0-9]*/comm; do [ -r \"$p\" ] || continue; read -r n <\"$p\" || continue; [ \"$n\" = dockerd ] || continue; count=$((count+1)); uid=$(awk '/^Uid:/ {print $3}' \"${p%/comm}/status\"); done; [ \"$count\" -eq 1 ]; printf '%s\\n' \"$uid\"".into()]);
+        self.work_stage(DiagnosticRole::Context, WorkStage::DaemonMode);
+        let args = uid_slot.args(UidOracle::Attachment, &self.outer_id, Instant::now(), 3);
+        let process = self.podman(false, &args);
+        self.report_transport_failure(false, &process.status);
         assert!(
             process.status.success(),
             "attachment unique dockerd process query"
         );
-        let uid = std::str::from_utf8(&process.stdout)
-            .ok()
-            .and_then(|s| s.trim_end_matches('\n').parse::<u32>().ok())
-            .unwrap_or_else(|| panic!("closed attachment daemon UID"));
+        let uid = uid_slot
+            .uid(UidOracle::Attachment, &process.stdout)
+            .unwrap_or_else(|_| panic!("closed attachment daemon UID"));
         assert_eq!(uid != 0, rootless);
+        self.work_stage(DiagnosticRole::Context, WorkStage::Acquisition);
         self.work_calls += 16;
         self.work_bytes += 1024 * 1024;
         assert!(
@@ -915,6 +1433,7 @@ impl Run {
             capture.exchanges().iter().all(|e| e.status().code() == 200),
             "attachment complete capture exchanges"
         );
+        assert!(uid_slot.current(), "closed attachment daemon endpoint");
         let decoded = decode_capture(&capture)
             .unwrap_or_else(|_| panic!("actual attachment decode required"));
         let expected_acquisition = ApiVersion::new(
@@ -1145,9 +1664,21 @@ impl Run {
             "attachment retained per-network authored aliases"
         );
     }
-    fn effects(&mut self, peer: usize, unique: &str, shared: &str, ip: Ipv4Addr) {
+    fn effects(&mut self, peer: usize, unique: &str, shared: &str, ip: Ipv4Addr, side: EffectSide) {
+        let role = DiagnosticRole::resource(&self.resources[peer].role);
+        let [
+            ownership,
+            resolver_stage,
+            unique_dns,
+            shared_dns,
+            unique_http,
+            shared_http,
+            direct_http,
+        ] = side.stages();
+        self.work_stage(role, ownership);
         let _ = self.owned(peer);
         let id = self.resources[peer].id.as_ref().unwrap().clone();
+        self.work_stage(role, resolver_stage);
         let resolver = self.cli(
             &[
                 "exec".into(),
@@ -1163,7 +1694,11 @@ impl Run {
                 .any(|line| line == b"nameserver 127.0.0.11"),
             "attachment embedded DNS premise"
         );
-        for alias in [unique, shared] {
+        for (alias, dns_stage, http_stage) in [
+            (unique, unique_dns, unique_http),
+            (shared, shared_dns, shared_http),
+        ] {
+            self.work_stage(role, dns_stage);
             let answer = self.cli(
                 &[
                     "exec".into(),
@@ -1179,6 +1714,7 @@ impl Run {
                 exact_a(&answer, alias, ip),
                 "attachment exact complete scoped A answer"
             );
+            self.work_stage(role, http_stage);
             let body = self.cli(
                 &[
                     "exec".into(),
@@ -1195,6 +1731,7 @@ impl Run {
             );
             assert_eq!(body, CANARY.as_bytes().to_vec());
         }
+        self.work_stage(role, direct_http);
         let body = self.cli(
             &[
                 "exec".into(),
@@ -1212,9 +1749,11 @@ impl Run {
         assert_eq!(body, CANARY.as_bytes().to_vec());
     }
     fn role(&mut self, role: &str) -> Value {
+        let diagnostic_role = DiagnosticRole::resource(role);
+        self.work_stage(diagnostic_role, WorkStage::RequestPlan);
         let names: Vec<_> = SLOTS
             .iter()
-            .map(|slot| Resource::new(&self.token, role, slot).name)
+            .map(|slot| Resource::new(&self.token, role, slot, false).name)
             .collect();
         let primary_alias = format!("na-{}-{role}-primary", self.token);
         let secondary_alias = format!("na-{}-{role}-secondary", self.token);
@@ -1244,8 +1783,11 @@ impl Run {
             None
         };
         let request = |i| rendered.as_ref().map(|r| &r[i]);
+        self.work_stage(diagnostic_role, WorkStage::PrimaryNetworkCreate);
         let a = self.create_network(role, SLOTS[0], request(0));
+        self.work_stage(diagnostic_role, WorkStage::SecondaryNetworkCreate);
         let b = self.create_network(role, SLOTS[1], request(1));
+        self.work_stage(diagnostic_role, WorkStage::NetworkLabels);
         for network in [a, b] {
             let value = self.owned(network);
             assert_eq!(value["Labels"], labels(&self.token));
@@ -1254,23 +1796,33 @@ impl Run {
                 "attachment ordinary bridge only"
             );
         }
+        self.work_stage(diagnostic_role, WorkStage::ServerCreate);
         let server = self.create_container(role, SLOTS[2], a, &primary_aliases, request(2));
+        self.work_stage(diagnostic_role, WorkStage::ServerStart);
         self.start(server);
+        self.work_stage(diagnostic_role, WorkStage::PrimaryReadback);
         let primary_before = self.running_addresses(server, &[a]);
         assert_eq!(primary_before.len(), 1);
         self.membership(a, &[server]);
         self.membership(b, &[]);
         self.retained_aliases(server, a, &primary_aliases, &secondary_alias);
+        self.work_stage(diagnostic_role, WorkStage::SecondaryConnect);
         self.connect(server, b, &secondary_aliases, request(3));
+        self.work_stage(diagnostic_role, WorkStage::ConnectedReadback);
         let connected = self.running_addresses(server, &[a, b]);
         assert!(
             connected[0] != connected[1],
             "attachment separate server endpoint addresses"
         );
+        self.work_stage(diagnostic_role, WorkStage::PrimaryPeerCreate);
         let first = self.create_container(role, SLOTS[3], a, &[], request(4));
+        self.work_stage(diagnostic_role, WorkStage::PrimaryPeerStart);
         self.start(first);
+        self.work_stage(diagnostic_role, WorkStage::SecondaryPeerCreate);
         let second = self.create_container(role, SLOTS[4], b, &[], request(5));
+        self.work_stage(diagnostic_role, WorkStage::SecondaryPeerStart);
         self.start(second);
+        self.work_stage(diagnostic_role, WorkStage::TopologyReadback);
         let peer_a = self.running_addresses(first, &[a])[0];
         let peer_b = self.running_addresses(second, &[b])[0];
         assert!(
@@ -1281,8 +1833,21 @@ impl Run {
         self.retained_aliases(server, b, &secondary_aliases, &primary_alias);
         self.membership(a, &[server, first]);
         self.membership(b, &[server, second]);
-        self.effects(first, &primary_alias, &shared, connected[0]);
-        self.effects(second, &secondary_alias, &shared, connected[1]);
+        self.effects(
+            first,
+            &primary_alias,
+            &shared,
+            connected[0],
+            EffectSide::Primary,
+        );
+        self.effects(
+            second,
+            &secondary_alias,
+            &shared,
+            connected[1],
+            EffectSide::Secondary,
+        );
+        self.work_stage(diagnostic_role, WorkStage::FinalReadback);
         assert_eq!(self.running_addresses(server, &[a, b]), connected);
         assert_eq!(self.running_addresses(first, &[a]), vec![peer_a]);
         assert_eq!(self.running_addresses(second, &[b]), vec![peer_b]);
@@ -1291,7 +1856,13 @@ impl Run {
         for network in [a, b] {
             assert_eq!(self.owned(network)["Labels"], labels(&self.token));
         }
-        assert!(self.cleanup(), "attachment role verified cleanup");
+        // A caught role-cleanup failure is not a failure of the last work step.
+        self.work_site = None;
+        assert!(
+            self.cleanup(CleanupOrigin::Role),
+            "attachment role verified cleanup"
+        );
+        self.work_stage(diagnostic_role, WorkStage::RoleRecord);
         let resources: Vec<_> = [a,b,server,first,second].into_iter().map(|i| {
             let r = &self.resources[i]; let mut value = json!({"slot":r.slot,"kind":if r.network {"network"} else {"container"},
                 "id":r.id,"name":r.name,"owner":self.token,"configured":"passed","cleanup":"absent"});
@@ -1421,6 +1992,26 @@ fn rendered_requests(
     primary: &[String],
     secondary: &[String],
 ) -> Vec<Value> {
+    render_intent(
+        source,
+        &attachment_intent(image, token, names, primary, secondary),
+        &[
+            Capability::StandaloneContainer,
+            Capability::BridgeNetwork,
+            Capability::Command,
+            Capability::ContainerLabels,
+            Capability::NetworkLabels,
+            Capability::NetworkAliases,
+            Capability::NetworkMultipleAttachment,
+        ],
+    )
+}
+
+fn render_intent(
+    source: &DaemonFacts,
+    intent: &TargetIntent,
+    capabilities: &[Capability],
+) -> Vec<Value> {
     let mut facts = source.clone();
     let scope = CapabilityScope {
         observation_id: facts.observation_id,
@@ -1428,28 +2019,20 @@ fn rendered_requests(
         api_version: facts.api_version.unwrap(),
         mode: facts.mode,
     };
-    facts.capabilities = [
-        Capability::StandaloneContainer,
-        Capability::BridgeNetwork,
-        Capability::Command,
-        Capability::ContainerLabels,
-        Capability::NetworkLabels,
-        Capability::NetworkAliases,
-        Capability::NetworkMultipleAttachment,
-    ]
-    .into_iter()
-    .map(|capability| CapabilityFact {
-        capability,
-        state: CapabilityState::Available,
-        provenance: FactProvenance::NativeConformance,
-        scope: Some(scope.clone()),
-    })
-    .collect();
+    facts.capabilities = capabilities
+        .iter()
+        .copied()
+        .map(|capability| CapabilityFact {
+            capability,
+            state: CapabilityState::Available,
+            provenance: FactProvenance::NativeConformance,
+            scope: Some(scope.clone()),
+        })
+        .collect();
     let supported = ValidatedCapabilities::new(&facts)
         .unwrap_or_else(|_| panic!("attachment scoped native facts"));
-    let intent = attachment_intent(image, token, names, primary, secondary);
     let graph = DockerPlanner
-        .plan(&intent, &supported)
+        .plan(intent, &supported)
         .unwrap_or_else(|_| panic!("attachment native test-only plan"));
     let artifact = DockerApiRenderer
         .render(&graph)
@@ -1566,14 +2149,13 @@ fn held_directory(path: &Path) -> File {
     );
     held
 }
-fn publish(path: &Path, directory: &Path, proof: &Value) {
-    assert_eq!(path, directory.join("network-attachments-v1.json"));
+fn publish(path: &Path, directory: &Path, filename: &str, proof: &Value) {
+    assert_eq!(path, directory.join(filename));
     let held = held_directory(directory);
     let parent = held.metadata().unwrap();
     let bytes = serde_json::to_vec(proof).unwrap();
     assert!(bytes.len() <= 16 * 1024, "attachment proof byte bound");
-    let selected = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()))
-        .join("network-attachments-v1.json");
+    let selected = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())).join(filename);
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1595,7 +2177,22 @@ fn publish(path: &Path, directory: &Path, proof: &Value) {
         output.sync_all().unwrap();
         let after = output.metadata().unwrap();
         let named = fs::symlink_metadata(path).unwrap();
-        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+        assert_eq!(
+            (
+                before.dev(),
+                before.ino(),
+                before.uid(),
+                before.mode(),
+                before.nlink()
+            ),
+            (
+                after.dev(),
+                after.ino(),
+                after.uid(),
+                after.mode(),
+                after.nlink()
+            )
+        );
         assert_eq!(
             (
                 after.dev(),
@@ -1646,14 +2243,18 @@ fn live_network_attachments_match_engine() {
         roles.push(run.role("oracle"));
         eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_rendered");
         roles.push(run.role("rendered"));
+        run.work_stage(DiagnosticRole::Rendered, WorkStage::OuterReadback);
         assert_eq!(
             run.outer_snapshot(false, true).unwrap(),
             run.context["outer"]
         );
     }))
     .is_ok();
+    if !passed {
+        run.record_work_failure();
+    }
     eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_cleanup");
-    let cleaned = run.cleanup();
+    let cleaned = run.cleanup(CleanupOrigin::Terminal);
     assert!(
         passed && cleaned && !run.mutation_uncertain && !run.cleanup_uncertain,
         "attachment complete assertions and exact cleanup required"
@@ -1664,7 +2265,12 @@ fn live_network_attachments_match_engine() {
     );
     let proof = json!({"schema_version":1,"contract":CONTRACT,"context":run.context,"roles":roles,"shapes":SHAPES,
         "cleanup":{"outcome":"absent","rounds":2,"outstanding":0,"uncertain":false}});
-    publish(&run.path, &run.directory, &proof);
+    publish(
+        &run.path,
+        &run.directory,
+        "network-attachments-v1.json",
+        &proof,
+    );
     run.finished = true;
     eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_evidence");
 }
@@ -1681,6 +2287,7 @@ fn attachment_transport_local_api_and_wrapper_controls() {
             .name(SELECTED.into())
             .spawn(move || {
                 let mut run = Run {
+                    rich: false,
                     token: String::new(),
                     lane: String::new(),
                     mode: DaemonMode::Rootful,
@@ -1713,6 +2320,11 @@ fn attachment_transport_local_api_and_wrapper_controls() {
                     cleanup_uncertain: false,
                     transport_failure_reported: false,
                     finished: true,
+                    diagnostic_role: DiagnosticRole::Context,
+                    work_site: None,
+                    cleanup_site: None,
+                    rendered_delete_failure: None,
+                    first_failures: FirstFailures::default(),
                 };
                 eprintln!("DOCKERLENS_NATIVE_CHECK: network_attachment_oracle");
                 let work = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1992,7 +2604,7 @@ fn attachment_literal_wire_is_independent_and_contains_only_requested_groups() {
         "private/image:1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let names: Vec<_> = SLOTS
         .iter()
-        .map(|slot| Resource::new(token, "rendered", slot).name)
+        .map(|slot| Resource::new(token, "rendered", slot, false).name)
         .collect();
     let primary = vec!["primary-app".into(), "shared".into()];
     let secondary = vec!["secondary-app".into(), "shared".into()];
@@ -2065,9 +2677,444 @@ fn attachment_output_capacity_refuses_before_io_and_preserves_cleanup() {
 fn attachment_cleanup_budget_and_creation_collision_remain_independent() {
     assert_eq!(cleanup_reserve(5, 5), Duration::from_secs(45));
     assert_eq!(cleanup_reserve(10, 5), Duration::from_secs(55));
-    let pending = Resource::new("Ab12Cd34", "oracle", "server");
+    let pending = Resource::new("Ab12Cd34", "oracle", "server", false);
     assert!(!pending.live && pending.id.is_none());
     assert!(canonical(&"a".repeat(64), 64));
     assert!(!canonical(&"A".repeat(64), 64));
     assert!(!pin("private/image:latest"));
+}
+
+#[test]
+fn attachment_first_work_and_cleanup_survive_caught_panics_drop_and_later_attempts() {
+    struct CleanupOnDrop<'a> {
+        first: &'a mut FirstFailures,
+        site: CleanupSite,
+    }
+    impl Drop for CleanupOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = self.first.cleanup_failed(self.site);
+        }
+    }
+    let work = WorkSite {
+        role: DiagnosticRole::Oracle,
+        stage: WorkStage::PrimaryUniqueDns,
+    };
+    let cleanup = CleanupSite {
+        origin: CleanupOrigin::Role,
+        role: DiagnosticRole::Oracle,
+        operation: CleanupOperation::Ownership,
+        slot: DiagnosticSlot::Server,
+    };
+    let mut first = FirstFailures::default();
+    let caught = std::panic::catch_unwind(|| panic!("synthetic attachment work failure"));
+    assert!(caught.is_err());
+    assert_eq!(first.work_failed(Some(work)), Some(work));
+    let caught = std::panic::catch_unwind(|| panic!("synthetic attachment cleanup failure"));
+    assert!(caught.is_err());
+    assert_eq!(first.cleanup_failed(cleanup), Some(cleanup));
+    let later = CleanupSite {
+        origin: CleanupOrigin::Drop,
+        operation: CleanupOperation::Delete,
+        ..cleanup
+    };
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _drop = CleanupOnDrop {
+            first: &mut first,
+            site: later,
+        };
+        panic!("synthetic later cleanup failure");
+    }));
+    assert!(caught.is_err());
+    assert_eq!(
+        first.cleanup_failed(CleanupSite {
+            origin: CleanupOrigin::Terminal,
+            ..later
+        }),
+        None
+    );
+    assert_eq!(
+        first.work_failed(Some(WorkSite {
+            role: DiagnosticRole::Rendered,
+            stage: WorkStage::FinalReadback
+        })),
+        None
+    );
+    assert_eq!((first.work, first.cleanup), (Some(work), Some(cleanup)));
+    let mut output = Vec::new();
+    first.work.unwrap().write(&mut output).unwrap();
+    first.cleanup.unwrap().write(&mut output).unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        concat!(
+            "DOCKERLENS_NATIVE_ATTACHMENT_WORK: role=oracle stage=primary_unique_dns\n",
+            "DOCKERLENS_NATIVE_ATTACHMENT_CLEANUP: origin=role role=oracle operation=ownership slot=server\n"
+        )
+    );
+}
+
+#[test]
+fn attachment_cleanup_only_first_failure_never_becomes_a_work_failure() {
+    for (operation, token) in [
+        (CleanupOperation::OuterOwnership, "outer_ownership"),
+        (CleanupOperation::Inspect, "inspect"),
+        (CleanupOperation::Status, "status"),
+        (CleanupOperation::Ownership, "ownership"),
+        (CleanupOperation::Delete, "delete"),
+        (CleanupOperation::NameAbsence, "name_absence"),
+        (CleanupOperation::IdAbsence, "id_absence"),
+    ] {
+        let site = CleanupSite {
+            origin: CleanupOrigin::Role,
+            role: DiagnosticRole::Rendered,
+            operation,
+            slot: DiagnosticSlot::SecondaryPeer,
+        };
+        let mut first = FirstFailures::default();
+        assert_eq!(first.cleanup_failed(site), Some(site));
+        // Role cleanup suspends the work site before its aggregate assertion.
+        assert_eq!(first.work_failed(None), None);
+        for origin in [
+            CleanupOrigin::Terminal,
+            CleanupOrigin::Drop,
+            CleanupOrigin::Role,
+        ] {
+            assert_eq!(
+                first.cleanup_failed(CleanupSite {
+                    origin,
+                    operation: CleanupOperation::Delete,
+                    ..site
+                }),
+                None
+            );
+        }
+        assert_eq!((first.work, first.cleanup), (None, Some(site)));
+        let mut output = Vec::new();
+        site.write(&mut output).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "DOCKERLENS_NATIVE_ATTACHMENT_CLEANUP: origin=role role=rendered operation={token} slot=secondary_peer\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn attachment_work_classification_and_effect_steps_are_closed() {
+    for (role, stage, expected) in [
+        (
+            DiagnosticRole::Context,
+            WorkStage::Acquisition,
+            "role=context stage=acquisition",
+        ),
+        (
+            DiagnosticRole::Oracle,
+            WorkStage::ServerCreate,
+            "role=oracle stage=server_create",
+        ),
+        (
+            DiagnosticRole::Rendered,
+            WorkStage::SecondarySharedHttp,
+            "role=rendered stage=secondary_shared_http",
+        ),
+    ] {
+        let site = WorkSite { role, stage };
+        let mut first = FirstFailures::default();
+        assert_eq!(first.work_failed(Some(site)), Some(site));
+        assert_eq!(
+            first.work_failed(Some(WorkSite {
+                role: DiagnosticRole::Context,
+                stage: WorkStage::OuterContext
+            })),
+            None
+        );
+        let mut output = Vec::new();
+        site.write(&mut output).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!("DOCKERLENS_NATIVE_ATTACHMENT_WORK: {expected}\n")
+        );
+    }
+    assert_eq!(
+        EffectSide::Primary.stages().map(WorkStage::token),
+        [
+            "primary_peer_ownership",
+            "primary_resolver",
+            "primary_unique_dns",
+            "primary_shared_dns",
+            "primary_unique_http",
+            "primary_shared_http",
+            "primary_direct_http"
+        ]
+    );
+    assert_eq!(
+        EffectSide::Secondary.stages().map(WorkStage::token),
+        [
+            "secondary_peer_ownership",
+            "secondary_resolver",
+            "secondary_unique_dns",
+            "secondary_shared_dns",
+            "secondary_unique_http",
+            "secondary_shared_http",
+            "secondary_direct_http"
+        ]
+    );
+}
+
+#[test]
+fn attachment_diagnostic_write_failure_does_not_reset_first_failure() {
+    struct Refused;
+    impl Write for Refused {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("synthetic diagnostic refusal"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let site = WorkSite {
+        role: DiagnosticRole::Oracle,
+        stage: WorkStage::PrimaryUniqueHttp,
+    };
+    let mut first = FirstFailures::default();
+    assert!(
+        first
+            .work_failed(Some(site))
+            .unwrap()
+            .write(&mut Refused)
+            .is_err()
+    );
+    assert_eq!(
+        first.work_failed(Some(WorkSite {
+            stage: WorkStage::SecondaryDirectHttp,
+            ..site
+        })),
+        None
+    );
+    assert_eq!(first.work, Some(site));
+    assert!(first.cleanup.is_none());
+}
+
+#[test]
+fn rich_rendered_server_delete_uses_only_the_owned_role_window() {
+    let mut server = Resource::new("Ab12Cd34", "rendered", "server", true);
+    server.id = Some("a".repeat(64));
+    server.live = true;
+    let owned = [server.clone()];
+    let window = CaptureWindow::cleanup_delete(true, CleanupOrigin::Role, &owned, 0);
+    assert_eq!(
+        window,
+        CaptureWindow::RenderedServerDelete { tail_calls: 4 }
+    );
+    assert_eq!((window.curl_seconds(), window.term_after()), ("1", "1.25s"));
+
+    for (rich, origin) in [
+        (false, CleanupOrigin::Role),
+        (true, CleanupOrigin::Terminal),
+        (true, CleanupOrigin::Drop),
+    ] {
+        assert_eq!(
+            CaptureWindow::cleanup_delete(rich, origin, &owned, 0),
+            CaptureWindow::Cleanup
+        );
+    }
+    for ineligible in [
+        Resource {
+            role: "oracle".into(),
+            ..server.clone()
+        },
+        Resource {
+            slot: "primary_peer".into(),
+            ..server.clone()
+        },
+        Resource {
+            network: true,
+            ..server.clone()
+        },
+        Resource {
+            id: None,
+            ..server.clone()
+        },
+        Resource {
+            live: false,
+            ..server.clone()
+        },
+        Resource {
+            deleted: true,
+            ..server
+        },
+    ] {
+        assert_eq!(
+            CaptureWindow::cleanup_delete(true, CleanupOrigin::Role, &[ineligible], 0),
+            CaptureWindow::Cleanup
+        );
+    }
+    for (cleanup, curl, term) in [(true, "0.5", "0.75s"), (false, "2", "3s")] {
+        let standard = CaptureWindow::standard(cleanup);
+        assert_eq!(
+            (standard.curl_seconds(), standard.term_after()),
+            (curl, term)
+        );
+        assert!(standard.admits_spawn(|| panic!("standard calls use the existing deadline check")));
+    }
+}
+
+#[test]
+fn rich_rendered_server_delete_reserves_its_tail_before_spawn() {
+    let mut resources = Vec::new();
+    for role in ["oracle", "rendered"] {
+        for (index, slot) in rich::SLOTS.into_iter().enumerate() {
+            let mut item = Resource::new("Ab12Cd34", role, slot, true);
+            item.id = Some(format!("{index:064x}"));
+            item.live = role == "rendered";
+            item.deleted = role == "oracle";
+            resources.push(item);
+        }
+    }
+    let server = 8;
+    let peer = 9;
+    // At most 52 charged one-second slots plus this half-second and the
+    // original publication floor fit under the existing 55s admission.
+    let history = resources.len();
+    let live = history / 2;
+    let first_calls = 2 + 6 * live;
+    let last_calls = 2 + 2 * live + 4 * history;
+    let charged_calls = first_calls + last_calls;
+    let api_calls = charged_calls - 4; // Two outer reads and two Docker charges.
+    let cap = cleanup_reserve(history, live);
+    assert_eq!(cap, Duration::from_secs(55));
+    assert_eq!((first_calls, last_calls), (32, 52));
+    assert!(Duration::from_secs(last_calls as u64 + 2 - 1) + RENDERED_SERVER_DELETE_BOUND < cap);
+    assert!(charged_calls < 160);
+    assert!(api_calls * 2 * (16 * 1024 + 8) + 2 * (2 * 65536 + 65536) < OUTPUT_BUDGET);
+
+    for peer_failed in [false, true] {
+        resources[peer].deleted = !peer_failed;
+        // A failed peer stays live, but its loop iteration has already
+        // passed. A missing bridge ID still needs room for a later ID read.
+        resources[5].id = None;
+        for (already_deleted, tail_calls, boundary_ms) in [(false, 46, 49_500), (true, 44, 47_500)]
+        {
+            resources[6].deleted = already_deleted;
+            let window =
+                CaptureWindow::cleanup_delete(true, CleanupOrigin::Role, &resources, server);
+            assert_eq!(window, CaptureWindow::RenderedServerDelete { tail_calls });
+            let cutoff = Duration::from_millis(boundary_ms);
+            assert!(window.admits_spawn(|| cutoff + Duration::from_millis(1)));
+            assert!(!window.admits_spawn(|| cutoff));
+            assert!(!window.admits_spawn(|| cutoff - Duration::from_millis(1)));
+            assert!(!window.admits_spawn(|| Duration::from_secs(2)));
+            // A successful request or a failure at the hard limit spends
+            // the same reservation. Both leave the full tail plus 2s.
+            assert_eq!(
+                cutoff - RENDERED_SERVER_DELETE_BOUND,
+                Duration::from_secs(tail_calls as u64 + 2)
+            );
+        }
+    }
+    // Even after the extended request has failed, Drop uses the old
+    // standard window, so the extra time cannot be charged twice.
+    assert_eq!(
+        CaptureWindow::cleanup_delete(true, CleanupOrigin::Drop, &resources, server),
+        CaptureWindow::Cleanup
+    );
+}
+
+#[test]
+fn rich_rendered_server_delete_detail_classifies_existing_results() {
+    use std::process::ExitStatus;
+
+    for (status, expected) in [
+        (0, RenderedDeleteFailure::MalformedHttp),
+        (28 << 8, RenderedDeleteFailure::Exit(28)),
+        (124 << 8, RenderedDeleteFailure::Exit(124)),
+        (255 << 8, RenderedDeleteFailure::Exit(255)),
+        (9, RenderedDeleteFailure::Signal(9)),
+        (127, RenderedDeleteFailure::Unknown),
+    ] {
+        assert_eq!(
+            RenderedDeleteFailure::after_capture(ExitStatus::from_raw(status)),
+            expected
+        );
+    }
+    for (code, suffix, expected) in [
+        (204, b"204".as_slice(), None),
+        (404, b"404", Some(RenderedDeleteFailure::Http(404))),
+        (409, b"409", Some(RenderedDeleteFailure::Http(409))),
+        (503, b"503", Some(RenderedDeleteFailure::Http(503))),
+        (0, b"000", Some(RenderedDeleteFailure::Unknown)),
+        (600, b"600", Some(RenderedDeleteFailure::Unknown)),
+        (409, b"+409", Some(RenderedDeleteFailure::MalformedHttp)),
+    ] {
+        assert_eq!(RenderedDeleteFailure::after_http(code, suffix), expected);
+    }
+    for (detail, expected) in [
+        (RenderedDeleteFailure::PreIo, "result=pre_io"),
+        (RenderedDeleteFailure::Capture, "result=capture"),
+        (RenderedDeleteFailure::Exit(124), "exit=124"),
+        (RenderedDeleteFailure::Signal(15), "signal=15"),
+        (
+            RenderedDeleteFailure::MalformedHttp,
+            "result=malformed_http",
+        ),
+        (RenderedDeleteFailure::Http(409), "http=409"),
+        (RenderedDeleteFailure::Unknown, "result=unknown"),
+    ] {
+        let mut output = Vec::new();
+        detail.write(&mut output).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "DOCKERLENS_NATIVE_DELETE_DETAIL: origin=role role=rendered operation=delete slot=server {expected}\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn rich_disconnect_is_limited_to_the_held_same_role_secondary_and_server() {
+    fn held(role: &str, slot: &str, ch: &str) -> Resource {
+        let mut resource = Resource::new("Ab12Cd34", role, slot, true);
+        resource.id = Some(ch.repeat(64));
+        resource.live = true;
+        resource
+    }
+    let network = held("oracle", "secondary_network", "a");
+    let primary = held("oracle", "primary_network", "b");
+    let server = held("oracle", "server", "c");
+    let peer = held("oracle", "primary_peer", "d");
+    let other_server = held("rendered", "server", "e");
+    let mut deleted = held("oracle", "server", "f");
+    deleted.live = false;
+    deleted.deleted = true;
+    let members = [server, peer, other_server, deleted];
+    let path = format!("/v1.41/networks/{}/disconnect", "a".repeat(64));
+    let body = json!({"Container":"c".repeat(64),"Force":false});
+    let allowed = |path: &str, body: Option<&Value>| {
+        rich_disconnect_allowed(&network, &members, "/v1.41", path, body)
+    };
+    assert!(allowed(&path, Some(&body)));
+    assert!(!allowed(&path, None));
+    for wrong in [
+        json!({"Container":"d".repeat(64),"Force":false}),
+        json!({"Container":"e".repeat(64),"Force":false}),
+        json!({"Container":"f".repeat(64),"Force":false}),
+        json!({"Container":"c".repeat(64),"Force":true}),
+        json!({"Container":"c".repeat(64)}),
+        json!({"Container":"c".repeat(64),"Force":false,"Extra":false}),
+    ] {
+        assert!(!allowed(&path, Some(&wrong)));
+    }
+    assert!(!allowed(
+        "/v1.41/networks/dl-nr-Ab12Cd34-oracle-secondary-network/disconnect",
+        Some(&body)
+    ));
+    let primary_path = format!("/v1.41/networks/{}/disconnect", "b".repeat(64));
+    assert!(!rich_disconnect_allowed(
+        &primary,
+        &members,
+        "/v1.41",
+        &primary_path,
+        Some(&body)
+    ));
 }

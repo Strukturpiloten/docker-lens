@@ -1,5 +1,6 @@
 """Bounded bootstrap and release policy invariants."""
 
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+DEBIAN_ROOTLESS_RECEIPT = "2026-12-21-debian-11-rootless-conformance.json"
+DEBIAN_ROOTLESS_RECEIPT_SHA256 = "c6bade904b8a6b4c4c6a0234146042b36eb97bc0e9c61c7f232f16ea942d6ed0"
+ROOTLESS_PUBLICATIONS = {
+    "upstream-rootless": (
+        "2026-12-08-upstream-rootless-conformance.json",
+        "b889aec9354d1471da091d873edea8a2d3709ac7ff360822c5eeabf834e65e1b",
+        "UPSTREAM_ROOTLESS_IMAGE",
+        "/etc/systemd/user/docker.service",
+    ),
+}
 
 
 class ScaffoldPolicyTests(unittest.TestCase):
@@ -99,6 +110,16 @@ class ScaffoldPolicyTests(unittest.TestCase):
             with patch.object(Path, "read_text", return_value="  - uses: " + action), self.assertRaises(AssertionError):
                 self.assert_action_reference("./.github/actions/setup-node")
 
+    def native_image_pins(self, renovate: dict, source: str) -> list[re.Match[str]]:
+        native_managers = [manager for manager in renovate["customManagers"]
+                           if manager["managerFilePatterns"] == [r"/^scripts\/native-conformance\.sh$/"]]
+        self.assertEqual(len(native_managers), 1)
+        native_manager = native_managers[0]
+        native_extractor = re.sub(
+            r"\(\?<(\w+)>", r"(?P<\1>", native_manager["matchStrings"][0]
+        )
+        return list(re.finditer(native_extractor, source))
+
     def test_action_pins_and_renovate_ownership(self) -> None:
         renovate = json.loads((ROOT / "renovate.json").read_text())
         self.assertEqual(renovate["enabledManagers"],
@@ -106,19 +127,11 @@ class ScaffoldPolicyTests(unittest.TestCase):
         self.assertEqual(len(renovate["extends"]), 2)
         for reference in renovate["extends"]:
             self.assertRegex(reference, r"^github>Strukturpiloten/boxferry//renovate-presets/(common|rust)#[0-9a-f]{40}$")
-        native_managers = [manager for manager in renovate["customManagers"]
-                           if manager["managerFilePatterns"] == [r"/^scripts\/native-conformance\.sh$/"]]
-        self.assertEqual(len(native_managers), 1)
-        native_manager = native_managers[0]
-        self.assertEqual(native_manager["managerFilePatterns"], ["/^scripts\\/native-conformance\\.sh$/"])
-        native_extractor = re.sub(
-            r"\(\?<(\w+)>", r"(?P<\1>", native_manager["matchStrings"][0]
-        )
         native_script = (ROOT / "scripts/native-conformance.sh").read_text()
-        pins = list(re.finditer(native_extractor, native_script))
+        pins = self.native_image_pins(renovate, native_script)
         expected_tags = {
             "ghcr.io/strukturpiloten/docker-29-rootful": "v29.8.1",
-            "ghcr.io/strukturpiloten/docker-29-rootless": "v29.8.1",
+            "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless": "v29.8.1",
             "docker.io/library/busybox": "1.37.0",
         }
         self.assertEqual(len(pins), len(expected_tags))
@@ -146,9 +159,11 @@ class ScaffoldPolicyTests(unittest.TestCase):
         self.assertIs(image_rule["enabled"], False)
         self.assertIs(image_rule["pinDigests"], True)
         self.assertNotIn("DEBIAN_DOCKER_PACKAGE", native_script)
-        self.assertIn("--image-volume=ignore", native_script)
-        self.assertNotIn("--oom-score-adj=0", native_script)
-        self.assertIn("start=(/usr/local/bin/start-dockerd", native_script)
+        outer_runtime = (ROOT / "scripts/native-outer-runtime.sh").read_text()
+        self.assertIn("--image-volume=ignore", outer_runtime)
+        self.assertNotIn("--oom-score-adj=0", outer_runtime)
+        self.assertIn("start=(/usr/local/bin/start-dockerd", outer_runtime)
+        self.assertIn("native_outer_bridge_command 120 create-daemon", native_script)
         self.assertNotIn("apt-get", native_script)
         self.assertNotIn("native-apt-install.sh", native_script)
         self.assertNotIn("native-debian-snapshot.sh", native_script)
@@ -162,6 +177,185 @@ class ScaffoldPolicyTests(unittest.TestCase):
             self.assertIn("name: dockerlens-native-${{ matrix.lane }}", workflow)
             self.assertIn("if-no-files-found: error", workflow)
             self.assertIn("DOCKERLENS_NATIVE_CANDIDATE_SHA:", workflow)
+
+    def test_historical_debian_image_refresh_is_maintenance_only(self) -> None:
+        raw_record = (ROOT / "docs/evidence/maintenance/2026-10-23-debian-11-images.json").read_bytes()
+        self.assertEqual(hashlib.sha256(raw_record).hexdigest(),
+                         "0421f0ca0df69c9ecff4d9890306fb0b55e1b17f6c0d933e81b49dc228314787")
+        record = json.loads(raw_record)
+        self.assertEqual(record["purpose"], "publication-maintenance-only")
+        self.assertIs(record["native_admission"], False)
+        self.assertEqual(record["source_repository"], "Strukturpiloten/containers")
+        self.assertEqual(record["source_revision"], "d148838d2b1234f5a898ff2a6d4e7393a259d92c")
+        self.assertEqual((record["run_id"], record["run_attempt"]), ("39919296714", "1"))
+        self.assertEqual([image["lane"] for image in record["images"]],
+                         ["debian11-rootful", "debian11-rootless"])
+        source = (ROOT / "scripts/native-conformance.sh").read_text()
+        renovate = json.loads((ROOT / "renovate.json").read_text())
+        pins = self.native_image_pins(renovate, source)
+        for image in record["images"]:
+            with self.subTest(lane=image["lane"]):
+                self.assertNotIn(image["image"], {pin.group("depName") for pin in pins})
+                self.assertEqual(set(image["architecture_digests"]), {"amd64", "arm64"})
+                for digest in image["architecture_digests"].values():
+                    self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
+                self.assertRegex(image["extracted_receipt_sha256"], r"^[0-9a-f]{64}$")
+                self.assertRegex(image["release_result_artifact_id"], r"^[1-9][0-9]*$")
+                self.assertEqual(image["release_result_artifact_name"],
+                                 image["image"].rsplit("/", 1)[1] + "-release-result")
+
+    def assert_rootless_publication(self, lane: str, raw_record: bytes, source: str, bootstrap: str) -> None:
+        _, receipt_digest, assignment, packaged_path = ROOTLESS_PUBLICATIONS[lane]
+        self.assertEqual(
+            hashlib.sha256(raw_record).hexdigest(), receipt_digest, "receipt checksum mismatch"
+        )
+        record = json.loads(raw_record)
+        self.assertEqual(record["schema_version"], 1)
+        self.assertEqual(record["purpose"], "publication-maintenance-only")
+        self.assertIs(record["native_admission"], False)
+        (image,) = record["images"]
+        self.assertEqual(image["lane"], lane)
+        reference = f"'{image['image']}:{image['tag']}@{image['index_digest']}'"
+        self.assertEqual(
+            re.findall(rf"(?m)^{assignment}=(.*)$", source),
+            [reference],
+            "active assignment mismatch",
+        )
+
+        renovate = json.loads((ROOT / "renovate.json").read_text())
+        pins = self.native_image_pins(renovate, source)
+        matches = [pin for pin in pins if pin.group("depName") == image["image"]]
+        self.assertEqual(len(matches), 1)
+        pin = matches[0]
+        self.assertEqual(
+            pin.group("currentValue", "currentDigest"), (image["tag"], image["index_digest"])
+        )
+        self.assertEqual(pin.group().splitlines()[-1], f"{assignment}={reference}")
+
+        packaged = image["packaged_files"][packaged_path]
+        self.assertEqual((packaged["mode"], packaged["uid"], packaged["gid"]), ("0644", 0, 0))
+        digest = packaged["sha256"].removeprefix("sha256:")
+        self.assertIn(f"  {lane})\n    input={packaged_path}\n    digest={digest} ;;", bootstrap)
+        self.assertEqual(
+            re.findall(r"(?m)^    local paperless_image=(.*)$", bootstrap),
+            [reference],
+            "Paperless assignment mismatch",
+        )
+
+    def test_rootless_conformance_publications_bind_active_pins(self) -> None:
+        harness = ROOT / "scripts/native-conformance.sh"
+        self.assertTrue(harness.stat().st_mode & 0o111)
+        source = harness.read_text()
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
+        for lane, (filename, _, _, _) in ROOTLESS_PUBLICATIONS.items():
+            with self.subTest(lane=lane):
+                receipt = (ROOT / "docs/evidence/maintenance" / filename).read_bytes()
+                self.assert_rootless_publication(lane, receipt, source, bootstrap)
+
+    def test_rootless_conformance_publications_refuse_wrong_pins_and_receipts(self) -> None:
+        source = (ROOT / "scripts/native-conformance.sh").read_text()
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
+        lane = "upstream-rootless"
+        filename, _, assignment, _ = ROOTLESS_PUBLICATIONS[lane]
+        directory = ROOT / "docs/evidence/maintenance"
+        receipt = (directory / filename).read_bytes()
+        historical = (directory / DEBIAN_ROOTLESS_RECEIPT).read_bytes()
+        current = re.search(rf"(?m)^{assignment}=(.*)$", source)[1]
+        other = re.search(r"(?m)^UPSTREAM_ROOTFUL_IMAGE=(.*)$", source)[1]
+        stale = current.split("@")[0] + "@sha256:075f6b6e6f15960ebf3bca6496331ee6b0e32d96b7824cbac382ae5b296f0d7c'"
+        for variant, replacement in (("swapped", other), ("stale", stale)):
+            with self.subTest(pin=variant):
+                changed = source.replace(f"{assignment}={current}", f"{assignment}={replacement}", 1)
+                self.assertNotEqual(source, changed)
+                with self.assertRaisesRegex(AssertionError, "active assignment mismatch"):
+                    self.assert_rootless_publication(lane, receipt, changed, bootstrap)
+        for variant, raw in (("retired Debian", historical), ("tampered", receipt + b" ")):
+            with self.subTest(receipt=variant):
+                with self.assertRaisesRegex(AssertionError, "receipt checksum mismatch"):
+                    self.assert_rootless_publication(lane, raw, source, bootstrap)
+
+    def test_upstream_rebuild_preserves_historical_receipt_and_refuses_its_tuple(self) -> None:
+        old = (ROOT / "docs/evidence/maintenance/2026-12-03-upstream-rootless-conformance.json").read_bytes()
+        self.assertEqual(hashlib.sha256(old).hexdigest(),
+                         "0660e3a09952613836f308442d909e31aa42a7ebbfdc568c036ca7ee065c1ac1")
+        filename, _, assignment, _ = ROOTLESS_PUBLICATIONS["upstream-rootless"]
+        receipt = (ROOT / "docs/evidence/maintenance" / filename).read_bytes()
+        source = (ROOT / "scripts/native-conformance.sh").read_text()
+        bootstrap = (ROOT / "scripts/native-outer-runtime.sh").read_text()
+        active = json.loads(receipt)["images"][0]
+        previous = json.loads(old)["images"][0]
+        current_digest, old_digest = active["index_digest"], previous["index_digest"]
+        self.assertEqual(active["version_release_source_revision"], json.loads(old)["source_revision"])
+        self.assertEqual(active["packaged_files"]["/etc/systemd/user.conf.d/90-dockerlens-pids-leaf.conf"], {
+            "sha256": "sha256:bb59bb9307583a3fa94e58bbdb8129a715f6a5a115efaf94fe2052bb735f69ec",
+            "mode": "0644", "uid": 0, "gid": 0,
+        })
+        self.assertIn(f"{assignment}='{active['image']}:{active['tag']}@{current_digest}'", source)
+        self.assertNotEqual(current_digest, old_digest)
+        for label, script, runtime, message in (
+            ("canonical", source.replace(current_digest, old_digest), bootstrap, "active assignment mismatch"),
+            ("Paperless", source, bootstrap.replace(current_digest, old_digest), "Paperless assignment mismatch"),
+        ):
+            with self.subTest(stale=label), self.assertRaisesRegex(AssertionError, message):
+                self.assert_rootless_publication("upstream-rootless", receipt, script, runtime)
+
+    def test_historical_debian_successor_preserves_receipt_lineage(self) -> None:
+        receipts = ROOT / "docs/evidence/maintenance"
+        old = (receipts / "2026-12-03-debian-11-rootless-conformance.json").read_bytes()
+        self.assertEqual(hashlib.sha256(old).hexdigest(),
+                         "938e364d9fc18ebc517723de13f6417331ad851836867fc06004abf80fb99992")
+        receipt = (receipts / DEBIAN_ROOTLESS_RECEIPT).read_bytes()
+        self.assertEqual(hashlib.sha256(receipt).hexdigest(), DEBIAN_ROOTLESS_RECEIPT_SHA256)
+        record = json.loads(receipt)
+        self.assertEqual(record["purpose"], "publication-maintenance-only")
+        self.assertIs(record["native_admission"], False)
+        active, = record["images"]
+        previous, = json.loads(old)["images"]
+        current_digest, old_digest = active["index_digest"], previous["index_digest"]
+        self.assertNotEqual(current_digest, old_digest)
+        self.assertEqual(active["version_release_source_revision"], json.loads(old)["source_revision"])
+        self.assertEqual(
+            {name: active["packaged_files"][name] for name in previous["packaged_files"]},
+            previous["packaged_files"],
+        )
+        self.assertEqual(active["packaged_files"]["/etc/systemd/user.conf.d/90-dockerlens-pids-leaf.conf"], {
+            "sha256": "sha256:bb59bb9307583a3fa94e58bbdb8129a715f6a5a115efaf94fe2052bb735f69ec",
+            "mode": "0644", "uid": 0, "gid": 0,
+        })
+        self.assertEqual(active["lane"], "debian11-rootless")
+        self.assertEqual(previous["lane"], "debian11-rootless")
+
+    def test_debian_successor_binds_finalized_image_on_mixed_producer_run(self) -> None:
+        record = json.loads((ROOT / "docs/evidence/maintenance" / DEBIAN_ROOTLESS_RECEIPT).read_bytes())
+        self.assertEqual((record["source_revision"], record["run_id"], record["run_attempt"]),
+                         ("a04b612b740313cb8d8235eb627bec66186b842f", "50827686641", "1"))
+        self.assertEqual(record["publication"], {
+            "run_conclusion": "failure",
+            "debian_build_jobs": {"amd64": "156868099698", "arm64": "156868099712"},
+            "debian_publish_job": "156870704694", "debian_finalize_job": "156872323859",
+            "debian_image_conclusion": "success", "upstream_failed_job": "156868099858",
+            "upstream_publish_conclusion": "skipped", "upstream_finalize_conclusion": "skipped",
+        })
+        self.assertIs(record["native_admission"], False)
+        image, = record["images"]
+        self.assertEqual(image["release_result_artifact_id"], "17447914846")
+        self.assertEqual(image["maintenance_evidence"]["asset_id"], "916407010")
+        self.assertEqual(set(image["native_architectures"]), {"amd64", "arm64"})
+        for arch, native in image["native_architectures"].items():
+            with self.subTest(arch=arch):
+                self.assertEqual(native["capture_attempt"], "1")
+                self.assertEqual(native["scan_admission"], "isolated-test")
+                self.assertEqual(native["manifest_digest"], image["architecture_digests"][arch])
+                self.assertEqual(native["config_digest"], image["config_digests"][arch])
+                self.assertEqual(native["manifest_digest"],
+                                 image["attestations"]["architecture_sboms"][arch]["subject_digest"])
+                probe = native["packaged_files"]["/usr/local/bin/docker-pids-probe"]
+                self.assertEqual((probe["mode"], probe["uid"], probe["gid"]), ("0755", 0, 0))
+        self.assertNotEqual(
+            image["native_architectures"]["amd64"]["packaged_files"],
+            image["native_architectures"]["arm64"]["packaged_files"],
+        )
+        self.assertEqual(image["index_digest"], image["attestations"]["index_provenance"]["subject_digest"])
 
     def test_scripts_have_distinct_scope(self) -> None:
         fast = (ROOT / "scripts/format-lint.sh").read_text()
@@ -177,8 +371,9 @@ class ScaffoldPolicyTests(unittest.TestCase):
         self.assertIn("initial_api_contract: false", api)
         self.assertIn("exit 1", native)
         self.assertIn("podman_cmd=(sudo -n podman)", native)
-        self.assertIn('timeout --signal=TERM --kill-after=2s 8s "${podman_cmd[@]}" "$@"', native)
-        self.assertIn('"${podman_cmd[@]:0:2}" timeout --signal=TERM --kill-after=2s 8s "${podman_cmd[@]:2}" "$@"', native)
+        self.assertIn('"$script_dir/native_gnu_timeout.py" --signal=TERM --kill-after=2s 8s "${podman_cmd[@]}" "$@"', native)
+        self.assertIn('"${podman_cmd[@]:0:2}" "$timer" --signal=TERM --kill-after=2s 8s "${podman_cmd[@]:2}" "$@"', native)
+        self.assertIn('case "$timer" in /usr/bin/gnutimeout|/usr/bin/timeout)', native)
         for owned_cleanup in (
             'cleanup_container "$container" container "$outer_container_id" "$outer_attempted"',
             'cleanup_container "$sidecar" sidecar "$sidecar_container_id" "$sidecar_attempted"',
@@ -640,28 +835,73 @@ class ScaffoldPolicyTests(unittest.TestCase):
 
     def test_pr_gate_is_offline_only_and_main_requires_native(self) -> None:
         check = (ROOT / ".github/workflows/check.yml").read_text()
-        gate = check.split("      - name: Fail on skipped, cancelled, or failed validation\n", 1)[1].split("        run: |\n", 1)[1]
+        self.assertEqual(check.count("  check-gate:\n"), 1)
+        aggregate = check.split("  check-gate:\n", 1)[1]
+        header = aggregate.split("    steps:\n", 1)[0]
+        self.assertEqual(re.findall(r"^    name: (.+)$", header, re.MULTILINE), ["Required CI"])
+        self.assertEqual(check.count("    name: Required CI\n"), 1)
+        self.assertIn(
+            "    if: always() && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')",
+            header,
+        )
+        self.assertNotIn("continue-on-error:", aggregate)
+        gate = aggregate.split(
+            "      - name: Fail on skipped, cancelled, or failed validation\n", 1
+        )[1].split("        run: |\n", 1)[1]
         script = textwrap.dedent(gate)
         for scenario, event, ref, native, should_pass in (
             ("fork code", "pull_request", "refs/pull/1/merge", "skipped", True),
             ("same-repo code", "pull_request", "refs/pull/2/merge", "skipped", True),
             ("fork prose", "pull_request", "refs/pull/3/merge", "skipped", True),
             ("PR claimed native", "pull_request", "refs/pull/4/merge", "success", False),
+            ("PR failed native", "pull_request", "refs/pull/4/merge", "failure", False),
+            ("PR cancelled native", "pull_request", "refs/pull/4/merge", "cancelled", False),
             ("main native", "push", "refs/heads/main", "success", True),
             ("main skipped", "push", "refs/heads/main", "skipped", False),
+            ("main failed native", "push", "refs/heads/main", "failure", False),
+            ("main cancelled native", "push", "refs/heads/main", "cancelled", False),
             ("unknown push", "push", "refs/heads/other", "skipped", False),
+            ("non-main native success", "push", "refs/heads/other", "success", False),
+            ("unexpected dispatch", "workflow_dispatch", "refs/heads/main", "success", False),
+            ("untrusted PR event", "pull_request_target", "refs/heads/main", "success", False),
             ("non-main diagnostic", "workflow_dispatch", "refs/heads/feature", "skipped", False),
         ):
-            with self.subTest(scenario=scenario):
-                env = dict(os.environ, EVENT_NAME=event, EVENT_REF=ref,
-                           SCAFFOLD_RESULT="success", NATIVE_RESULT=native, GITHUB_SHA="a" * 40,
-                           ROOTFUL_SHA="a" * 40 if native == "success" else "",
-                           ROOTLESS_SHA="a" * 40 if native == "success" else "")
-                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env,
-                                        capture_output=True, text=True, check=False)
-                self.assertEqual(result.returncode == 0, should_pass)
-                if event == "pull_request" and should_pass:
-                    self.assertIn("offline-only", result.stdout)
+            for scaffold in ("success", "failure", "cancelled", "skipped"):
+                with self.subTest(scenario=scenario, scaffold=scaffold):
+                    env = dict(os.environ, EVENT_NAME=event, EVENT_REF=ref,
+                               SCAFFOLD_RESULT=scaffold, NATIVE_RESULT=native, GITHUB_SHA="a" * 40,
+                               ROOTFUL_SHA="a" * 40 if native == "success" else "",
+                               ROOTLESS_SHA="a" * 40 if native == "success" else "")
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env,
+                                            capture_output=True, text=True, check=False)
+                    admitted = should_pass and scaffold == "success"
+                    self.assertEqual(result.returncode == 0, admitted)
+                    if event == "pull_request" and admitted:
+                        self.assertIn("offline-only", result.stdout)
+
+    def test_main_gate_refuses_missing_or_wrong_native_binding(self) -> None:
+        check = (ROOT / ".github/workflows/check.yml").read_text()
+        step = check.split("      - name: Fail on skipped, cancelled, or failed validation\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        sha = "a" * 40
+        ctx = dict(os.environ, EVENT_NAME="push", EVENT_REF="refs/heads/main", GITHUB_SHA=sha,
+                   SCAFFOLD_RESULT="success", NATIVE_RESULT="success", ROOTFUL_SHA=sha, ROOTLESS_SHA=sha)
+        for change, admitted in (
+            ({}, True),
+            ({"ROOTFUL_SHA": ""}, False),
+            ({"ROOTLESS_SHA": ""}, False),
+            ({"ROOTFUL_SHA": "b" * 40}, False),
+            ({"ROOTLESS_SHA": "b" * 40}, False),
+            ({"NATIVE_RESULT": "failure"}, False),
+            ({"NATIVE_RESULT": "cancelled"}, False),
+            ({"EVENT_NAME": "merge_group", "NATIVE_RESULT": "skipped"}, False),
+            ({"EVENT_NAME": "merge_group", "NATIVE_RESULT": "skipped", "ROOTFUL_SHA": "", "ROOTLESS_SHA": ""}, True),
+            ({"EVENT_NAME": "pull_request", "NATIVE_RESULT": "skipped", "ROOTFUL_SHA": "", "ROOTLESS_SHA": ""}, True),
+        ):
+            with self.subTest(change=change):
+                result = subprocess.run(["bash", "-c", script], env=ctx | change,
+                                        capture_output=True, timeout=10, check=False)
+                self.assertEqual(result.returncode == 0, admitted, result.stderr)
 
     def test_manual_native_dispatch_is_trusted_exact_head_and_validation_only(self) -> None:
         workflow = (ROOT / ".github/workflows/native-validation.yml").read_text()
@@ -695,30 +935,6 @@ class ScaffoldPolicyTests(unittest.TestCase):
         self.assertNotIn("gh release", workflow)
         self.assertIn("A draft PR stays unmergeable during validation", (ROOT / "docs/verification.md").read_text())
 
-
-    def test_main_gate_refuses_missing_or_wrong_native_binding(self) -> None:
-        check = (ROOT / ".github/workflows/check.yml").read_text()
-        step = check.split("      - name: Fail on skipped, cancelled, or failed validation\n", 1)[1]
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        sha = "a" * 40
-        ctx = dict(os.environ, EVENT_NAME="push", EVENT_REF="refs/heads/main", GITHUB_SHA=sha,
-                   SCAFFOLD_RESULT="success", NATIVE_RESULT="success", ROOTFUL_SHA=sha, ROOTLESS_SHA=sha)
-        for change, admitted in (
-            ({}, True),
-            ({"ROOTFUL_SHA": ""}, False),
-            ({"ROOTLESS_SHA": ""}, False),
-            ({"ROOTFUL_SHA": "b" * 40}, False),
-            ({"ROOTLESS_SHA": "b" * 40}, False),
-            ({"NATIVE_RESULT": "failure"}, False),
-            ({"NATIVE_RESULT": "cancelled"}, False),
-            ({"EVENT_NAME": "merge_group", "NATIVE_RESULT": "skipped"}, False),
-            ({"EVENT_NAME": "merge_group", "NATIVE_RESULT": "skipped", "ROOTFUL_SHA": "", "ROOTLESS_SHA": ""}, True),
-            ({"EVENT_NAME": "pull_request", "NATIVE_RESULT": "skipped", "ROOTFUL_SHA": "", "ROOTLESS_SHA": ""}, True),
-        ):
-            with self.subTest(change=change):
-                result = subprocess.run(["bash", "-c", script], env=ctx | change,
-                                        capture_output=True, timeout=10, check=False)
-                self.assertEqual(result.returncode == 0, admitted, result.stderr)
 
     def test_native_lane_order_and_membership_survive_only_format_changes(self) -> None:
         expected = ["upstream-rootful", "upstream-rootless"]

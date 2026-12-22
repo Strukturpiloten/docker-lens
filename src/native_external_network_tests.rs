@@ -6,6 +6,7 @@ use crate::acquisition::{
 };
 use crate::decoder::{DecodedInventory, decode_capture};
 use crate::evidence::CaptureRoute;
+use crate::native_daemon_uid::{UidOracle, UidSlot};
 use crate::observation::{Availability, Origin, ResourceRef};
 use crate::target::{
     DockerApiRenderer, DockerPlanner, NetworkDriver, NetworkIntent, NetworkPrerequisiteError,
@@ -47,7 +48,6 @@ const CHECKS: [&str; 8] = [
 const WORK_BYTES: usize = 8 * 1024 * 1024;
 const CLEANUP_BYTES: usize = 4 * 1024 * 1024;
 const RESERVE: Duration = Duration::from_secs(40);
-const DAEMON_UID: &str = r#"count=0; uid=; for p in /proc/[0-9]*/comm; do [ -r "$p" ] || continue; read -r n <"$p" || continue; [ "$n" = dockerd ] || continue; count=$((count+1)); uid=$(awk '/^Uid:/ {print $3}' "${p%/comm}/status"); done; [ "$count" -eq 1 ]; printf '%s\n' "$uid""#;
 
 fn check(ok: bool) {
     assert!(ok, "closed external network proof failure");
@@ -104,7 +104,7 @@ fn canonical(value: &str, length: usize) -> bool {
 }
 
 impl Run {
-    fn outer(&mut self, cleanup: bool) -> Value {
+    fn outer(&mut self, cleanup: bool, uid: Option<&mut UidSlot>) -> Value {
         let args = vec![
             "inspect".into(),
             "--format".into(),
@@ -114,6 +114,9 @@ impl Run {
         let output = self.podman(cleanup, &args);
         check(output.status.success() && output.stderr.is_empty());
         let value = json_bytes(&output.stdout);
+        if let Some(uid) = uid {
+            uid.vet_snapshot(&value, &self.token);
+        }
         let host = &value["HostConfig"];
         let mounts = value["Mounts"]
             .as_array()
@@ -161,7 +164,15 @@ impl Run {
     }
     fn observe_context(&mut self) {
         eprintln!("DOCKERLENS_NATIVE_CHECK: external_network_context");
-        let outer = self.outer(false);
+        let mut uid_slot = UidSlot::hold(
+            &self.lane,
+            self.mode == DaemonMode::Rootless,
+            &self.api,
+            &self.token,
+            &self.candidate,
+            Path::new(&self.socket),
+        );
+        let outer = self.outer(false, Some(&mut uid_slot));
         let (code, version) = self.api(false, "GET", "/version");
         check(
             code == 200 && version["Version"] == self.release && version["ApiVersion"] == self.api,
@@ -230,26 +241,17 @@ impl Run {
                 })
             }) == rootless,
         );
-        let uid = self.podman(
-            false,
-            &[
-                "exec".into(),
-                self.outer_id.clone(),
-                "sh".into(),
-                "-ec".into(),
-                DAEMON_UID.into(),
-            ],
-        );
+        let args = uid_slot.args(UidOracle::External, &self.outer_id, Instant::now(), 3);
+        let uid = self.podman(false, &args);
         check(uid.status.success() && uid.stderr.is_empty());
-        let observed: u32 = std::str::from_utf8(&uid.stdout)
-            .ok()
-            .and_then(|s| s.strip_suffix('\n'))
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| panic!("closed external daemon UID"));
+        let observed = uid_slot
+            .uid(UidOracle::External, &uid.stdout)
+            .unwrap_or_else(|_| panic!("closed external daemon UID"));
         check(
             (observed != 0) == rootless
                 && observed.to_string() == required("NATIVE_BIND_RELABEL_DAEMON_UID"),
         );
+        check(uid_slot.current());
         self.daemon_uid = Some(observed);
         self.context = json!({"candidate_sha":self.candidate,"run_id":self.token,"lane":self.lane,
             "engine_release":self.release,"rendering_api":self.api,"acquisition_api":format!("1.{}",self.acquisition.minor),
@@ -441,9 +443,13 @@ impl Run {
     fn command(&mut self, cleanup: bool, elevated: bool, args: &[String]) -> Output {
         const CAP: usize = 64 * 1024;
         self.charge(cleanup, 1, 2 * CAP);
-        let mut command = Command::new(if elevated { "sudo" } else { "timeout" });
+        let mut command = Command::new(if elevated {
+            "sudo"
+        } else {
+            crate::native_outer_test_command::timeout_program()
+        });
         if elevated {
-            command.args(["-n", "timeout"]);
+            command.args(["-n", crate::native_outer_test_command::timeout_program()]);
         }
         command
             .args([
@@ -474,7 +480,11 @@ impl Run {
         }
     }
     fn podman(&mut self, cleanup: bool, args: &[String]) -> Output {
-        let mut argv = vec!["podman".into(), "--remote=false".into()];
+        if args.first().is_some_and(|arg| arg == "inspect") {
+            let extra = crate::native_outer_test_command::snapshot_extra_calls();
+            self.charge(cleanup, extra, extra * 65536);
+        }
+        let mut argv = crate::native_outer_test_command::prefix();
         argv.extend_from_slice(args);
         self.command(cleanup, self.elevated, &argv)
     }
@@ -798,7 +808,7 @@ impl Run {
         if self.context.is_null() {
             return self.bridges.is_empty() && !self.mutation_uncertain;
         }
-        check(self.outer(true) == self.context["outer"]);
+        check(self.outer(true, None) == self.context["outer"]);
         for index in (0..self.bridges.len()).rev() {
             if self.bridges[index].absent || !self.bridges[index].started {
                 continue;
@@ -833,7 +843,7 @@ impl Run {
                 self.bridges[index].absent = true;
             }
         }
-        check(self.outer(true) == self.context["outer"]);
+        check(self.outer(true, None) == self.context["outer"]);
         !self.mutation_uncertain && self.bridges.iter().all(|v| !v.started || v.absent)
     }
 
@@ -1036,7 +1046,7 @@ fn live_external_network_internal_matches_engine() {
         run.observe_context();
         networks.push(run.case(false));
         networks.push(run.case(true));
-        check(run.outer(false) == run.context["outer"]);
+        check(run.outer(false, None) == run.context["outer"]);
     }))
     .is_ok();
     let cleaned =
