@@ -8,61 +8,79 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class AgentConfigurationTests(unittest.TestCase):
-    def test_primary_and_bounded_defaults(self) -> None:
+    def test_fallback_and_bounded_defaults(self) -> None:
         config = tomllib.loads((ROOT / ".codex/config.toml").read_text(encoding="utf-8"))
-        self.assertEqual(config["model"], "gpt-6-sol")
-        self.assertEqual(config["model_reasoning_effort"], "xhigh")
+        self.assertEqual(config["model"], "gpt-6.2-sol")
+        self.assertEqual(config["model_reasoning_effort"], "medium")
         self.assertTrue(config["agents"]["enabled"])
-        self.assertEqual(config["agents"]["max_concurrent_threads_per_session"], 8)
+        self.assertEqual(config["agents"]["max_concurrent_threads_per_session"], 4)
         self.assertEqual(config["agents"]["default_subagent_model"], "gpt-6.2-sol")
         self.assertEqual(config["agents"]["default_subagent_reasoning_effort"], "medium")
 
     def test_explicit_roles_and_permissions(self) -> None:
+        instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        required_clauses = {
+            "implementation-worker": (
+                "Get architect approval before changing cross-repository APIs.",
+                "Own corrections and request fresh checks after edits.",
+            ),
+            "integration-worker": (
+                "Act as the sole integration writer for the task.",
+                "Merge only on explicit architect direction after review of the diff and evidence.",
+                "Obtain explicit owner approval through the architect for any reserved action",
+            ),
+            "presentation-worker": (
+                "explicit file ownership",
+                "Escalate architecture, specification semantics, security, migrations",
+                "Browser and application inspection is read-only",
+                "A Sol reviewer independently checks the original requirements",
+            ),
+            "reviewer": (
+                "original user requirements",
+                "independent expected results",
+                "Do not edit files or run formatters.",
+            ),
+            "specification-researcher": (
+                "Use primary and official sources.",
+                "Do not edit repository files.",
+            ),
+            "verifier": (
+                "Use the assigned frozen snapshot after writers finish.",
+                "check applicable formatting, lint, and whitespace on the changed files",
+                "Run local tests or full local CI only when assigned.",
+                "Do not edit repository files. Run formatting and linting in explicit check mode.",
+                "Escalate complex failure diagnosis to a Sol agent",
+            ),
+        }
         for role, model, effort, sandbox in (
             ("implementation-worker", "gpt-6.2-sol", "high", "workspace-write"),
-            ("specification-researcher", "gpt-6.2-sol", "high", "read-only"),
-            ("reviewer", "gpt-6.2-sol", "high", "read-only"),
+            ("integration-worker", "gpt-6.2-sol", "high", "workspace-write"),
             ("presentation-worker", "gpt-6.1-terra", "medium", "workspace-write"),
-            ("verifier", "gpt-6-luna", "high", "workspace-write"),
+            ("reviewer", "gpt-6.2-sol", "high", "read-only"),
+            ("specification-researcher", "gpt-6.2-sol", "high", "read-only"),
+            ("verifier", "gpt-6-luna", "medium", "workspace-write"),
         ):
             with self.subTest(role=role):
-                config = tomllib.loads(
-                    (ROOT / f".codex/agents/{role}.toml").read_text(encoding="utf-8")
-                )
+                path = f".codex/agents/{role}.toml"
+                self.assertIn(f"]({path})", instructions)
+                config = tomllib.loads((ROOT / path).read_text(encoding="utf-8"))
                 self.assertEqual(config["name"], role.replace("-", "_"))
                 self.assertEqual(config["model"], model)
                 self.assertEqual(config["model_reasoning_effort"], effort)
                 self.assertEqual(config["sandbox_mode"], sandbox)
-                instructions = config["developer_instructions"]
-                self.assertIn("AGENTS.md", instructions)
-                self.assertIn("GitHub writes", instructions)
-                if role in ("implementation-worker", "presentation-worker", "verifier"):
-                    self.assertIn("Integration", instructions)
-                    self.assertIn("Architect", instructions)
-                    self.assertIn("changed-file formatting, lint, and whitespace", instructions)
-                if role == "presentation-worker":
-                    for required in (
-                        "explicit file ownership",
-                        "Escalate architecture, native-format semantics, security, migrations",
-                        "Browser and application inspection is read-only",
-                        "A Sol reviewer independently checks the original requirements",
-                    ):
-                        self.assertIn(required, instructions)
-                if role == "reviewer":
-                    self.assertIn("original user requirements", instructions)
-                    self.assertIn("independent expected results", instructions)
-                if role == "verifier":
+                role_instructions = " ".join(config["developer_instructions"].split())
+                for clause in (
+                    "Read and follow the repository AGENTS.md.",
+                    "Stay within the assigned repository, checkout, and scope.",
+                    "Delegate only with architect approval and within the approved worker cap.",
+                    *required_clauses[role],
+                ):
+                    self.assertIn(clause, role_instructions)
+                if role != "integration-worker":
                     self.assertIn(
-                        "./scripts/check-all.sh --check when complete offline validation "
-                        "is assigned or required.",
-                        instructions,
+                        "Leave Git and GitHub writes to the assigned integration worker",
+                        role_instructions,
                     )
-                    self.assertIn("and full local CI are optional", instructions)
-                    self.assertIn(
-                        "Escalate complex failure diagnosis to a Sol agent",
-                        instructions,
-                    )
-                    self.assertIn("never run the default formatting gate", instructions)
 
     def test_workspace_authorization_and_agent_limits_are_bounded(self) -> None:
         instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -79,26 +97,22 @@ class AgentConfigurationTests(unittest.TestCase):
                 "- `Strukturpiloten/quadlet-lens`",
                 "- `Strukturpiloten/boxferry-website`",
                 "- `Strukturpiloten/docker-lens`",
+                "- `Strukturpiloten/kubernetes-lens`",
+                "- `Strukturpiloten/containers`",
             ],
         )
         flattened = " ".join(instructions.split())
         for required in (
-            "The primary manager always uses `gpt-6-sol` with `xhigh` reasoning",
-            "Default subagents use `gpt-6.2-sol` with `medium` reasoning",
-            "Implementation, specification research, and independent review use "
-            "`gpt-6.2-sol` with `high` reasoning",
-            "check-only verification uses `gpt-6-luna` with `high` reasoning",
-            "Task-specific subagents may use `gpt-6.2-sol`, `gpt-6.1-terra`, or `gpt-6-luna` with "
-            "`medium`, `high`, or `xhigh` reasoning",
-            "Reserve `gpt-6.2-astra` for very hard tasks. "
-            "It supports `medium`, `high`, or `xhigh` reasoning",
-            "Use up to eight concurrent subagents plus the primary manager (nine agents in total)",
-            "subject to the session's actual runtime limit",
-            "Eight is a ceiling, not a target or eight distinct roles",
-            "several subagents may use the same role for independent tasks",
-            "`agents.max_concurrent_threads_per_session = 8` key counts subagents "
-            "and excludes the primary manager",
-            "Do not create nested agents to evade the limit",
+            "](docs/development/orca-agents.md)",
+            "](.codex/config.toml)",
+            "The team has four worker slots across all eight projects, including nested workers "
+            "and reservations.",
+            "The architect is outside that cap. Honor tighter runtime limits.",
+            "Delegation by workers requires architect approval and bounded scope.",
+            "Subagents cannot delegate.",
+            "BoxFerry, ComposeLens, PodmanLens, QuadletLens, DockerLens, and KubernetesLens "
+            "share one engineering workflow with project-specific tests.",
+            "Containers and Website keep their distinct workflows.",
             "Never run two writers in one checkout",
             "at most one complete gate or heavy runtime suite at a time across this workspace",
             "Do not work on or modify any repository outside this explicit allowlist",
@@ -119,7 +133,7 @@ class AgentConfigurationTests(unittest.TestCase):
             "The Architect obtains explicit owner approval before opening or merging a "
             "deliberate release or deployment PR",
             "Assign exactly one Integration writer per task for all authorized Git and GitHub writes",
-            "/boxferry/blob/main/.codex/agents/integration-worker.toml",
+            "[`integration_worker`](.codex/agents/integration-worker.toml)",
             "If the named role remains unavailable after checking a trusted session, only the "
             "Architect may designate a substitute admitted as `gpt-6.2-sol` with `high` reasoning",
             "Before assigning writes, verify and record the writer's actual runtime-admitted "
@@ -134,7 +148,8 @@ class AgentConfigurationTests(unittest.TestCase):
             self.assertIn(required, standing)
         for obsolete in (
             "Use at most three subagents",
-            "up to nine concurrent subagents",
+            "up to eight concurrent subagents",
+            "six authorized workspace repositories",
             "Nine is a ceiling",
             "does not authorize a merge",
             "Merge only when the user explicitly authorizes",
@@ -142,6 +157,20 @@ class AgentConfigurationTests(unittest.TestCase):
             "Run the complete scaffold gate below after the final edit",
         ):
             self.assertNotIn(obsolete, flattened)
+
+    def test_shared_guide_preserves_admission_and_review(self) -> None:
+        guide = (ROOT / "docs/development/orca-agents.md").read_text(encoding="utf-8")
+        guide = " ".join(guide.split())
+        for required in (
+            "Only the architect defaults to `gpt-6.3-astra` with `xhigh` reasoning.",
+            "The team has a total of four worker slots across all eight projects",
+            'Require matching settings and `runtime.source == "admitted"`.',
+            "Hold the assignment if that evidence is missing or mismatched.",
+            "compare the loaded developer instructions with the pinned profile",
+            "Assign one verifier per frozen snapshot and check suite",
+            "Only the assigned integration writer performs Git, GitHub, and worktree writes.",
+        ):
+            self.assertIn(required, guide)
 
     def test_ordinary_local_checks_preserve_explicit_qualification(self) -> None:
         instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
