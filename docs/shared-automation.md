@@ -21,7 +21,14 @@ under the untagged infrastructure exception; no release or tag is created.
 
 ## Local and hosted checks
 
-Use `./scripts/check-all.sh --check` for complete local validation. It retains
+Check formatting, lint, and whitespace on the final changed files before each
+commit and before opening or updating an ordinary PR. For prose, use applicable file
+checks and Git. Rust and container tooling are unnecessary for documentation-only
+checks. Local tests, the planner, and full local CI are optional for ordinary
+PRs. The [root guidance](../AGENTS.md#local-validation-and-protected-checks)
+preserves explicit task and release requirements.
+
+Use `./scripts/check-all.sh --check` when complete local validation is needed. It retains
 Rust formatting/Clippy, declared MSRV failure propagation, all target and
 doctest suites, Rustdoc and the complete Python policy suite. The shared source
 supplies locked Python, Ruff, ty, native Renovate/RE2, downloaded file tools,
@@ -67,12 +74,12 @@ A source upgrade must review this coupling and the existing two contexts togethe
 A failed child still has an unknown cause when its bounded stderr was discarded;
 setup reports its stage and verified prerequisites without inventing a reason.
 
-For development feedback, use
+For optional development feedback, use
 `python3 scripts/validation-plan.py plan --event local` or `run-local`. Prose
 runs repository policy checks. Changes confined to Rust tests select Rust,
 repository policy and dependency eligibility; mixed known changes select their
 union. Unknown, source, policy, decision and evidence changes select all checks.
-Focused feedback never replaces the complete gate.
+Explicit complete gates still require their full evidence.
 
 Check binds every PR/queue comparison to its independently checked-out base and
 actual tested merge revision. Main is complete. Its one Required CI aggregate

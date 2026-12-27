@@ -5,4 +5,5 @@ independent of BoxFerry, and preserve the inert planning and rendering boundary 
 [architecture](../docs/architecture.md) and the [crate API](lib.rs). Native admission requires
 reviewed evidence for the exact candidate; offline tests alone do not establish compatibility.
 Preserve native evidence and cleanup requirements in [verification](../docs/verification.md).
-Run the complete gate after final changes; release requires separate approval.
+Run applicable changed-file formatting, lint, and whitespace checks after final edits.
+Follow the [release qualification](../docs/releasing.md#qualify-the-release-candidate) when applicable.

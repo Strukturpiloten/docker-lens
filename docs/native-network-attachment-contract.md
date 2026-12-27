@@ -180,8 +180,8 @@ drop cleanup is not completion evidence.
 
 ## Integration and validation ownership
 
-The primary has integrated the Rust module, exact runner, canonical harness
-context forwarding and fail-closed emitter after the health-proof checkpoint.
+The Rust module, exact runner, canonical harness context forwarding and
+fail-closed emitter were integrated after the health-proof checkpoint.
 The reviewed-record schema and active catalogue are unchanged. Complete gates
 and authentic native qualification on both upstream profiles remain separate obligations;
 implemented definitions and synthetic controls are not runtime evidence.
@@ -189,8 +189,11 @@ implemented definitions and synthetic controls are not runtime evidence.
 Focused pure controls are the Rust DNS, independent literal-wire, and cleanup
 reserve/collision tests in the owning module, plus
 `python3 -m unittest discover -s tests -p 'test_native_network_attachment_proof.py'`.
-The primary must run the canonical complete gates after its final integration
-edit and independently review fresh exact-candidate native evidence on both upstream profiles,
-archive/manifest bindings, native test success, and cleanup. No source control,
-dependency pin, Renovate extraction path, or historical admission record is
-changed by this proof implementation.
+After the final integration edit, the responsible verifier runs the canonical
+complete gates on the exact candidate. Independent review covers fresh native
+evidence for that candidate on both upstream profiles, archive/manifest
+bindings, native test success, and cleanup. The designated Integration writer
+owns Git and GitHub integration and verifies the exact head and evidence under
+the [root repository guidance](../AGENTS.md#workspace-scope-and-standing-github-authorization).
+No source control, dependency pin, Renovate extraction path, or historical
+admission record is changed by this proof implementation.

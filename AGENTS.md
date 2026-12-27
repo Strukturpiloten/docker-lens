@@ -31,44 +31,61 @@ pull requests, branches, settings, or workflows. An upstream documentation refer
 permission to operate on that upstream repository. A newly discovered checkout is not implicitly
 in scope.
 
-For user-requested work within this scope, the primary agent may create issues, branches, commits,
-pushes, and pull requests and merge verified task-related pull requests without asking for renewed
-approval. This permission does not authorize unrelated backlog work, implementation of
-discussion-only proposals, or expansion of the requested product scope. A later user instruction
-may narrow or revoke this permission.
+An owner assignment for implementation or maintenance grants standing authority for ordinary
+decisions and changes, worktrees, recoverable failures and CI recovery, safe cleanup, the issue
+and PR lifecycle, ordinary release preparation, and eligible protected merges needed for that
+outcome. This includes eligible merges that trigger existing automatic Website or documentation
+publication. The grant excludes unrelated backlog work, discussion-only proposals, and expansion
+of the requested product scope. A later user instruction may narrow or revoke this permission.
 
-Immediately before merging, read back the exact head commit and verify that the pull request is
-ready, mergeable, independently reviewed, and has every required check successful. Use the normal
-merge method with an exact-head safeguard; never bypass branch protection or use an administrator
-override. Read back the merged state and merge commit, synchronize local `main` with `origin/main`,
-and remove the task's recorded worktrees and verified merged local branches while preserving
-unrelated work.
+The Architect sets scope, reviews the actual diff and supporting evidence, directs protected
+merges, and is the only role that escalates owner decisions or owner-only access. The owner
+reserves manual production deployment or rollback, deliberate releases and image publication,
+new deployment behavior, branch protection and administrative or security changes, major
+out-of-scope decisions, and irreversible loss of unique work. The Architect obtains explicit
+owner approval before opening or merging a deliberate release or deployment PR. Other
+owner-reserved actions also require explicit owner approval, including before opening or merging
+a PR that authorizes one.
 
-This standing permission does not authorize releases, publication, deployment operations, or
-merging release/publication/deployment pull requests; those require a separate explicit request.
-The primary agent owns all Git and GitHub writes. Subagents remain within their assigned task and
-checkout and must not perform those writes.
+Assign exactly one Integration writer per task for all authorized Git and GitHub writes, including
+worktree operations. Prefer the checked-in BoxFerry
+[`integration_worker`](https://github.com/Strukturpiloten/boxferry/blob/main/.codex/agents/integration-worker.toml)
+profile. If the named role remains unavailable after checking a trusted session, only the
+Architect may designate a substitute admitted as `gpt-6.2-sol` with `high` reasoning. Before
+assigning writes, verify and record the writer's actual runtime-admitted model and effort and
+any substitute designation. The substitute uses existing rights under identical scope and guards.
+Only the designated writer performs those Git and GitHub writes. The writer may operate from
+the assigned dedicated worktree.
+Changes to local `main` belong in the default-branch checkout and require safe synchronization.
+
+On Architect direction, the Integration writer reads back the exact head immediately before
+merging and verifies that the PR is ready, mergeable, independently reviewed, and has every
+required check successful. Use the normal protected merge method or required queue with an
+exact-head safeguard. Never bypass branch protection or use an administrator override.
 
 ## GitHub issue-to-PR workflow
 
 1. Inspect status and the complete diff; preserve unrelated changes.
 2. Search for duplicates, then create or reuse one focused issue.
-3. Fetch `origin/main`, synchronize local `main`, and create `TheRealBecks/issue<NUMBER>`.
+3. Fetch `origin/main` and fast-forward local `main` if its checkout is clean and its history permits
+   it. Preserve and report local edits or divergent commits. Create `TheRealBecks/issue<NUMBER>`
+   from the verified base in the assigned checkout or dedicated worktree.
 4. Implement the bounded change and obtain an independent read-only review.
-5. Run the complete scaffold gate below after the final edit. A failed or incomplete run is a hard gate
-   against commit, push, and pull-request creation; any later edit invalidates the result.
+5. After the final edit, run the applicable formatting, lint, and whitespace checks on the changed
+   files. The Integration writer verifies them before committing and before opening or updating an
+   ordinary PR. Refresh applicable checks after edits and honor explicit task or qualification gates.
 6. Stage explicit paths, run `git diff --cached --check`, review the staged diff, and create one
    intentional Conventional Commit. Use a product type for product changes and `docs`, `test`,
    `ci`, `build`, `style`, or `chore` for non-release work.
 7. Push and open a ready pull request containing `Closes #<NUMBER>`. Read back the issue, commit,
    pull request, and available checks.
 8. Apply the standing authorization and exact-head safeguards above before merging.
-9. After verifying the merged state and merge commit, synchronize the primary checkout with
-   `origin/main`. Remove only the recorded task worktree with
-   `git worktree remove <recorded-path>`, delete the verified merged local issue branch with
-   `git branch --delete --force TheRealBecks/issue<NUMBER>`, and run
-   `git worktree prune --verbose`. Read back `git worktree list --porcelain` and
-   `git status --short --branch`.
+9. Read back the merged state, merge commit, and included head. Fetch `origin/main` and repeat the
+   safe synchronization of local `main`. Remove only recorded task worktrees that are inactive and
+   clean, after preserving local commits and needed untracked or ignored data. Verify that the
+   merge includes the exact issue branch head, including for a squash, before deleting that local
+   branch. Read back `git worktree list --porcelain` and `git status --short --branch` and report
+   any retained resources.
 
 ## Agent roles and verification
 
@@ -105,25 +122,34 @@ These model settings do not expand the workspace scope or grant additional permi
   concurrent implementation. Research and review remain read-only.
 - The reviewer checks the original requirements and independent expected results, not just agreement
   between the implementation and its tests.
-- After writing finishes, the verifier runs the complete local gate listed below. It reports
-  failures without formatting or editing tracked files; ignored caches are allowed.
+- After writing finishes, the verifier runs the assigned checks on the final snapshot. It reports
+  failures without formatting or editing tracked files. Ignored caches are allowed.
 - Run at most one complete gate or heavy runtime suite at a time across this workspace. Agent
-  concurrency is not permission for competing builds. The primary owns integration, the final
-  complete gate, and every authorized Git or GitHub write.
+  concurrency is not permission for competing builds. The Architect reviews the evidence and the
+  Integration writer verifies it against the exact content before writing.
 
-## Complete local validation
+## Local validation and protected checks
 
 Rust 2024; MSRV: Rust 1.98.1. The development toolchain currently pins the same
 release and may advance independently, but must not fall below `Cargo.toml`'s
 minimum. Clippy derives its MSRV from the manifest. `scripts/check-msrv.sh`
 checks that declared minimum independently.
 
-Run `./scripts/format-lint.sh --fix`, then `./scripts/check-all.sh --check` after the final edit.
-The local gate covers formatting, Clippy, unit and documentation tests, policy tests, and docs.
-Main push and exact-candidate release validation separately require both active isolated native
-Engine lanes. PR workflows run the complete offline gate only; a green PR does not claim native
-evidence. The native harness uses bounded rootful outer Podman and rootful/rootless inner
-Docker; only genuine passing, independently reviewed lane evidence establishes compatibility.
+Before every commit and before opening or updating an ordinary PR, check formatting, lint, and
+whitespace on the changed files after the final edit. Include committed, staged, unstaged, and
+new files intended for the PR. Documentation-only changes use applicable file checks and Git
+without requiring Rust or container tooling. Local tests, the planner, and full local CI are
+optional for ordinary PRs. Explicit task-specific validation and release qualification still apply.
+See [local checks](docs/shared-automation.md#local-and-hosted-checks) and
+[release qualification](docs/releasing.md#qualify-the-release-candidate).
+
+Protected Required CI evaluates the tested PR or merge-group revision against trusted policy,
+including the Development API check when selected. The offline jobs run as required by that
+policy. Main push and exact-candidate release validation separately require both active isolated
+native Engine lanes. Release qualification retains the complete local, package, native, and
+published API requirements for the exact candidate. The native harness uses bounded rootful outer
+Podman and rootful/rootless inner Docker. Only genuine passing, independently reviewed lane
+evidence establishes compatibility.
 Never silently skip a required check or claim native compatibility from local tests or harness
 definitions alone.
 
@@ -190,4 +216,5 @@ The current native harness still selects outer Podman on hosted and local
 callers. Docker #127 / held PR #128 and BoxFerry #469 own the outstanding hosted
 Docker rollout; do not claim it delivered or alter the held runtime source as
 part of this adoption. Keep the complete offline, reviewed native dispatch,
-main native and validation-only release gates. No publication is authorized.
+main native and validation-only release gates. Follow the standing authorization above for
+publication decisions.

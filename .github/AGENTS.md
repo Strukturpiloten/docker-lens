@@ -7,5 +7,6 @@ Preserve complete gates and the user-selected fixed qualified images.
 This baseline still uses rootful outer Podman locally and in hosted jobs.
 Docker #127/#128 and BoxFerry #469 track the pending hosted rollout.
 Fresh exact-candidate native qualification remains required.
-Preserve native admission, evidence and cleanup. Publication requires separate approval;
-see [release guidance](../docs/releasing.md).
+Preserve native admission, evidence and cleanup. Follow the root standing authorization for
+eligible protected merges that trigger existing automatic Website or documentation publication.
+Route owner-reserved actions through the Architect. See [release guidance](../docs/releasing.md).

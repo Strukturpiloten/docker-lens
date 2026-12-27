@@ -445,7 +445,7 @@ No SELinux effect proof was executed;
 actual labeling/enforcement requires separately suitable host conditions and
 evidence, not a passing mode-inspection check on SELinux-disabled CI.
 
-Run `./scripts/format-lint.sh --fix` for local formatting and lint feedback.
+For Rust changes, `./scripts/format-lint.sh --fix` provides local formatting and lint feedback.
 The target-module checkpoint has an exact network request regression alongside
 the existing container and graph tests. These offline checks preserve the
 0.1.0 contract; they do not prove new migration shapes or native compatibility.
@@ -594,18 +594,21 @@ access, process identity, health behavior, and resource/security outcomes in
 each claimed mode and API. `StartInterval` needs exact native support and a
 1.41 negative boundary before any catalog admission; no generic introduction
 floor is inferred from Compose documentation.
-Run `./scripts/check-all.sh --check` for the complete offline gate: format,
+Run `./scripts/check-all.sh --check` when complete offline validation is needed. It covers format,
 Clippy, a locked all-target check under the minimum Rust release declared by
 `Cargo.toml`, unit and documentation tests, policy tests, and documentation build.
 The MSRV check installs the exact official Rust distribution through rustup
 when it is not already available, with `--no-self-update` to leave the separately
 managed rustup executable unchanged. This per-invocation flag preserves compiler
 distribution verification and avoids manager self-update dependence on the
-current `CARGO_HOME`; installation or compiler-check failure stops the gate. PR, main,
-validation-dispatch, and release workflows all call this same gate.
+current `CARGO_HOME`. Installation or compiler-check failure stops the gate.
+Reviewed native dispatch and release validation run this complete offline gate.
 `--fix` runs the same checks after formatting. The VS Code task calls the fast
-format/lint script; PR and main CI call the complete offline gate. PR checks
-never run the privileged native matrix or claim native Engine evidence.
+format/lint script. Ordinary local PR preparation uses
+[changed-file checks](shared-automation.md#local-and-hosted-checks), with local
+tests and full local CI optional. Protected Required CI still enforces the
+trusted plan. PR checks remain offline. Main, reviewed native dispatch, and
+exact-candidate release qualification retain their required evidence.
 
 The active native workflow lanes are `upstream-rootful` and
 `upstream-rootless`, each with an owned outer container, inner Docker daemon,

@@ -35,8 +35,13 @@ independently reviewed:
   structured unsupported/loss outcomes where required.
 
 Historical source evidence and offline public tests cannot satisfy these
-remaining gates. The primary owns exact-head admission and integration. Neither
-DockerLens nor this decision executes output, contacts a destination, applies
+remaining gates. For current role ownership, the
+[root repository guidance](../../AGENTS.md#workspace-scope-and-standing-github-authorization)
+supersedes this ADR's original assignment of exact-head admission and integration
+to the primary. The designated Integration writer owns those duties under
+Architect direction, and the responsible verifier runs the required checks.
+
+Neither DockerLens nor this decision executes output, contacts a destination, applies
 labels to external volumes, copies data or establishes destination ownership.
 A passing volume-only rehearsal is not acceptance of the six applications or
 the full standalone migration; broader #31/#343/#366 work remains open. No

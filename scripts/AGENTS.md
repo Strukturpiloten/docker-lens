@@ -6,5 +6,6 @@ evidence and cleanup. [BoxFerry ADR 0079](https://github.com/Strukturpiloten/box
 This baseline still uses rootful outer Podman locally and in hosted jobs.
 Docker #127/#128 and BoxFerry #469 track the pending hosted rollout.
 Fresh exact-candidate native qualification remains required.
-Focused checks do not replace the complete gate. See
+Run applicable changed-file formatting, lint, and whitespace checks for an ordinary PR.
+Keep explicitly required task, API, native, and release checks. See
 [shared automation](../docs/shared-automation.md) and [verification](../docs/verification.md).

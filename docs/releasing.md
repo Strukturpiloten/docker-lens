@@ -1,8 +1,11 @@
 # Release validation and publication
 
-DockerLens has a published 0.1.0 baseline, verified by ADR 0020. The DockerLens
-integration owner selects the public API, version and release notes. The maintainer
-approves crate publication in GitHub after the exact candidate has passed validation.
+DockerLens has a published 0.1.0 baseline, verified by ADR 0020. Ordinary preparation
+of the API, version, release notes, and qualification evidence follows the
+[standing authorization](../AGENTS.md#workspace-scope-and-standing-github-authorization).
+The designated Integration writer handles authorized Git and GitHub writes. The
+Architect escalates deliberate release actions to the maintainer, who approves
+crate publication in GitHub after the exact candidate has passed validation.
 
 ## Qualify the release candidate
 
