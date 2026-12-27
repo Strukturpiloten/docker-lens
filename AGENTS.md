@@ -25,6 +25,8 @@ workspace repositories:
 - `Strukturpiloten/quadlet-lens`
 - `Strukturpiloten/boxferry-website`
 - `Strukturpiloten/docker-lens`
+- `Strukturpiloten/kubernetes-lens`
+- `Strukturpiloten/containers`
 
 Do not work on or modify any repository outside this explicit allowlist, including its issues,
 pull requests, branches, settings, or workflows. An upstream documentation reference is not
@@ -48,8 +50,8 @@ owner-reserved actions also require explicit owner approval, including before op
 a PR that authorizes one.
 
 Assign exactly one Integration writer per task for all authorized Git and GitHub writes, including
-worktree operations. Prefer the checked-in BoxFerry
-[`integration_worker`](https://github.com/Strukturpiloten/boxferry/blob/main/.codex/agents/integration-worker.toml)
+worktree operations. Prefer the checked-in
+[`integration_worker`](.codex/agents/integration-worker.toml)
 profile. If the named role remains unavailable after checking a trusted session, only the
 Architect may designate a substitute admitted as `gpt-6.2-sol` with `high` reasoning. Before
 assigning writes, verify and record the writer's actual runtime-admitted model and effort and
@@ -89,44 +91,31 @@ exact-head safeguard. Never bypass branch protection or use an administrator ove
 
 ## Agent roles and verification
 
-Use [`presentation_worker`](.codex/agents/presentation-worker.toml) with `gpt-6.1-terra` and
-`medium` reasoning for bounded documentation, website presentation, visual inspection, and small
-presentation fixes with explicit expected behavior. Escalate architecture, native-format semantics,
-security, migrations, and ambiguous changes to a Sol agent. A Sol reviewer independently checks the
-result; Terra does not replace required review or complete gates. Task-specific Terra effort may be
-`medium`, `high`, or `xhigh`. This role grants no additional permissions or browser/API mutation,
-publication, or deployment authority. The allocation follows [OpenAI model guidance](https://learn.chatgpt.com/docs/model-selection)
-and [Terra capabilities](https://developers.openai.com/api/docs/models/gpt-6.1-terra); compare
-representative results rather than assuming superiority.
-Start a new trusted project session to load changed role definitions; editing TOML does not switch
-already running agents.
+Use the [shared agent guide](docs/development/orca-agents.md) for role selection, runtime admission,
+assignment, handoffs, integration, and cleanup. The local [Codex configuration](.codex/config.toml)
+and six profiles come from the BoxFerry guidance source. Start a new trusted project session to
+load changed role definitions. Verify the actual admitted role, model, effort, and checkout before
+substantive work.
 
-Model defaults belong in [`.codex/config.toml`](.codex/config.toml); task-specific models and
-reasoning belong in [`.codex/agents/`](.codex/agents/). The primary manager always uses
-`gpt-6-sol` with `xhigh` reasoning. Default subagents use `gpt-6.2-sol` with `medium` reasoning.
-Implementation, specification research, and independent review use `gpt-6.2-sol` with `high`
-reasoning; check-only verification uses `gpt-6-luna` with `high`
-reasoning. Use Luna for bounded read-only exploration and Sol for difficult failure diagnosis.
-Task-specific subagents may use `gpt-6.2-sol`, `gpt-6.1-terra`, or `gpt-6-luna` with `medium`, `high`, or `xhigh`
-reasoning. Reserve `gpt-6.2-astra` for very hard tasks. It supports `medium`, `high`, or `xhigh` reasoning.
-These model settings do not expand the workspace scope or grant additional permissions.
+- [Implementation worker](.codex/agents/implementation-worker.toml)
+- [Integration worker](.codex/agents/integration-worker.toml)
+- [Presentation worker](.codex/agents/presentation-worker.toml)
+- [Reviewer](.codex/agents/reviewer.toml)
+- [Specification researcher](.codex/agents/specification-researcher.toml)
+- [Verifier](.codex/agents/verifier.toml)
 
-- Delegate bounded tasks when independent work can usefully proceed in parallel. Define the shared
-  contract and explicit repository, checkout, and file ownership before delegation.
-- Use up to eight concurrent subagents plus the primary manager (nine agents in total), subject to
-  the session's actual runtime limit. Eight is a ceiling, not a target or eight distinct roles:
-  several subagents may use the same role for independent tasks. The
-  `agents.max_concurrent_threads_per_session = 8` key counts subagents and excludes the primary
-  manager. Do not create nested agents to evade the limit.
+The team has four worker slots across all eight projects, including nested workers and reservations.
+The architect is outside that cap. Honor tighter runtime limits. Delegation by workers requires
+architect approval and bounded scope. Subagents cannot delegate.
+
+- Define the shared contract and assign the repository, checkout, and file ownership before delegation.
 - Never run two writers in one checkout. Use separate assigned repositories or worktrees for
   concurrent implementation. Research and review remain read-only.
-- The reviewer checks the original requirements and independent expected results, not just agreement
-  between the implementation and its tests.
-- After writing finishes, the verifier runs the assigned checks on the final snapshot. It reports
-  failures without formatting or editing tracked files. Ignored caches are allowed.
-- Run at most one complete gate or heavy runtime suite at a time across this workspace. Agent
-  concurrency is not permission for competing builds. The Architect reviews the evidence and the
-  Integration writer verifies it against the exact content before writing.
+- The reviewer checks the original requirements and independent expected results.
+- Assign one verifier per frozen snapshot and check suite. The verifier reports failures without
+  editing tracked files. Ignored caches are allowed within the assignment.
+- Run at most one complete gate or heavy runtime suite at a time across this workspace. The Architect
+  reviews the evidence and the Integration writer verifies it against the exact content before writing.
 
 ## Local validation and protected checks
 
@@ -162,7 +151,7 @@ release gate, publish, or prove native compatibility until real lanes pass.
 
 ## Shared workflow and dependency changes
 
-Before changing shared task definitions, identify all consumers in the six authorized workspace
+Before changing shared task definitions, identify all consumers in the authorized workspace
 repositories. Reuse common logic without making independently published Lens libraries depend on
 BoxFerry. Coordinate affected consumers and record justified no-change decisions in the issue or
 PR. Review Renovate ownership whenever an operational pin or its location changes; preserve
@@ -172,10 +161,11 @@ are maintainer-owned routing policy, not automatically updated software release 
 
 ## Cross-repository workflow and version policy
 
-- Keep equivalent local development tasks and GitHub PR, main, and release workflow definitions
-  aligned across BoxFerry, ComposeLens, PodmanLens, QuadletLens, DockerLens, and the website where
-  their responsibilities match. Before a change, identify the canonical definition and every
-  affected consumer; coordinate updates and document justified repository-specific differences.
+- BoxFerry, ComposeLens, PodmanLens, QuadletLens, DockerLens, and KubernetesLens share one engineering
+  workflow with project-specific tests. Containers and Website keep their distinct workflows.
+  Keep equivalent local tasks and GitHub PR, main, and release definitions aligned where their
+  responsibilities match. Identify the canonical definition and affected consumers, coordinate updates,
+  and document justified repository-specific differences.
 - Reuse common scripts, actions, and workflows without making Lens product libraries depend on
   BoxFerry. Preserve native conformance, least privilege, exact-candidate evidence, resource budgets,
   and cleanup. One repository passing does not establish that the shared rollout is complete.
@@ -185,8 +175,10 @@ are maintainer-owned routing policy, not automatically updated software release 
   - GitHub Actions and reusable workflows: a full commit SHA plus an exact release-tag comment.
   - Downloaded tools: a version plus a verified checksum for the selected artifact.
   - Package dependencies: policy-compliant version declarations and lockfile integrity records.
+
   Document justified exceptions when integrity metadata is unavailable; never invent a checksum,
   replace a reviewed pin with a floating reference, or weaken existing admission controls.
+
 - Whenever a pin or definition is added, changed, moved, or removed, review Renovate in the same
   change: canonical ownership, manager paths and extraction, grouping, approvals, and regression
   coverage. Update configuration and affected consumers together. If no configuration edit is
