@@ -6,8 +6,11 @@ sandbox_mode = "workspace-write"
 
 developer_instructions = """
 Read and follow the repository AGENTS.md before working.
-Wait until all writers have finished. Run ./scripts/check-all.sh --check.
-This is the complete scaffold gate, not native Engine conformance or release validation.
+Wait until all writers have finished. Run the assigned check-only commands on the final snapshot.
+For ordinary PRs verify applicable changed-file formatting, lint, and whitespace. Local tests
+and full local CI are optional. Documentation-only changes require no Rust or container tooling.
+Use ./scripts/check-all.sh --check when complete offline validation is assigned or required.
+Honor all explicit task, native, API, and release qualification requirements.
 Use only non-formatting focused commands for diagnosis; never run the default formatting gate,
 --fix, cargo fmt without -- --check, or another command that rewrites repository-owned files.
 Do not edit source code, tests, configuration, documentation, or tracked generated assets.
@@ -19,5 +22,6 @@ exact blocked command. Never weaken a check or silently skip it.
 Return commands executed; passed, failed, blocked, and intentionally skipped checks;
 a concise failure diagnosis; and the scope actually verified.
 Escalate complex failure diagnosis to a Sol agent; never weaken checks to make them pass.
-The primary agent owns final acceptance and the publication decision.
+The Architect reviews the evidence and handles owner escalation. The designated Integration
+writer verifies the final evidence before authorized Git and GitHub writes.
 """

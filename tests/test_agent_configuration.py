@@ -36,6 +36,10 @@ class AgentConfigurationTests(unittest.TestCase):
                 instructions = config["developer_instructions"]
                 self.assertIn("AGENTS.md", instructions)
                 self.assertIn("GitHub writes", instructions)
+                if role in ("implementation-worker", "presentation-worker", "verifier"):
+                    self.assertIn("Integration", instructions)
+                    self.assertIn("Architect", instructions)
+                    self.assertIn("changed-file formatting, lint, and whitespace", instructions)
                 if role == "presentation-worker":
                     for required in (
                         "explicit file ownership",
@@ -48,7 +52,12 @@ class AgentConfigurationTests(unittest.TestCase):
                     self.assertIn("original user requirements", instructions)
                     self.assertIn("independent expected results", instructions)
                 if role == "verifier":
-                    self.assertIn("./scripts/check-all.sh --check", instructions)
+                    self.assertIn(
+                        "./scripts/check-all.sh --check when complete offline validation "
+                        "is assigned or required.",
+                        instructions,
+                    )
+                    self.assertIn("and full local CI are optional", instructions)
                     self.assertIn(
                         "Escalate complex failure diagnosis to a Sol agent",
                         instructions,
@@ -83,8 +92,7 @@ class AgentConfigurationTests(unittest.TestCase):
             "`medium`, `high`, or `xhigh` reasoning",
             "Reserve `gpt-6.2-astra` for very hard tasks. "
             "It supports `medium`, `high`, or `xhigh` reasoning",
-            "Use up to eight concurrent subagents plus the primary manager "
-            "(nine agents in total)",
+            "Use up to eight concurrent subagents plus the primary manager (nine agents in total)",
             "subject to the session's actual runtime limit",
             "Eight is a ceiling, not a target or eight distinct roles",
             "several subagents may use the same role for independent tasks",
@@ -94,26 +102,62 @@ class AgentConfigurationTests(unittest.TestCase):
             "Never run two writers in one checkout",
             "at most one complete gate or heavy runtime suite at a time across this workspace",
             "Do not work on or modify any repository outside this explicit allowlist",
-            "For user-requested work within this scope",
-            "may create issues, branches, commits, pushes, and pull requests and merge verified "
-            "task-related pull requests without asking for renewed approval",
-            "does not authorize unrelated backlog work, implementation of "
-            "discussion-only proposals",
             "A later user instruction may narrow or revoke this permission",
-            "ready, mergeable, independently reviewed, and has every required check successful",
-            "exact-head safeguard; never bypass branch protection or use an administrator override",
-            "synchronize local `main` with `origin/main`",
-            "does not authorize releases, publication, deployment operations, or "
-            "merging release/publication/deployment pull requests",
-            "Subagents remain within their assigned task and checkout "
-            "and must not perform those writes",
         ):
             self.assertIn(required, flattened)
+        standing = " ".join(authorization.split())
+        for required in (
+            "An owner assignment for implementation or maintenance grants standing authority",
+            "worktrees, recoverable failures and CI recovery, safe cleanup",
+            "ordinary release preparation, and eligible protected merges",
+            "existing automatic Website or documentation publication",
+            "excludes unrelated backlog work, discussion-only proposals",
+            "the only role that escalates owner decisions or owner-only access",
+            "manual production deployment or rollback, deliberate releases and image publication",
+            "new deployment behavior, branch protection and administrative or security changes",
+            "major out-of-scope decisions, and irreversible loss of unique work",
+            "The Architect obtains explicit owner approval before opening or merging a "
+            "deliberate release or deployment PR",
+            "Assign exactly one Integration writer per task for all authorized Git and GitHub writes",
+            "/boxferry/blob/main/.codex/agents/integration-worker.toml",
+            "If the named role remains unavailable after checking a trusted session, only the "
+            "Architect may designate a substitute admitted as `gpt-6.2-sol` with `high` reasoning",
+            "Before assigning writes, verify and record the writer's actual runtime-admitted "
+            "model and effort and any substitute designation",
+            "The substitute uses existing rights under identical scope and guards",
+            "Only the designated writer performs those Git and GitHub writes",
+            "The writer may operate from the assigned dedicated worktree",
+            "Changes to local `main` belong in the default-branch checkout",
+            "ready, mergeable, independently reviewed, and has every required check successful",
+            "exact-head safeguard. Never bypass branch protection or use an administrator override",
+        ):
+            self.assertIn(required, standing)
         for obsolete in (
             "Use at most three subagents",
             "up to nine concurrent subagents",
             "Nine is a ceiling",
             "does not authorize a merge",
             "Merge only when the user explicitly authorizes",
+            "The primary agent owns all Git and GitHub writes",
+            "Run the complete scaffold gate below after the final edit",
         ):
             self.assertNotIn(obsolete, flattened)
+
+    def test_ordinary_local_checks_preserve_explicit_qualification(self) -> None:
+        instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        validation = instructions.split("## Local validation and protected checks", 1)[1]
+        validation = " ".join(validation.split("\n## ", 1)[0].split())
+        for required in (
+            "Before every commit and before opening or updating an ordinary PR",
+            "check formatting, lint, and whitespace on the changed files after the final edit",
+            "Documentation-only changes use applicable file checks and Git "
+            "without requiring Rust or container tooling",
+            "Local tests, the planner, and full local CI are optional for ordinary PRs",
+            "Explicit task-specific validation and release qualification still apply",
+            "Protected Required CI evaluates the tested PR or merge-group revision "
+            "against trusted policy",
+            "including the Development API check when selected",
+            "release validation separately require both active isolated native Engine lanes",
+            "complete local, package, native, and published API requirements for the exact candidate",
+        ):
+            self.assertIn(required, validation)
