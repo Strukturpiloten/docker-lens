@@ -4,12 +4,13 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import tempfile
 import tomllib
 import unittest
 from copy import deepcopy
 from pathlib import Path
+
+from native_timeout_support import run_exact_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -145,7 +146,7 @@ class HealthMetadataWiringTests(unittest.TestCase):
                     "exit 101\n"
                 )
                 cargo.chmod(0o700)
-                result = subprocess.run(
+                result = run_exact_fixture(
                     [
                         "bash",
                         str(ROOT / "scripts/run-exact-native-test.sh"),

@@ -6,19 +6,23 @@ import subprocess
 import tempfile
 import time
 import unittest
+
+from native_timeout_support import fixture_scripts
 from pathlib import Path
+
+from test_native_pids_wiring import OrderedCaseTest, ordered_case_calls
 
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_SCRIPT = (ROOT / "scripts/native-conformance.sh").read_text()
 START = NATIVE_SCRIPT.index("# Docker CLI errors may contain authored values.")
-END = NATIVE_SCRIPT.index("network_id=$(timeout 30", START)
+END = NATIVE_SCRIPT.index('network_id=$("$script_dir/native_gnu_timeout.py" 30', START)
 PROBE = NATIVE_SCRIPT[START:END]
 PRESENCE_HELPER = NATIVE_SCRIPT[NATIVE_SCRIPT.index("native_presence() {"):
                                NATIVE_SCRIPT.index("cleanup_remove() {")]
 
 
-class MinimalStartDiagnosisTests(unittest.TestCase):
+class MinimalStartDiagnosisTests(OrderedCaseTest):
     def run_probe(
         self,
         error: str,
@@ -159,12 +163,13 @@ esac
                 FAKE_TEMPORAL_LOGS="1" if temporal_logs else "0",
                 FAKE_RECORD_FIRST_LOG="1" if record_first_log else "0",
             )
+            scripts = fixture_scripts(fixture / "scripts", "native-presence.py")
             prelude = (
                 'set -euo pipefail\ninner_docker=("$FAKE_DOCKER")\n'
                 f'podman_cmd=("{podman}")\n'
                 f'lane={lane}\ncontainer=dl-outer-abc\n'
                 'run_id=abc\nFIXTURE_IMAGE=synthetic-image\n'
-                f'script_dir={shlex.quote(str(ROOT / "scripts"))}\n'
+                f'script_dir={shlex.quote(str(scripts))}\n'
                 f'run_dir={shlex.quote(str(fixture))}\npreserve_run_dir=0\n'
             ) + PRESENCE_HELPER
             probe = PROBE.replace("44s bash -c", "1s bash -c").replace(
@@ -261,17 +266,22 @@ esac
             ("runc: too many open files", "file_descriptors"),
         )
         secret = "synthetic-private-value-never-print"
-        for detail, category in symptoms:
-            with self.subTest(category=category, detail=detail):
-                result, created, removed, _ = self.run_probe(
-                    f"OCI runtime create failed: {detail} {secret}"
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(created, ["none", "bridge"])
-                self.assertEqual(removed, ["none", "bridge"])
-                self.assertIn(f"none_start_{category}", result.stderr)
-                self.assertIn("bridge_start_ok", result.stderr)
-                self.assertNotIn(secret, result.stdout + result.stderr)
+        def invoke(case):
+            detail, _ = case
+            # Each worker owns its fixture directory and mutable observation fields.
+            isolated = type(self)("test_fixed_oci_symptoms_are_distinct_and_private")
+            return isolated.run_probe(f"OCI runtime create failed: {detail} {secret}")
+
+        with ordered_case_calls(self, symptoms, invoke) as cases:
+            for (detail, category), evaluate in cases:
+                with self.subTest(category=category, detail=detail):
+                    result, created, removed, _ = evaluate()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(created, ["none", "bridge"])
+                    self.assertEqual(removed, ["none", "bridge"])
+                    self.assertIn(f"none_start_{category}", result.stderr)
+                    self.assertIn("bridge_start_ok", result.stderr)
+                    self.assertNotIn(secret, result.stdout + result.stderr)
 
     def test_state_error_reports_fixed_oci_symptom_after_generic_cli_error(self) -> None:
         secret = "private-state-detail-never-print"

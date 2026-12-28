@@ -35,11 +35,11 @@ fn exact_profiles_admit_reviewed_prerequisites_but_keep_other_groups_closed() {
         assert_eq!(resolved.evidence().lane(), lane);
         assert_eq!(
             resolved.evidence().candidate_sha(),
-            "ef8b40c2d392c3983a3ebdc54730812352fe6b39"
+            "a36e42fbaeee6585c954948c9fe3a8686d86018b"
         );
         assert_eq!(
             resolved.evidence().run_url(),
-            "https://github.com/Strukturpiloten/docker-lens/actions/runs/38106164571/attempts/1"
+            "https://github.com/Strukturpiloten/docker-lens/actions/runs/40119803977/attempts/1"
         );
         for capability in [
             Capability::StandaloneContainer,
@@ -72,6 +72,7 @@ fn exact_profiles_admit_reviewed_prerequisites_but_keep_other_groups_closed() {
             Capability::BindRelabelShared,
             Capability::BindRelabelPrivate,
             Capability::StopSignal,
+            Capability::CommandClear,
         ] {
             assert!(resolved.supports(capability));
         }
@@ -83,7 +84,6 @@ fn exact_profiles_admit_reviewed_prerequisites_but_keep_other_groups_closed() {
             Capability::NetworkOptions,
             Capability::NetworkStaticAddress,
             Capability::HostNetwork,
-            Capability::CommandClear,
             Capability::EntrypointClear,
             Capability::HealthDisabled,
             Capability::HealthStartInterval,
@@ -359,6 +359,109 @@ fn complete_application(profile: &TargetProfile, intent: &TargetIntent) -> serde
     assert_eq!(complete["requests"], serde_json::json!(requests));
     assert_eq!(complete["context"], reviewed_prerequisite_context(profile));
     complete
+}
+
+#[test]
+fn sealed_command_clear_keeps_explicit_exec_guard_and_entrypoint_clear_withheld() {
+    let catalog = TargetCapabilityCatalog::reviewed();
+    for profile in catalog.profiles() {
+        let resolved = catalog.resolve(profile).unwrap();
+        for clear in [false, true] {
+            let mut container = application_container();
+            container.entrypoint = ImageCommand::Exec(vec![
+                Argument::new(b"/private/command-clear-entry".to_vec()).unwrap(),
+                Argument::new(b"private-entry-argument".to_vec()).unwrap(),
+            ]);
+            container.command = if clear {
+                ImageCommand::Clear
+            } else {
+                ImageCommand::Inherit
+            };
+            let intent = container_target(container);
+            let graph = DockerPlanner.plan(&intent, &resolved).unwrap();
+            let artifact = DockerApiRenderer.render(&graph).unwrap();
+            let mut body = serde_json::json!({
+                "Image": "unverified-image:fixture",
+                "Entrypoint": ["/private/command-clear-entry", "private-entry-argument"],
+                "HostConfig": {},
+            });
+            if clear {
+                body["Cmd"] = serde_json::json!([]);
+            }
+            let request: serde_json::Value = serde_json::from_slice(artifact.bytes()).unwrap();
+            assert_eq!(
+                request,
+                serde_json::json!({
+                    "method": "POST",
+                    "path": format!("/v{}.{}/containers/create?name=private-application",
+                        profile.rendering_api_version().major, profile.rendering_api_version().minor),
+                    "body": body,
+                })
+            );
+            let complete: serde_json::Value =
+                serde_json::from_slice(&artifact.complete_bytes().unwrap()).unwrap();
+            assert_eq!(complete["schema_version"], 1);
+            assert_eq!(complete["requests"], serde_json::json!([request]));
+            assert_eq!(complete["prerequisites"], serde_json::json!([]));
+            assert_eq!(complete["context"], reviewed_prerequisite_context(profile));
+            for debug in [
+                format!("{intent:?}"),
+                format!("{graph:?}"),
+                format!("{artifact:?}"),
+            ] {
+                for protected in [
+                    "/private/command-clear-entry",
+                    "private-entry-argument",
+                    "private-application",
+                ] {
+                    assert!(!debug.contains(protected));
+                }
+            }
+        }
+        for entrypoint in [ImageCommand::Inherit, ImageCommand::Clear] {
+            let mut container = application_container();
+            container.entrypoint = entrypoint;
+            container.command = ImageCommand::Clear;
+            let error = TargetIntent::new(vec![TargetResource::Container(Box::new(container))])
+                .unwrap_err();
+            assert_eq!(error, IntentError::CommandClearRequiresEntrypoint);
+            assert!(!format!("{error:?}").contains("private-application"));
+        }
+        for command in [
+            ImageCommand::Inherit,
+            ImageCommand::Exec(vec![
+                Argument::new(b"/private/entrypoint-clear-command".to_vec()).unwrap(),
+            ]),
+        ] {
+            let mut container = application_container();
+            container.entrypoint = ImageCommand::Clear;
+            container.command = command;
+            let intent = container_target(container);
+            assert_eq!(
+                DockerPlanner.plan(&intent, &resolved).unwrap_err(),
+                PlanningError::MissingCapability {
+                    resource: ResourceRef::new(3),
+                    field: TargetField::EntrypointClear,
+                    capability: Capability::EntrypointClear,
+                }
+            );
+        }
+        let mut container = application_container();
+        container.entrypoint =
+            ImageCommand::Exec(vec![Argument::new(b"/private/entry".to_vec()).unwrap()]);
+        container.command = ImageCommand::Clear;
+        container.healthcheck =
+            Some(Healthcheck::configured(HealthTest::Disabled, None, None, None).unwrap());
+        let intent = container_target(container);
+        assert_eq!(
+            DockerPlanner.plan(&intent, &resolved).unwrap_err(),
+            PlanningError::MissingCapability {
+                resource: ResourceRef::new(3),
+                field: TargetField::HealthDisabled,
+                capability: Capability::HealthDisabled,
+            }
+        );
+    }
 }
 
 #[test]
@@ -930,8 +1033,8 @@ fn public_identity_values_reject_malformed_syntax_without_disclosing_values() {
 
 fn reviewed_prerequisite_context(profile: &TargetProfile) -> serde_json::Value {
     assert_eq!(profile.identity().build(), &EngineBuild::Upstream);
-    let rootful_key = "1a128e59871f6a22c69618c5c01d5909bf928d3de4f1eb03957af6cd12c6464b";
-    let rootless_key = "90d64a85ec81af3a1b69520555c6c160b70c8631b14519fec28e1b1fb742c95b";
+    let rootful_key = "b0825b797f052257f706b0102c5c720e7fcbbaef0e585869bb6d23d2e756fb94";
+    let rootless_key = "e6d27662271bcce957d25fe83f027eafa0264f65787d4be9b8314eb157c9ec74";
     let (mode, evidence_key) = match profile.mode() {
         DaemonMode::Rootful => ("rootful", rootful_key),
         DaemonMode::Rootless => ("rootless", rootless_key),
@@ -1030,10 +1133,10 @@ fn literal_label_artifact(profile: &TargetProfile) -> &'static str {
     // Independently authored wire expectations, not bytes obtained from the renderer.
     match (profile.identity().build(), profile.mode()) {
         (EngineBuild::Upstream, DaemonMode::Rootful) => {
-            "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"upstream\"},\"engine_release\":\"29.8.1\",\"advertised_api_version\":\"1.56\",\"acquisition_api_version\":\"1.49\",\"rendering_api_version\":\"1.56\",\"daemon_mode\":\"rootful\",\"evidence_sha256\":\"1a128e59871f6a22c69618c5c01d5909bf928d3de4f1eb03957af6cd12c6464b\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.56/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
+            "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"upstream\"},\"engine_release\":\"29.8.1\",\"advertised_api_version\":\"1.56\",\"acquisition_api_version\":\"1.49\",\"rendering_api_version\":\"1.56\",\"daemon_mode\":\"rootful\",\"evidence_sha256\":\"b0825b797f052257f706b0102c5c720e7fcbbaef0e585869bb6d23d2e756fb94\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.56/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
         }
         (EngineBuild::Upstream, DaemonMode::Rootless) => {
-            "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"upstream\"},\"engine_release\":\"29.8.1\",\"advertised_api_version\":\"1.56\",\"acquisition_api_version\":\"1.49\",\"rendering_api_version\":\"1.56\",\"daemon_mode\":\"rootless\",\"evidence_sha256\":\"90d64a85ec81af3a1b69520555c6c160b70c8631b14519fec28e1b1fb742c95b\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.56/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
+            "{\"schema_version\":1,\"context\":{\"kind\":\"target\",\"build\":{\"kind\":\"upstream\"},\"engine_release\":\"29.8.1\",\"advertised_api_version\":\"1.56\",\"acquisition_api_version\":\"1.49\",\"rendering_api_version\":\"1.56\",\"daemon_mode\":\"rootless\",\"evidence_sha256\":\"e6d27662271bcce957d25fe83f027eafa0264f65787d4be9b8314eb157c9ec74\"},\"requests\":[{\"method\":\"POST\",\"path\":\"/v1.56/volumes/create\",\"body\":{\"Name\":\"candidate-volume\",\"Labels\":{\"io.boxferry.owner\":\"fixture\",\"empty\":\"\",\"private-key\":\"Grüße\\\"\\\\\\n\"}}}],\"prerequisites\":[]}\n"
         }
         _ => panic!("only the exact upstream profiles can render"),
     }

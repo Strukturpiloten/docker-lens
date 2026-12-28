@@ -53,14 +53,15 @@ they do not establish native qualification.
 ## Boundaries, budgets and cleanup
 
 The test independently corroborates canonical lane/release/API/package facts,
-CLI/direct daemon mode, exactly one dockerd effective UID, and the held outer
-container's immutable ID, owner, image digest, running state, mount/socket/data
-volume and resource limits. The observed UID must agree with the separate
-canonical harness UID fact. Observed rootful mode is not inferred merely from
-a missing rootless marker. Candidate/run identities and fixture image binding
-remain private context; this network-only test makes no fixture-image behavior
-claim. Observation identities are checked in process, never serialized as
-durable provenance or daemon authentication.
+CLI/direct daemon mode, the
+[shared effective-UID check](verification.md#debian-rootless-serving-daemon-in-shared-uid-checks),
+and the held outer container's immutable ID, owner, image digest, running state,
+mount/socket/data volume and resource limits. The observed UID must agree with
+the separate canonical harness startup UID fact. Observed rootful mode is not
+inferred merely from a missing rootless marker. Candidate/run identities and
+fixture image binding remain private context; this network-only test makes no
+fixture-image behavior claim. Observation identities are checked in process,
+never serialized as durable provenance or daemon authentication.
 
 One monotonic deadline is clipped to the exact wrapper's existing 180-second
 wall-clock cutoff. Work reserves 40 seconds and separate cleanup pools: 128 work
@@ -118,7 +119,7 @@ Schema projection definitions are additive and disconnected from the unchanged
 reviewed root contract. With parameterized identity-v2, source raw counts are
 Debian 29/46 and upstream 30/48; definitions/counts alone are not genuine evidence.
 ADR 0018 selects authenticated run `37788762974`'s complete source group for
-sealed candidate rehearsal. Fresh exact-final-candidate 19-selector execution on both
+sealed candidate rehearsal. Fresh exact-final-candidate 32-invocation execution on both
 upstream profiles, independent review and actual consumer gates remain required before
 ready/merge; source evidence does not qualify a changed candidate. No dependencies,
 software pins, operational images, workflow pins or Renovate extraction change.

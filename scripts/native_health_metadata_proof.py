@@ -1,4 +1,4 @@
-"""Private health-metadata-v1 completion protocol, not catalogue admission."""
+"""Private health-metadata-v2 completion protocol for raw source evidence."""
 
 import datetime
 import json
@@ -8,9 +8,9 @@ import stat
 from pathlib import Path
 
 
-CONTRACT = "health-metadata-v1"
+CONTRACT = "health-metadata-v2"
 SHAPES = ("ContainerCreateLabels", "ShellHealthcheck",
-          "HealthStartPeriodPositive", "HealthStartPeriodZero")
+          "HealthStartPeriodPositive", "HealthStartPeriodZero", "DisabledHealthcheck")
 CASES = ("grace_positive", "period_zero", "inherited_failure", "disabled")
 LANES = ("debian11-rootful", "debian11-rootless", "upstream-rootful", "upstream-rootless")
 LIMIT = 16384
@@ -55,7 +55,7 @@ def failed_pair(records, started, lower, upper=None):
 
 
 def validate_health_metadata_proof(proof, lane, engine, api, mode, candidate, run_id, base_image):
-    """Return only the four closed shapes, never IDs, labels, paths or health logs.
+    """Return only the five closed shapes, never IDs, labels, paths or health logs.
 
     The producer is a trusted isolated harness, not an attestation against a
     privileged writer. The caller supplies independently admitted run context.
@@ -72,7 +72,7 @@ def validate_health_metadata_proof(proof, lane, engine, api, mode, candidate, ru
         "schema_version", "kind", "contract", "candidate_sha", "lane", "engine_release",
         "rendering_api", "acquisition_api", "daemon_mode", "base_image", "base_health_start_period_ns", "debian_package",
         "run_id", "cleanup", "shapes", "cases", "derived_image", "seed_container"})
-    require(type(proof["schema_version"]) is int and proof["schema_version"] == 1)
+    require(type(proof["schema_version"]) is int and proof["schema_version"] == 2)
     require(proof["kind"] == "dockerlens-native-health-metadata-proof" and proof["contract"] == CONTRACT)
     for key, expected in (("candidate_sha", candidate), ("lane", lane), ("engine_release", engine),
                           ("rendering_api", api), ("daemon_mode", mode), ("run_id", run_id),
@@ -99,11 +99,14 @@ def validate_health_metadata_proof(proof, lane, engine, api, mode, candidate, ru
         require(case["case"] == name and case["wire"] == "passed")
         require(type(case["containers"]) is list and len(case["containers"]) == 2)
         for role, record in zip(("oracle", "rendered"), case["containers"]):
-            require(type(record) is dict and record.keys() == {
+            keys = {
                 "role", "id", "name", "owner", "image", "labels", "health_config", "running",
                 "started_at", "initial_state", "initial_streak", "initial_attempts",
                 "recovery_attempt", "recovery", "regression", "regression_attempts",
-                "regression_streak", "regression_observed_at", "health_sentinel", "disabled_gap_ns", "cleanup"})
+                "regression_streak", "regression_observed_at", "health_sentinel", "disabled_gap_ns", "cleanup"}
+            if name == "disabled":
+                keys.add("disabled_test")
+            require(type(record) is dict and record.keys() == keys)
             identifier = record["id"]
             require(type(identifier) is str and re.fullmatch(r"[0-9a-f]{64}", identifier)
                     and identifier not in ids)
@@ -115,6 +118,7 @@ def validate_health_metadata_proof(proof, lane, engine, api, mode, candidate, ru
             started = timestamp_ns(record["started_at"])
             require(type(record["initial_streak"]) is int and type(record["regression_streak"]) is int)
             if name == "disabled":
+                require(record["disabled_test"] == ["NONE"])
                 require(record["initial_state"] == "disabled" and record["initial_streak"] == 0
                         and record["initial_attempts"] == [] and record["health_sentinel"] == "absent")
                 require(type(record["disabled_gap_ns"]) is int and

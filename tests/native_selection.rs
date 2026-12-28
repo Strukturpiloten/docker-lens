@@ -1,6 +1,9 @@
 //! Independent live source probes in the isolated four-lane Engine harness.
 //! The harness supplies CLI-created fixtures and direct GET responses as oracles.
 
+#[path = "../src/native_outer_test_command.rs"]
+mod native_outer_test_command;
+
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
@@ -374,20 +377,24 @@ fn bounded_output(command: &mut Command) -> (bool, Vec<u8>) {
 }
 
 fn membership_cli(args: &[&str]) -> (bool, Vec<u8>) {
-    let mut command = Command::new("timeout");
+    let Some(timer) = crate::native_outer_test_command::try_timeout_program() else {
+        return (false, Vec::new());
+    };
+    let mut command = Command::new(timer);
     command.args(["--kill-after=1s", "20s"]);
     match required("NATIVE_PODMAN_USE_SUDO").as_str() {
         "1" => {
-            command.args(["sudo", "-n", "podman"]);
+            command.args(["sudo", "-n"]);
+            command.args(crate::native_outer_test_command::prefix());
         }
         "0" => {
-            command.arg("podman");
+            command.args(crate::native_outer_test_command::prefix());
         }
         _ => panic!("invalid native Podman privilege mode"),
     }
     command.args([
         "exec",
-        &required("NATIVE_OUTER_CONTAINER"),
+        &required("NATIVE_OUTER_CONTAINER_ID"),
         "docker",
         "-H",
         "unix:///dockerlens-native/docker.sock",
@@ -402,7 +409,7 @@ fn membership_cli_ok(args: &[&str]) -> Vec<u8> {
 }
 
 fn direct_network_membership(socket: &Path, api: &str, network_id: &str) -> Value {
-    let mut command = Command::new("timeout");
+    let mut command = Command::new(crate::native_outer_test_command::ordinary_timeout_program());
     command.args(["--kill-after=1s", "18s", "curl", "-fsS", "--max-time", "15"]);
     command.arg("--unix-socket").arg(socket);
     command.arg(format!("http://localhost/v{api}/networks/{network_id}"));

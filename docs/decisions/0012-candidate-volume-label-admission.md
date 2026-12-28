@@ -2,6 +2,9 @@
 
 Status: accepted candidate sequencing contract; production merge/main/release
 admission and consumer rehearsal remain blocked pending the gates below.
+The four-lane requirement records the original #49 checkpoint. For 0.2.0,
+[ADR 0070](0070-upstream-profile-qualification.md) selects the active native
+profiles. The authored consumer requirements below still apply.
 
 This explicitly supersedes only ADR 0010's final sequencing clause requiring
 six authored fixture mappings and consumer rehearsal before considering a
