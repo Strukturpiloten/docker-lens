@@ -115,19 +115,19 @@ jobs:
 
   dependencies:
     needs: candidate
-    uses: Strukturpiloten/boxferry/.github/workflows/shared-rust-dependencies.yml@0e4cd7ab3f82a6ea3302d00f8e1dbd819e05f858 # automation-v1 interface v1
+    uses: Strukturpiloten/boxferry/.github/workflows/shared-rust-dependencies.yml@a06f74120e245edce0ddb6287e7e00e6e3122386 # automation-v1 interface v1
     with:
       candidate_sha: ${{ inputs.expected_sha }}
-      automation_sha: 0e4cd7ab3f82a6ea3302d00f8e1dbd819e05f858
+      automation_sha: a06f74120e245edce0ddb6287e7e00e6e3122386
       policy_sha: ${{ inputs.expected_sha }}
       config_path: scripts/validation-policy.json
 
   api:
     needs: candidate
-    uses: Strukturpiloten/boxferry/.github/workflows/shared-rust-semver.yml@0e4cd7ab3f82a6ea3302d00f8e1dbd819e05f858 # automation-v1 interface v1
+    uses: Strukturpiloten/boxferry/.github/workflows/shared-rust-semver.yml@a06f74120e245edce0ddb6287e7e00e6e3122386 # automation-v1 interface v1
     with:
       candidate_sha: ${{ inputs.expected_sha }}
-      automation_sha: 0e4cd7ab3f82a6ea3302d00f8e1dbd819e05f858
+      automation_sha: a06f74120e245edce0ddb6287e7e00e6e3122386
       policy_sha: ${{ inputs.expected_sha }}
       config_path: scripts/validation-policy.json
       package: docker-lens
@@ -139,10 +139,10 @@ jobs:
     name: Shared exact-candidate release policy
     if: always()
     needs: [candidate, native-conformance, dependencies, api]
-    uses: Strukturpiloten/boxferry/.github/workflows/shared-release-validation.yml@0e4cd7ab3f82a6ea3302d00f8e1dbd819e05f858 # automation-v1 interface v1
+    uses: Strukturpiloten/boxferry/.github/workflows/shared-release-validation.yml@a06f74120e245edce0ddb6287e7e00e6e3122386 # automation-v1 interface v1
     with:
       candidate_sha: ${{ inputs.expected_sha }}
-      automation_sha: 0e4cd7ab3f82a6ea3302d00f8e1dbd819e05f858
+      automation_sha: a06f74120e245edce0ddb6287e7e00e6e3122386
       policy_sha: ${{ inputs.expected_sha }}
       config_path: scripts/release-policy.json
       needs_json: ${{ toJSON(needs) }}
