@@ -119,9 +119,9 @@ architect approval and bounded scope. Subagents cannot delegate.
 
 ## Local validation and protected checks
 
-Rust 2024; MSRV: Rust 1.98.1. The development toolchain currently pins the same
-release and may advance independently, but must not fall below `Cargo.toml`'s
-minimum. Clippy derives its MSRV from the manifest. `scripts/check-msrv.sh`
+Rust 2024; MSRV: Rust 1.98.1. The development toolchain is pinned in
+`rust-toolchain.toml` (currently Rust 1.101.0) and may advance independently,
+but must not fall below `Cargo.toml`'s minimum. Clippy derives its MSRV from the manifest. `scripts/check-msrv.sh`
 checks that declared minimum independently.
 
 Before every commit and before opening or updating an ordinary PR, check formatting, lint, and
@@ -136,9 +136,12 @@ Protected Required CI evaluates the tested PR or merge-group revision against tr
 including the Development API check when selected. The offline jobs run as required by that
 policy. Main push and exact-candidate release validation separately require both active isolated
 native Engine lanes. Release qualification retains the complete local, package, native, and
-published API requirements for the exact candidate. The native harness uses bounded rootful outer
-Podman and rootful/rootless inner Docker. Only genuine passing, independently reviewed lane
-evidence establishes compatibility.
+published API requirements for the exact candidate. The native harness defaults locally to bounded
+rootful outer Podman. Admitted hosted native jobs explicitly verify and select rootful local outer
+Docker. Both inner Docker lanes retain their rootful or rootless role. Follow the
+[test-only outer runtime seam](docs/native-outer-runtime.md) and never probe local Docker or
+substitute its host daemon/socket for an owned inner fixture. Only genuine passing, independently
+reviewed lane evidence establishes compatibility.
 Never silently skip a required check or claim native compatibility from local tests or harness
 definitions alone.
 
@@ -204,9 +207,7 @@ one reviewed immutable source. Never fall back to candidate admission policy.
 logic in the shared source, not a consumer fork. Downloaded development tools
 come from that source's version/checksum inventory.
 
-The current native harness still selects outer Podman on hosted and local
-callers. Docker #127 / held PR #128 and BoxFerry #469 own the outstanding hosted
-Docker rollout; do not claim it delivered or alter the held runtime source as
-part of this adoption. Keep the complete offline, reviewed native dispatch,
-main native and validation-only release gates. Follow the standing authorization above for
-publication decisions.
+The canonical harness selects outer Podman locally and verifies outer Docker
+for admitted hosted native jobs. Backend selection does not qualify a candidate.
+Keep the complete offline gate where required, reviewed native dispatch, main native
+and validation-only release gates. Follow the standing authorization above for publication decisions.

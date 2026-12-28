@@ -1,10 +1,11 @@
 """Sixteenth exact ignored invocation and fixed-only failure diagnostics."""
 import os
 import re
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from native_timeout_support import run_exact_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECTED = "native_health_metadata_tests::stop_signal::live_stop_signal_matches_engine"
@@ -26,7 +27,7 @@ class StopSignalWiringTests(unittest.TestCase):
                              'printf "%s\\n" "$OUTPUT"; exit "$STATUS"\n')
             cargo.chmod(0o700)
             calls = root / "calls"
-            result = subprocess.run(["bash", str(ROOT / "scripts/run-exact-native-test.sh"),
+            result = run_exact_fixture(["bash", str(ROOT / "scripts/run-exact-native-test.sh"),
                                      "native_stop_signal", "live_stop_signal_matches_engine"],
                                     env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
                                          "CALLS": str(calls), "LIST": f"{SELECTED}: test" if listing is None else listing,
@@ -60,7 +61,7 @@ class StopSignalWiringTests(unittest.TestCase):
     def test_canonical_harness_adds_one_proof_without_changing_emitter_protocol(self):
         harness = (ROOT / "scripts/native-conformance.sh").read_text()
         invocations = re.findall(r'^"\$\(dirname "\$0"\)/run-exact-native-test.sh" (\w+) (\w+)$', harness, re.M)
-        self.assertEqual(len(invocations), 19)
+        self.assertEqual(len(invocations), 26)
         self.assertEqual(invocations[15], ("native_stop_signal", "live_stop_signal_matches_engine"))
         self.assertIn('export NATIVE_STOP_SIGNAL_PROOF_PATH="$run_dir/stop-signal-v1.json"', harness)
         self.assertIn("export NATIVE_STOP_SIGNAL_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA", harness)

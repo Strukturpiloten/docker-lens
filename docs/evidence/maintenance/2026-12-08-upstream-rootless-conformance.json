@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "purpose": "publication-maintenance-only",
+  "native_admission": false,
+  "source_repository": "Strukturpiloten/containers",
+  "source_revision": "5b01341e31297ad3405d8c625007e4f7879adafa",
+  "run_id": "48019024588",
+  "run_attempt": "1",
+  "verified_on": "2026-12-08",
+  "verification": "immutable version-origin and current maintenance refs, finalized release result, digest-verified registry index/manifests/configs, native runtime and scan artifacts, verified index provenance and architecture SBOMs, digest-checked packaged files",
+  "images": [
+    {
+      "lane": "upstream-rootless",
+      "image": "ghcr.io/strukturpiloten/docker-29-8-1-conformance-rootless",
+      "tag": "v29.8.1",
+      "index_digest": "sha256:122e88f619ad4d808bea610d9742d281adf646387178b5840ea1b0045bd8bb8c",
+      "architecture_digests": {
+        "amd64": "sha256:ea89b00ba41313b42a55f27b3516705c53fca9dc80f0aa45a74847a2e984a3fd",
+        "arm64": "sha256:de3ff4ad71c7bc6083a091803bc36f4919ec09ed83e00792c73c958cca553d44"
+      },
+      "config_digests": {
+        "amd64": "sha256:88c387d3bc1aaed38db729f27d2005ddcaff2c73cc909902c622c2c165f84ac8",
+        "arm64": "sha256:4feff80abddf2707ddd0de633c111a70fdfa91e4fce514ac5f75ab3788047cdb"
+      },
+      "release_result_artifact_id": "16148523446",
+      "release_result_artifact_name": "docker-29-8-1-conformance-rootless-release-result",
+      "release_result_artifact_digest": "sha256:8aedd05f80617c726962b5e21ce822dedf70471dc6982c681772973b9b1598b0",
+      "extracted_receipt_sha256": "a94629ccfdac2f0e6cb15d7cfc4383c15e8153490f58131467f7ae022cf15dbb",
+      "version_release_tag": "docker-29-8-1-conformance-rootless/v29.8.1",
+      "version_release_id": "467713261",
+      "version_release_source_revision": "c28f4d2ff81deca072ac224664ef9039b940a145",
+      "maintenance_evidence": {
+        "release_tag": "docker-29-8-1-conformance-rootless/maintenance/48019024588-1",
+        "release_id": "473434856",
+        "asset_name": "maintenance-evidence-sha256-122e88f619ad4d808bea610d9742d281adf646387178b5840ea1b0045bd8bb8c-48019024588-1.json",
+        "asset_id": "849531702",
+        "asset_digest": "sha256:fd7989cae2c5719ce1412bbcc183e9c970684afa4e91bd8142431d2adc5d1915"
+      },
+      "native_architectures": {
+        "amd64": {
+          "capture_attempt": "1",
+          "manifest_digest": "sha256:ea89b00ba41313b42a55f27b3516705c53fca9dc80f0aa45a74847a2e984a3fd",
+          "config_digest": "sha256:88c387d3bc1aaed38db729f27d2005ddcaff2c73cc909902c622c2c165f84ac8",
+          "archive_digest": "sha256:a440166633420662f5f74fccce45b77c2f61e6dceab68ad9b954b2e48162b290",
+          "runtime_artifact": {
+            "id": "16147464747",
+            "name": "docker-29-8-1-conformance-rootless-amd64-runtime-evidence",
+            "digest": "sha256:d997b5feee695c43986e90940dbfd1df4182cbbdd18604831024935800d0a244",
+            "member": "docker-29-8-1-conformance-rootless-amd64.json",
+            "member_digest": "sha256:ba3b6a54a7501ad01c04e994ee3fca3c925e1db012e7e7b68462604baa2513c9"
+          },
+          "scan_artifact": {
+            "id": "16148368084",
+            "name": "docker-29-8-1-conformance-rootless-amd64-vulnerability-report",
+            "digest": "sha256:c57eb43cb8984a1e314720c94c222cd2d793d5ef3715920119ab10c85efa3531",
+            "member": "docker-29-8-1-conformance-rootless-amd64-vulnerability-report.json",
+            "member_digest": "sha256:88e85b284c6a0ba1084d7bc50eb4c22a65dd84f7e66cfa33cde45a09ff526539"
+          }
+        },
+        "arm64": {
+          "capture_attempt": "1",
+          "manifest_digest": "sha256:de3ff4ad71c7bc6083a091803bc36f4919ec09ed83e00792c73c958cca553d44",
+          "config_digest": "sha256:4feff80abddf2707ddd0de633c111a70fdfa91e4fce514ac5f75ab3788047cdb",
+          "archive_digest": "sha256:4614d83b6c7cd3cb58be78a79ef69e1bf1b69f2933d100c533cb067402752c5e",
+          "runtime_artifact": {
+            "id": "16148857159",
+            "name": "docker-29-8-1-conformance-rootless-arm64-runtime-evidence",
+            "digest": "sha256:58ddf517681268d9a41a50c9fe27f7dca607099fffe38c5836f0ab5e57a296c1",
+            "member": "docker-29-8-1-conformance-rootless-arm64.json",
+            "member_digest": "sha256:a0d5c19518b88adb3dda7cfb2e57c16abde84975d2108dbcc29fc00b191876c8"
+          },
+          "scan_artifact": {
+            "id": "16149053047",
+            "name": "docker-29-8-1-conformance-rootless-arm64-vulnerability-report",
+            "digest": "sha256:cb83271ca68cfa446c89f73d68a0f007331f1ccf99281f21bd76516f6dc28ce7",
+            "member": "docker-29-8-1-conformance-rootless-arm64-vulnerability-report.json",
+            "member_digest": "sha256:23868f264638fd6e479da046644fb7b0ad4fe242e9e3b2edb57c857de9512535"
+          }
+        }
+      },
+      "attestations": {
+        "signing_workflow": "https://github.com/Strukturpiloten/containers/.github/workflows/publish-one-image.yml@refs/heads/main",
+        "invocation": "https://github.com/Strukturpiloten/containers/actions/runs/48019024588/attempts/1",
+        "index_provenance": {
+          "predicate_type": "https://slsa.dev/provenance/v1",
+          "subject_digest": "sha256:122e88f619ad4d808bea610d9742d281adf646387178b5840ea1b0045bd8bb8c",
+          "verification_record_sha256": "sha256:fd176808a875dd5c95e2f200a1dbd38b7c8cbe7f0a4a3baffd05627ac21a4c62"
+        },
+        "architecture_sboms": {
+          "amd64": {
+            "predicate_type": "https://spdx.dev/Document/v2.3",
+            "subject_digest": "sha256:ea89b00ba41313b42a55f27b3516705c53fca9dc80f0aa45a74847a2e984a3fd",
+            "verification_record_sha256": "sha256:d5ed2af4f2c478be9a73476afaa783d96dac3f65725b8434b18d95ad654263f8"
+          },
+          "arm64": {
+            "predicate_type": "https://spdx.dev/Document/v2.3",
+            "subject_digest": "sha256:de3ff4ad71c7bc6083a091803bc36f4919ec09ed83e00792c73c958cca553d44",
+            "verification_record_sha256": "sha256:d774f69a3fee6d7e1f9e5e24d75204070e6f5ecc93066c24d0f5343b1abcd16e"
+          }
+        }
+      },
+      "packaged_files": {
+        "/etc/systemd/system/user@1000.service.d/delegate.conf": {
+          "gid": 0,
+          "mode": "0644",
+          "sha256": "sha256:980537087a2eb7085db08e270346da90ceb23c76709feb04ae944e305a91a536",
+          "uid": 0
+        },
+        "/etc/systemd/user.conf.d/90-dockerlens-pids-leaf.conf": {
+          "gid": 0,
+          "mode": "0644",
+          "sha256": "sha256:bb59bb9307583a3fa94e58bbdb8129a715f6a5a115efaf94fe2052bb735f69ec",
+          "uid": 0
+        },
+        "/etc/systemd/user/docker.service": {
+          "gid": 0,
+          "mode": "0644",
+          "sha256": "sha256:59b9e7454a976eff549509c3b72f237707633600d282717d37449b92f087c818",
+          "uid": 0
+        },
+        "/usr/lib/systemd/system/user-.slice.d/10-defaults.conf": {
+          "gid": 0,
+          "mode": "0644",
+          "sha256": "sha256:f8779864a6741f9a80eb803a651c38914a002330dcc17f048716f1d6f0cab983",
+          "uid": 0
+        }
+      }
+    }
+  ]
+}

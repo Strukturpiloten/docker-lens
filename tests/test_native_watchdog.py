@@ -6,12 +6,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "scripts/native-conformance.sh").read_text(encoding="utf-8")
-WATCHDOG = "watchdog_measure() {" + SOURCE.split("watchdog_measure() {", 1)[1].split(
-    "\nstorage_mount=", 1
-)[0]
+WATCHDOG = (
+    "watchdog_measure() {"
+    + SOURCE.split("watchdog_measure() {", 1)[1].split("\nvalidated_outer_ipv4() {", 1)[0]
+)
+UNTIMED = SOURCE[
+    SOURCE.index("native_untimed_command() {") : SOURCE.index("select_outer_engine() {")
+]
 
 
 class NativeWatchdogTests(unittest.TestCase):
@@ -22,7 +25,17 @@ class NativeWatchdogTests(unittest.TestCase):
             root = Path(directory)
             bin_dir = root / "bin"
             bin_dir.mkdir()
-            (bin_dir / "sudo").write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
+            (bin_dir / "sudo").write_text(
+                '#!/bin/sh\n[ "$1" = -n ] || exit 99\nshift\n'
+                'case "$1" in du|df) exec "$@";; *) exit 99;; esac\n'
+            )
+            (bin_dir / "native_gnu_timeout.py").write_text(
+                '#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = --path ] || exit 99\n'
+                '[ "$WATCHDOG_CASE" != untrusted ] || exit 2\n'
+                'if [ "$WATCHDOG_CASE" = probe_expires ] && [ ! -e "$WATCHDOG_STATE/probed" ]; then\n'
+                '  : > "$WATCHDOG_STATE/probed"; /bin/sleep 2\nfi\n'
+                'printf "/usr/bin/timeout\\n"\n'
+            )
             (bin_dir / "du").write_text("""#!/bin/sh
 count=$(cat "$WATCHDOG_STATE/du-count")
 count=$((count + 1))
@@ -55,18 +68,22 @@ esac
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'
 printf 'fake 10000000 1 %s 1%% /private/storage\n' "$free"
 """)
-            for tool in ("sudo", "du", "df"):
+            for tool in ("sudo", "du", "df", "native_gnu_timeout.py"):
                 (bin_dir / tool).chmod(0o755)
             for name in ("du-count", "df-count"):
                 (root / name).write_text("0")
             script = f"""set -euo pipefail
 volume_path=/private/volume
 graph_root=/private/storage
+script_dir=$WATCHDOG_STATE/bin
+{UNTIMED}
 {WATCHDOG}
 sleep() {{ printf '%s\\n' "$1" >> "$WATCHDOG_STATE/sleeps"; }}
 """
             if expired:
                 script += "SECONDS=1801\n"
+            if scenario == "probe_expires":
+                script += "SECONDS=1799\n"
             if watchdog:
                 script += """main_pid=$$
 trap 'printf cleaned > "$WATCHDOG_STATE/cleanup"; exit 143' TERM
@@ -83,11 +100,17 @@ wait $!
                 WATCHDOG_CASE=scenario,
             )
             result = subprocess.run(
-                ["bash", "-c", script], env=env, capture_output=True,
-                text=True, timeout=5, check=False,
+                ["bash", "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             counts = (int((root / "du-count").read_text()), int((root / "df-count").read_text()))
-            sleeps = (root / "sleeps").read_text().splitlines() if (root / "sleeps").exists() else []
+            sleeps = (
+                (root / "sleeps").read_text().splitlines() if (root / "sleeps").exists() else []
+            )
             cleaned = (root / "cleanup").exists()
             return result, (counts, sleeps, cleaned)
 
@@ -116,7 +139,10 @@ wait $!
                 self.assertIn("measurement=fail", result.stdout)
                 self.assertEqual(counts, (1, 1))
                 self.assertEqual(sleeps, [])
-                self.assertIn("native lane exceeded its storage, free-space, or 30-minute budget", result.stderr)
+                self.assertIn(
+                    "native lane exceeded its storage, free-space, or 30-minute budget",
+                    result.stderr,
+                )
                 self.assertNotIn("/private/", result.stdout + result.stderr)
 
     def test_partial_du_total_above_limit_cannot_be_cleared_by_retry(self) -> None:
@@ -125,7 +151,9 @@ wait $!
         self.assertEqual(counts, (1, 1))
         self.assertEqual(sleeps, ["5"])
         self.assertTrue(cleaned)
-        self.assertIn("native lane exceeded its storage, free-space, or 30-minute budget", result.stderr)
+        self.assertIn(
+            "native lane exceeded its storage, free-space, or 30-minute budget", result.stderr
+        )
         self.assertNotIn("/private/", result.stdout + result.stderr)
 
     def test_malformed_measurement_fails_closed_without_retry(self) -> None:
@@ -143,7 +171,26 @@ wait $!
         self.assertIn("measurement=fail", result.stdout)
         self.assertEqual(counts, (0, 0))
         self.assertEqual(sleeps, [])
-        self.assertIn("native lane exceeded its storage, free-space, or 30-minute budget", result.stderr)
+        self.assertIn(
+            "native lane exceeded its storage, free-space, or 30-minute budget", result.stderr
+        )
+
+    def test_strict_timer_refusal_precedes_each_storage_command(self) -> None:
+        result, (counts, sleeps, cleaned) = self.run_measurement("untrusted", watchdog=True)
+        self.assertEqual(result.returncode, 143)
+        self.assertEqual(counts, (0, 0))
+        self.assertEqual(sleeps, ["5", "1", "1"])
+        self.assertTrue(cleaned)
+        self.assertIn("native lane watchdog measurement failed", result.stderr)
+
+    def test_watchdog_probe_cannot_spend_the_remaining_launch_budget(self) -> None:
+        result, (counts, sleeps, _) = self.run_measurement("probe_expires")
+        self.assertIn("measurement=fail", result.stdout)
+        self.assertEqual(counts, (0, 0))
+        self.assertEqual(sleeps, [])
+        self.assertIn(
+            "native lane exceeded its storage, free-space, or 30-minute budget", result.stderr
+        )
 
 
 if __name__ == "__main__":

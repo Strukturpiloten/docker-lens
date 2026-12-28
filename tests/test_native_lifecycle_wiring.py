@@ -9,11 +9,27 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from native_timeout_support import fixture_scripts, run_exact_fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 SELECTED = "native_health_metadata_tests::lifecycle::live_lifecycle_matches_engine"
 SUCCESS = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out;"
 FAILED = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 100 filtered out;"
 HANDOFF = "DOCKERLENS_NATIVE_LIFECYCLE_CLEANUP: owner=native_conformance_outer_v1 scope=outer_container_and_data_volume state=required"
+
+PROOF_CONTEXT = ('"$run_id" \\\n'
+                 '  "$lane" "$server_version" "$api_version" "$expected_mode" "$installed_docker_package" \\\n'
+                 '  "$NATIVE_FIXTURE_IMAGE" "$image" "$NATIVE_OUTER_CONTAINER_ID" "$NATIVE_BIND_RELABEL_DAEMON_UID"\n')
+LIFECYCLE_OWNER_BLOCK = (
+    '(\n  export NATIVE_LIFECYCLE_CLEANUP_OWNER=native_conformance_outer_v1\n'
+    '"$(dirname "$0")/run-exact-native-test.sh" native_lifecycle live_lifecycle_matches_engine\n'
+    '"$(dirname "$0")/run-exact-native-test.sh" native_runtime_filesystem live_runtime_filesystem_matches_engine\n'
+    f'python3 "$script_dir/native_runtime_filesystem_proof.py" "$run_dir" "$NATIVE_RUNTIME_FILESYSTEM_CANDIDATE_SHA" {PROOF_CONTEXT}'
+    '"$(dirname "$0")/run-exact-native-test.sh" native_tmpfs_effect live_tmpfs_effects_match_engine\n'
+    f'python3 "$script_dir/native_tmpfs_effect_proof.py" "$run_dir" "$NATIVE_TMPFS_EFFECT_CANDIDATE_SHA" {PROOF_CONTEXT}'
+    '"$(dirname "$0")/run-exact-native-test.sh" native_health_start_interval_boundary live_health_start_interval_boundary_matches_engine\n'
+    '"$(dirname "$0")/run-exact-native-test.sh" native_lifecycle_default_effect live_lifecycle_default_effects_match_engine\n)'
+)
 
 
 class LifecycleWiringTests(unittest.TestCase):
@@ -28,7 +44,7 @@ class LifecycleWiringTests(unittest.TestCase):
                 'printf "%s\\n" "$OUTPUT"; exit "$STATUS"\n')
             cargo.chmod(0o700)
             calls = root / "calls"
-            result = subprocess.run(["bash", str(ROOT / "scripts/run-exact-native-test.sh"),
+            result = run_exact_fixture(["bash", str(ROOT / "scripts/run-exact-native-test.sh"),
                 "native_lifecycle", "live_lifecycle_matches_engine"], capture_output=True, text=True, timeout=8,
                 env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"], "CALLS": str(calls),
                      "LIST": f"{SELECTED}: test" if listing is None else listing, "OUTPUT": output,
@@ -70,18 +86,17 @@ class LifecycleWiringTests(unittest.TestCase):
 
     def test_owner_token_is_scoped_to_canonical_invocation_and_no_new_emitter_argument(self):
         source = (ROOT / "scripts/native-conformance.sh").read_text()
-        invocations = re.findall(r'^"\$\(dirname "\$0"\)/run-exact-native-test.sh" (\w+) (\w+)$', source, re.M)
-        self.assertEqual(len(invocations), 19)
-        self.assertEqual(invocations[-3:], [
+        invocations = re.findall(r'^[ \t]*"\$\(dirname "\$0"\)/run-exact-native-test.sh" (\w+) (\w+)$', source, re.M)
+        self.assertEqual(len(invocations), 32)
+        self.assertEqual(invocations[16:21], [
             ("native_lifecycle", "live_lifecycle_matches_engine"),
             ("native_runtime_filesystem", "live_runtime_filesystem_matches_engine"),
             ("native_tmpfs_effect", "live_tmpfs_effects_match_engine"),
+            ("native_health_start_interval_boundary", "live_health_start_interval_boundary_matches_engine"),
+            ("native_lifecycle_default_effect", "live_lifecycle_default_effects_match_engine"),
         ])
         self.assertIn('unset NATIVE_LIFECYCLE_CLEANUP_OWNER', source)
-        self.assertIn('(\n  export NATIVE_LIFECYCLE_CLEANUP_OWNER=native_conformance_outer_v1\n'
-                      '"$(dirname "$0")/run-exact-native-test.sh" native_lifecycle live_lifecycle_matches_engine\n'
-                      '"$(dirname "$0")/run-exact-native-test.sh" native_runtime_filesystem live_runtime_filesystem_matches_engine\n'
-                      '"$(dirname "$0")/run-exact-native-test.sh" native_tmpfs_effect live_tmpfs_effects_match_engine\n)', source)
+        self.assertIn(LIFECYCLE_OWNER_BLOCK, source)
         self.assertIn('export NATIVE_LIFECYCLE_PROOF_PATH="$run_dir/lifecycle-v1.json"', source)
         self.assertIn('export NATIVE_LIFECYCLE_CANDIDATE_SHA=$NATIVE_IDENTITY_CANDIDATE_SHA', source)
         self.assertNotIn('"$NATIVE_LIFECYCLE_PROOF_PATH"', source.split('python3 "$script_dir/native-evidence.py"', 1)[1])
@@ -146,7 +161,7 @@ sys.exit(125)
         bound_id = "" if fault == "unbound" and role == "container" else "a" * 64
         volume_identity = "" if fault == "unbound" and role == "volume" else "dl-native-data-fixture|local|/private/data|2026-10-01T00:00:00Z|fixture"
         setup = f'''set -euo pipefail
-script_dir={shlex.quote(str(ROOT / "scripts"))}
+script_dir={shlex.quote(str(fixture_scripts(root / "scripts", "native-presence.py")))}
 run_dir={shlex.quote(str(run_dir))}; podman_cmd=({shlex.quote(str(podman))})
 container=dl-native-fixture; sidecar=dl-native-egress-fixture; volume=dl-native-data-fixture; outer_network=dl-native-net-fixture
 run_id=fixture; lane=synthetic; watchdog_pid=; preserve_run_dir=0; native_success_summary=passed

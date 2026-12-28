@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("health_metadata", ROOT / "scripts/native_health_metadata_proof.py")
 P = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(P)
-SHAPES = ["ContainerCreateLabels", "ShellHealthcheck", "HealthStartPeriodPositive", "HealthStartPeriodZero"]
+SHAPES = ["ContainerCreateLabels", "ShellHealthcheck", "HealthStartPeriodPositive",
+          "HealthStartPeriodZero", "DisabledHealthcheck"]
 CASES = ["grace_positive", "period_zero", "inherited_failure", "disabled"]
 RUN = "Ab12Cd34"
 SHA = "a" * 40
@@ -64,10 +65,13 @@ def proof(lane="upstream-rootful"):
                 "health_sentinel": "absent" if disabled else "present",
                 "disabled_gap_ns": 3_000_000_000 if disabled else None, "cleanup": "absent",
             })
+        if case == "disabled":
+            for record in records:
+                record["disabled_test"] = ["NONE"]
         cases.append({"case": case, "wire": "passed", "containers": records})
     lane, engine, api, mode, candidate, run, image = context(lane)
-    return {"schema_version": 1, "kind": "dockerlens-native-health-metadata-proof",
-            "contract": "health-metadata-v1", "candidate_sha": candidate, "lane": lane,
+    return {"schema_version": 2, "kind": "dockerlens-native-health-metadata-proof",
+            "contract": "health-metadata-v2", "candidate_sha": candidate, "lane": lane,
             "engine_release": engine, "rendering_api": api,
             "acquisition_api": "1.41" if lane.startswith("debian11-") else "1.49",
             "daemon_mode": mode, "base_image": image, "base_health_start_period_ns": 0,
@@ -84,13 +88,14 @@ class HealthMetadataProofTests(unittest.TestCase):
         with self.assertRaises((ValueError, TypeError)):
             P.validate_health_metadata_proof(value, *context(lane))
 
-    def test_exact_four_shapes_and_all_four_observed_contexts(self):
+    def test_exact_five_shapes_and_all_four_observed_contexts(self):
         for lane in P.LANES:
             self.assertEqual(P.validate_health_metadata_proof(proof(lane), *context(lane)), SHAPES)
         output = json.dumps(P.validate_health_metadata_proof(proof(), *context("upstream-rootful")))
         for private in (RUN, SHA, IMAGE, DERIVED, "started_at", "2026-10", CANARY):
             self.assertNotIn(private, output)
         self.assertNotIn("HealthDisabled", output)
+        self.assertNotIn("NONE", output)
         self.assertNotIn("StartInterval", output)
 
     def test_every_root_case_role_and_cleanup_binding_is_required(self):
@@ -190,12 +195,27 @@ class HealthMetadataProofTests(unittest.TestCase):
             value = proof()
             value["cases"][2]["containers"][0][field] = changed
             self.rejected(value)
-        for field, changed in (("disabled_gap_ns", 1_999_999_999), ("disabled_gap_ns", True),
-                               ("initial_state", "healthy"), ("health_sentinel", "present"),
-                               ("initial_attempts", failed(1, 2))):
-            value = proof()
-            value["cases"][3]["containers"][1][field] = changed
-            self.rejected(value)
+        for role in (0, 1):
+            for field, changed in (
+                ("disabled_gap_ns", 1_999_999_999), ("disabled_gap_ns", 135_000_000_001),
+                ("disabled_gap_ns", True), ("initial_state", "healthy"), ("health_sentinel", "present"),
+                ("initial_attempts", failed(1, 2)), ("running", "stopped"), ("cleanup", "retained"),
+                ("disabled_test", None), ("disabled_test", "NONE"), ("disabled_test", []),
+                ("disabled_test", ["CMD-SHELL", CANARY]), ("disabled_test", ["NONE", CANARY]),
+            ):
+                with self.subTest(role=role, field=field, changed=changed):
+                    value = proof()
+                    value["cases"][3]["containers"][role][field] = changed
+                    self.rejected(value)
+
+    def test_v1_does_not_supply_disabled_evidence(self):
+        old = proof()
+        old.update(schema_version=1, contract="health-metadata-v1", shapes=SHAPES[:-1])
+        for record in old["cases"][3]["containers"]:
+            del record["disabled_test"]
+        self.rejected(old)
+        old.update(schema_version=2, contract="health-metadata-v2", shapes=SHAPES)
+        self.rejected(old)
 
     def test_first_success_must_end_grace_before_both_counted_failures_and_observation(self):
         for role in (0, 1):
@@ -241,7 +261,7 @@ class HealthMetadataProofTests(unittest.TestCase):
             path.chmod(0o600)
             self.assertEqual(P.read_health_metadata_proof(path, directory, *context("upstream-rootful")), SHAPES)
             for invalid in ("", "x" * (P.LIMIT + 1), "{", "NaN",
-                            payload.replace('"schema_version": 1', '"schema_version": 0, "schema_version": 1')):
+                            payload.replace('"schema_version": 2', '"schema_version": 0, "schema_version": 2')):
                 path.write_text(invalid, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     P.read_health_metadata_proof(path, directory, *context("upstream-rootful"))

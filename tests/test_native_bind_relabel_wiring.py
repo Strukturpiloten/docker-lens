@@ -1,10 +1,11 @@
 """Fourteenth mandatory invocation and value-free failure-stage controls."""
 
 import os
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from native_timeout_support import run_exact_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECTED = "native_bind_relabel_tests::live_bind_relabel_configuration_matches_engine"
@@ -24,7 +25,7 @@ class BindRelabelWiringTests(unittest.TestCase):
                              'printf "%s\\n" "$FAKE_OUTPUT"\n'
                              'exit "$FAKE_STATUS"\n')
             cargo.chmod(0o700)
-            result = subprocess.run(
+            result = run_exact_fixture(
                 ["bash", str(ROOT / "scripts/run-exact-native-test.sh"),
                  "native_bind_relabel", "live_bind_relabel_configuration_matches_engine"],
                 env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
@@ -112,7 +113,7 @@ class BindRelabelWiringTests(unittest.TestCase):
                                  'echo "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out;"\n'
                                  'exit 101\n')
                 cargo.chmod(0o700)
-                result = subprocess.run(["bash", str(ROOT / "scripts/run-exact-native-test.sh"),
+                result = run_exact_fixture(["bash", str(ROOT / "scripts/run-exact-native-test.sh"),
                                          "native_bind_relabel", "live_bind_relabel_configuration_matches_engine"],
                                         env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"]},
                                         capture_output=True, text=True, timeout=10, check=False)

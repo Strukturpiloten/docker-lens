@@ -24,8 +24,8 @@ Release validation, which remains publication-disabled, explicitly selects
 version. Its existing final required aggregate additionally requires successful
 API output `published_api_candidate_sha` equal to the exact expected candidate.
 The generic shared release gate still checks generic candidate bindings; it does
-not inspect that new field. Every offline, dependency, four-lane native and
-current-main prerequisite remains required.
+not inspect that new field. Offline, dependency, [active native](0070-upstream-profile-qualification.md)
+and current-main prerequisites remain required.
 
 DockerLens's existing publication must never be treated as initial. Previously
 accumulated published incompatibilities remain release failures; neither a
