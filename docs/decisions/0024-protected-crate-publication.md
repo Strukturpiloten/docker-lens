@@ -21,9 +21,11 @@ review. A subsequent attempt requires a new run and review.
 The maintainer approved publication under the existing settings for DockerLens
 only. The protected job invokes the immutable shared BoxFerry crate publisher
 selected by `.github/automation.json`, after complete offline, dependency,
-published API and four native Engine checks, credential-free inventory, exact
-personal review evidence and a final source/version/notes recheck. A credential-free admission job verifies first-attempt protected current main
-before expensive validation in both modes. Only the protected publication job
+published API and both upstream Engine 29.8.1 profiles (rootful and rootless),
+each completing all 32 invocations. It requires credential-free inventory, exact
+personal review evidence and a final source/version/notes recheck. A credential-free
+admission job verifies first-attempt protected current main before validation in
+both modes. Only the protected publication job
 has `id-token: write`; validate-only remains the default and requests neither
 environment admission nor registry credentials. Retries require a fresh dispatch.
 Preflight and review verify protected current main and the existing environment

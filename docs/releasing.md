@@ -77,7 +77,8 @@ SHA and finalized package version. Keep `validation_only=true` for validation
 and credential-free inventory without requesting protected environment admission.
 For a separately authorized publication choose `validation_only=false`. Only a
 first-attempt dispatch from protected current main can reach the protected job,
-after complete offline, dependency, published API and all four native checks.
+after complete offline, dependency, published API and both upstream Engine
+29.8.1 profiles (rootful and rootless), each completing all 32 invocations.
 
 Wait for full validation and the approval job's review request. Give the
 maintainer the run URL and the version, commit and notes from the run summary.
